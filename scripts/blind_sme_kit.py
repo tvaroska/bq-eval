@@ -16,6 +16,7 @@ import json
 import re
 import sys
 from collections.abc import Sequence
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -130,8 +131,7 @@ def _render_blind_html_workbench(
     body {{ font-family: system-ui, -apple-system, sans-serif; background: var(--surface); color: var(--ink); margin: 0; padding: 24px; line-height: 1.45; }}
     .wrap {{ max-width: 980px; margin: 0 auto; }}
     .bar {{ position: sticky; top: 0; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin-bottom: 18px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; z-index: 10; }}
-    .rubric {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 18px; }}
-    .case {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }}
+    .rubric, .case {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }}
     .meta {{ font-size: 13px; color: var(--muted); font-family: ui-monospace, monospace; margin-bottom: 8px; }}
     pre {{ background: #f1f5f9; border-radius: 6px; padding: 10px; white-space: pre-wrap; word-break: break-word; font-size: 13px; margin: 6px 0 12px; }}
     .scores {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }}
@@ -144,19 +144,10 @@ def _render_blind_html_workbench(
 <body>
   <div class="wrap">
     <div class="bar">
-      <div>
-        <strong>Blind Human SME Panel ({esc_slot})</strong> · Rubric: <code>{esc_rubric}</code>
-        · Progress: <span id="prog" class="done">0 / {len(safe_cases)}</span>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <input id="raterId" type="text" placeholder="Your human rater ID (e.g. alice_sme)" />
-        <button id="dlBtn" type="button">Download Completed CSV</button>
-      </div>
+      <div><strong>Blind Human SME Panel ({esc_slot})</strong> · Rubric: <code>{esc_rubric}</code> · Progress: <span id="prog" class="done">0 / {len(safe_cases)}</span></div>
+      <div style="display:flex;gap:8px;align-items:center;"><input id="raterId" type="text" placeholder="Your human rater ID (e.g. alice_sme)" /><button id="dlBtn" type="button">Download Completed CSV</button></div>
     </div>
-    <div class="rubric">
-      <strong>{esc_title}</strong>
-      <p style="margin:8px 0 0;font-size:14px;color:var(--muted);">{esc_prompt}</p>
-    </div>
+    <div class="rubric"><strong>{esc_title}</strong><pre style="margin:8px 0 0;font-size:13px;color:var(--ink);font-family:inherit;">{esc_prompt}</pre></div>
     <div id="list"></div>
   </div>
   <script>
@@ -323,11 +314,16 @@ def _load_eligible_sme_cases(
         raise ValueError(
             f"Need >= {min_cases} judged traces with non-empty payloads; found {len(eligible)}."
         )
-    sampled = _deterministic_order(eligible, f"sample:{rubric_id}")
+    by_stratum: dict[str, list[dict[str, Any]]] = {}
+    for item in eligible:
+        by_stratum.setdefault(str(item["sampling_stratum"]), []).append(item)
+    buckets = [
+        _deterministic_order(by_stratum[k], f"sample:{rubric_id}:{k}") for k in sorted(by_stratum)
+    ]
     limit = max_cases if max_cases is not None else min_cases
     if limit < min_cases:
         raise ValueError("max_cases must be >= min_cases.")
-    return sampled[:limit]
+    return [row for grp in zip_longest(*buckets) for row in grp if row is not None][:limit]
 
 
 def _write_blind_rater_csv(
@@ -365,12 +361,17 @@ def export_blind_sme_kit(  # noqa: PLR0913
     rubric_id: str = "kyc_policy_compliance_4pt_v1",
     min_cases: int = 100,
     max_cases: int | None = None,
+    policy_handbook: Path | None = None,
 ) -> dict[str, Any]:
     """Export blind Rater A & Rater B CSV + HTML sheets with zero judge-score leakage."""
     if rubric_id not in CANONICAL_RUBRICS:
         raise ValueError(f"Unknown canonical rubric_id {rubric_id!r}")
     rubric = CANONICAL_RUBRICS[rubric_id]
     rubric_prompt = build_autorater_system_prompt(rubric)
+    if policy_handbook is not None:
+        handbook_text = policy_handbook.read_text(encoding="utf-8").strip()
+        if handbook_text:
+            rubric_prompt = f"{rubric_prompt}\n\n{handbook_text}"
 
     out_dir.mkdir(parents=True, exist_ok=True)
     sealed_key_out.parent.mkdir(parents=True, exist_ok=True)
@@ -780,6 +781,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     exp.add_argument("--rubric-id", default="kyc_policy_compliance_4pt_v1")
     exp.add_argument("--min-cases", type=int, default=100)
     exp.add_argument("--max-cases", type=int, default=None)
+    exp.add_argument("--policy-handbook", type=Path, default=None)
 
     imp = sub.add_parser("import", help="Validate completed Rater A & B CSVs against sealed key.")
     imp.add_argument("--rater-a-csv", type=Path, required=True)
@@ -808,6 +810,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 rubric_id=args.rubric_id,
                 min_cases=args.min_cases,
                 max_cases=args.max_cases,
+                policy_handbook=args.policy_handbook,
             )
         else:
             res = import_blind_sme_annotations(

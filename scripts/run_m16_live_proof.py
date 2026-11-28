@@ -20,6 +20,7 @@ from typing import Any
 
 from bq_eval.cli.app import main as cli_main
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
+from bq_eval.core.engine.ports import QueryRunner
 from bq_eval.deploy.engine.bootstrap import (
     split_sql_statements_stdlib,
     substitute_sql_parameters,
@@ -383,33 +384,26 @@ def verify_live_views_and_sync_jobs(project_id: str, dataset_id: str) -> dict[st
     }
 
 
-def export_apphub_traces_and_sme_candidates(
-    cfg: M16LiveProofConfig,
+def build_sme_candidate_export_sql(
+    source_project_id: str,
+    source_dataset_id: str,
     *,
     limit: int = 120,
-) -> dict[str, Any]:
-    """Export `N >= 100` anonymized real traces + App Hub ownership join receipts from Scratchpad fleet."""
-    source_project_id = cfg.source_project_id
-    source_dataset_id = cfg.dataset_id
-    traces_out = cfg.traces_out
-    anonymized_traces_out = cfg.anonymized_traces_out
-    sealed_map_out = cfg.sealed_map_out
-    runner = bq_cli_query_runner(source_project_id)
-    sensitive = (source_project_id,)
-
-    coverage_rows = runner(
-        f"SELECT apphub_application_id, total_traces, attributed_traces, attribution_coverage_pct, "  # noqa: S608
-        f"ROUND(attributed_spend_usd, 6) AS attributed_spend_usd, "
-        f"ROUND(unattributed_spend_usd, 6) AS unattributed_spend_usd "
-        f"FROM `{source_project_id}.{source_dataset_id}.v_attribution_coverage` "
-        f"ORDER BY apphub_application_id"
-    )
-
-    joined_rows = runner(
+    sample_salt: str = "m16-sme-export",
+) -> str:
+    """Build SQL that hash-samples blind SME candidates within each stratum, ignoring judge scores."""
+    if not _IDENT_RE.fullmatch(source_project_id) or not _IDENT_RE.fullmatch(source_dataset_id):
+        raise ValueError("Invalid source_project_id or source_dataset_id.")
+    if not _IDENT_RE.fullmatch(sample_salt):
+        raise ValueError(f"Invalid sample_salt {sample_salt!r}.")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError(f"limit must be a positive integer, got {limit!r}.")
+    return (
         f"WITH dedup_eval AS ("  # noqa: S608
-        f"  SELECT trace_id, rubric_id, ordinal_score, binary_pass "
+        f"  SELECT trace_id, rubric_id, ordinal_score, "
+        f"    COALESCE(sampling_stratum, 'HEALTHY_POPULATION') AS sampling_stratum "
         f"  FROM `{source_project_id}.{source_dataset_id}.eval_results` "
-        f"  WHERE ordinal_score BETWEEN 1 AND 4 "
+        f"  WHERE COALESCE(judge_status, 'SCORED') = 'SCORED' AND ordinal_score BETWEEN 1 AND 4 "
         f"  QUALIFY ROW_NUMBER() OVER (PARTITION BY trace_id, rubric_id ORDER BY evaluated_at DESC) = 1"
         f") "
         f"SELECT "
@@ -418,22 +412,68 @@ def export_apphub_traces_and_sme_candidates(
         f"  t.outcome_id, "
         f"  t.source_mode, "
         f"  t.step1_pass, "
+        f"  e.sampling_stratum, "
         f"  t.total_input_tokens, "
         f"  t.total_output_tokens, "
         f"  ROUND(t.trace_cost_usd, 6) AS trace_cost_usd, "
-        f"  COALESCE(NULLIF(p.user_prompt, ''), 'Verify applicant residential address against policy.') AS user_prompt, "
-        f"  COALESCE(NULLIF(p.retrieved_context, ''), CONCAT('Application=', t.apphub_application_id, ' mode=', COALESCE(t.source_mode, 'PDF_PATH_B_FLASH'))) AS retrieved_context, "
-        f"  COALESCE(NULLIF(p.final_response, ''), IF(COALESCE(e.binary_pass, t.step1_pass), 'Approved within policy.', 'Rejected: policy defect detected.')) AS final_response, "
+        f"  p.user_prompt, "
+        f"  COALESCE(p.retrieved_context, '') AS retrieved_context, "
+        f"  p.final_response, "
         f"  e.rubric_id, "
         f"  e.ordinal_score AS judge_ordinal_score "
         f"FROM `{source_project_id}.{source_dataset_id}.v_step1_trace_eval` AS t "
-        f"LEFT JOIN `{source_project_id}.{source_dataset_id}.trace_payloads` AS p "
+        f"INNER JOIN `{source_project_id}.{source_dataset_id}.trace_payloads` AS p "
         f"  ON t.trace_id = p.trace_id "
         f"INNER JOIN dedup_eval AS e "
         f"  ON t.trace_id = e.trace_id "
         f"WHERE t.step1_pass = TRUE "
-        f"ORDER BY e.ordinal_score ASC, t.trace_id ASC "
+        f"  AND TRIM(COALESCE(p.user_prompt, '')) != '' "
+        f"  AND TRIM(COALESCE(p.final_response, '')) != '' "
+        f"ORDER BY "
+        f"  ROW_NUMBER() OVER ("
+        f"    PARTITION BY e.sampling_stratum "
+        f"    ORDER BY FARM_FINGERPRINT(CONCAT('{sample_salt}:', t.trace_id)) ASC, t.trace_id ASC"
+        f"  ) ASC, "
+        f"  FARM_FINGERPRINT(CONCAT('{sample_salt}:', t.trace_id)) ASC, "
+        f"  t.trace_id ASC "
         f"LIMIT {int(limit)}"
+    )
+
+
+def export_apphub_traces_and_sme_candidates(
+    cfg: M16LiveProofConfig,
+    *,
+    limit: int = 120,
+    sample_salt: str = "m16-sme-export",
+    runner: QueryRunner | None = None,
+) -> dict[str, Any]:
+    """Export `N >= 100` anonymized real traces + App Hub ownership join receipts from Scratchpad fleet."""
+    source_project_id = cfg.source_project_id
+    source_dataset_id = cfg.dataset_id
+    traces_out = cfg.traces_out
+    anonymized_traces_out = cfg.anonymized_traces_out
+    sealed_map_out = cfg.sealed_map_out
+    active_runner = runner or bq_cli_query_runner(
+        source_project_id,
+        max_rows=max(int(limit) + 100, 1000),
+    )
+    sensitive = (source_project_id,)
+
+    coverage_rows = active_runner(
+        f"SELECT apphub_application_id, total_traces, attributed_traces, attribution_coverage_pct, "  # noqa: S608
+        f"ROUND(attributed_spend_usd, 6) AS attributed_spend_usd, "
+        f"ROUND(unattributed_spend_usd, 6) AS unattributed_spend_usd "
+        f"FROM `{source_project_id}.{source_dataset_id}.v_attribution_coverage` "
+        f"ORDER BY apphub_application_id"
+    )
+
+    joined_rows = active_runner(
+        build_sme_candidate_export_sql(
+            source_project_id,
+            source_dataset_id,
+            limit=limit,
+            sample_salt=sample_salt,
+        )
     )
     if len(joined_rows) < 100:
         raise RuntimeError(
@@ -450,6 +490,7 @@ def export_apphub_traces_and_sme_candidates(
             "outcome_id": str(row["outcome_id"]) if row.get("outcome_id") else None,
             "source_mode": str(row["source_mode"]) if row.get("source_mode") else None,
             "step1_pass": bool(row["step1_pass"]),
+            "sampling_stratum": str(row.get("sampling_stratum") or "HEALTHY_POPULATION"),
             "total_input_tokens": to_int(row.get("total_input_tokens")),
             "total_output_tokens": to_int(row.get("total_output_tokens")),
             "trace_cost_usd": to_float(row.get("trace_cost_usd")),

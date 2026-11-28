@@ -93,9 +93,13 @@ def test_generate_table_judge_sql_rule0_failure_mode() -> None:
     assert "WHERE t.rule0_pass" in default_sql
     assert "NOT t.rule0_pass" not in default_sql
     assert "NOT t.rule0_pass" in debug_sql
+    assert "RULE0_FAILURE_DEBUG" in debug_sql
     assert '"seed": 77' in default_sql
     assert "77 AS seed" in default_sql
-    assert "AS judge_model_snapshot_id" in default_sql
+    assert "@2026-11" not in default_sql
+    assert "CAST(NULL AS STRING) AS judge_model_snapshot_id" in default_sql
+    assert "'JUDGE_ERROR'" in default_sql
+    assert "WHERE COALESCE(status" not in default_sql
     assert "AS judge_prompt_sha256" in default_sql
     assert "zdr.zdr_permitted" in default_sql
 
@@ -265,6 +269,7 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
     assert escape_sql_xml_expr("p.step_outputs") in default_sql
     assert "t.trace_latency_ms > t.sla_latency_ms" in default_sql
     assert "t.trace_latency_ms > t.sla_latency_ms" not in no_slow_sql
+    assert "HEALTHY_SLOW_CANARY_5PCT" in no_slow_sql
     assert "t.repeated_tool_call_count > 0" in no_slow_sql
     assert "t.silent_empty_rag_count > 0" in no_slow_sql
 

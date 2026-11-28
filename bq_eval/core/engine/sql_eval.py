@@ -145,7 +145,10 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
             f"Unsupported judge_model {selected_model!r}: expected one of {sorted(JUDGE_MODEL_ENDPOINTS)}"
         )
     remote_model = JUDGE_MODEL_ENDPOINTS[selected_model]
-    snapshot_id = _validate_run_id(judge_model_snapshot_id) or f"{selected_model}@2026-11"
+    validated_snapshot_id = _validate_run_id(judge_model_snapshot_id)
+    snapshot_id_expr = (
+        f"'{validated_snapshot_id}'" if validated_snapshot_id else "CAST(NULL AS STRING)"
+    )
     effective_rubric = (
         rubric
         if selected_model == rubric.judge_model
@@ -186,8 +189,9 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
         f"MOD(ABS(FARM_FINGERPRINT(CONCAT('{valid_canary_salt}:', t.trace_id))), 100) < "
         f"{canary_sample_pct}"
     )
+    stratum_cases: list[str] = []
     if include_rule0_failures:
-        stratum_condition = f"NOT t.rule0_pass OR {tail_expr}"
+        stratum_cases.append("      WHEN NOT t.rule0_pass\n        THEN 'RULE0_FAILURE_DEBUG'")
         where_clause = (
             "  WHERE t.content_missing_call_count = 0\n"
             "    AND NOT COALESCE(p.missing_session_context, FALSE)\n"
@@ -198,7 +202,6 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
             f"    ){run_filter}"
         )
     else:
-        stratum_condition = tail_expr
         where_clause = (
             "  WHERE t.rule0_pass\n"
             "    AND t.content_missing_call_count = 0\n"
@@ -209,6 +212,14 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
             f"      OR {canary_expr}\n"
             f"    ){run_filter}"
         )
+    stratum_cases.append(f"      WHEN {tail_expr}\n        THEN 'ERROR_OR_SLA_TAIL'")
+    if not include_healthy_slow_in_tail:
+        stratum_cases.append(
+            "      WHEN t.tail_class = 'HEALTHY_SLOW'\n"
+            f"        THEN 'HEALTHY_SLOW_CANARY_{canary_sample_pct}PCT'"
+        )
+    stratum_cases.append(f"      ELSE 'CANARY_{canary_sample_pct}PCT'")
+    stratum_case_sql = "\n".join(stratum_cases)
 
     return f"""-- Gold Stratified AI.GENERATE_TABLE Judge Execution ({rubric.rubric_id})
 WITH zdr_gate AS (
@@ -267,9 +278,7 @@ candidate_traces AS (
     t.tail_class,
     t.tail_root_cause,
     CASE
-      WHEN {stratum_condition}
-        THEN 'ERROR_OR_SLA_TAIL'
-      ELSE 'CANARY_{canary_sample_pct}PCT'
+{stratum_case_sql}
     END AS sampling_stratum,
     CONCAT(
       '{system_prompt}\\n\\n',
@@ -300,15 +309,31 @@ SELECT
   '{rubric.rubric_id}' AS rubric_id,
   '{valid_rubric_ver}' AS rubric_version,
   '{selected_model}' AS judge_model,
-  '{snapshot_id}' AS judge_model_snapshot_id,
+  {snapshot_id_expr} AS judge_model_snapshot_id,
   '{prompt_sha256}' AS judge_prompt_sha256,
   {seed} AS seed,
   sampling_stratum,
   rule0_pass,
-  reasoning_trace,
-  ordinal_score,
-  (ordinal_score >= {rubric.passing_score}) AS binary_pass,
-  'SCORED' AS judge_status,
+  IF(
+    COALESCE(status, '') = '' AND ordinal_score BETWEEN 1 AND 4,
+    reasoning_trace,
+    COALESCE(NULLIF(status, ''), 'INVALID_ORDINAL_SCORE')
+  ) AS reasoning_trace,
+  IF(
+    COALESCE(status, '') = '' AND ordinal_score BETWEEN 1 AND 4,
+    ordinal_score,
+    CAST(NULL AS INT64)
+  ) AS ordinal_score,
+  IF(
+    COALESCE(status, '') = '' AND ordinal_score BETWEEN 1 AND 4,
+    (ordinal_score >= {rubric.passing_score}),
+    CAST(NULL AS BOOL)
+  ) AS binary_pass,
+  IF(
+    COALESCE(status, '') = '' AND ordinal_score BETWEEN 1 AND 4,
+    'SCORED',
+    'JUDGE_ERROR'
+  ) AS judge_status,
   COALESCE(
     SAFE_CAST(JSON_VALUE(full_response, '$.usageMetadata.promptTokenCount') AS INT64),
     DIV(LENGTH(prompt), 4)
@@ -332,9 +357,7 @@ FROM AI.GENERATE_TABLE(
     'reasoning_trace STRING NOT NULL, ordinal_score INT64 NOT NULL' AS output_schema,
     '{{"generation_config": {{"temperature": 0.0, "seed": {seed}, "max_output_tokens": 2048, "thinking_config": {{"thinking_level": "LOW"}}}}}}' AS model_params
   )
-)
-WHERE COALESCE(status, '') = ''
-  AND ordinal_score BETWEEN 1 AND 4;
+);
 """  # noqa: S608
 
 

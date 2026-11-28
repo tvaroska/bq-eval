@@ -799,3 +799,75 @@ def test_reauthorises_after_failed_batch() -> None:
         run_cmd=lambda c, **_k: subprocess.CompletedProcess(c, 0, "not-json", ""),
     )
     assert any("invalid JSON" in e for e in bad_err)
+
+
+def test_export_sample_ignores_judge_score(tmp_path: Path) -> None:
+    """`A-30`: Candidate export hash-samples within strata and stays invariant to judge scores."""
+    from scripts.run_m16_live_proof import (
+        M16LiveProofConfig,
+        build_sme_candidate_export_sql,
+        export_apphub_traces_and_sme_candidates,
+    )
+
+    export_sql = build_sme_candidate_export_sql("src-proj", "agent_eval", limit=120)
+    outer_order = export_sql.split("WHERE t.step1_pass = TRUE", 1)[1].split("ORDER BY", 1)[1]
+    assert "ordinal_score" not in outer_order and "binary_pass" not in export_sql
+    assert "PARTITION BY e.sampling_stratum" in outer_order and "FARM_FINGERPRINT(" in outer_order
+
+    def _fake_runner(sql: str) -> list[dict[str, object]]:
+        if "v_attribution_coverage" in sql:
+            return []
+        return [
+            {
+                "trace_id": f"tr-live-{i:03d}",
+                "apphub_application_id": "evergreen-agency",
+                "outcome_id": f"out-{i:03d}",
+                "source_mode": "OTEL_NATIVE",
+                "step1_pass": True,
+                "sampling_stratum": "ERROR_OR_SLA_TAIL" if i % 2 == 0 else "HEALTHY_POPULATION",
+                "user_prompt": f"Prompt {i}",
+                "retrieved_context": f"Ctx {i}",
+                "final_response": f"Resp {i}",
+                "rubric_id": "groundedness_4pt_v1",
+                "judge_ordinal_score": 1 if i < 50 else 4,
+            }
+            for i in range(100)
+        ]
+
+    cfg = M16LiveProofConfig(
+        target_project_id="dst-proj",
+        source_project_id="src-proj",
+        traces_out=tmp_path / "raw.jsonl",
+        anonymized_traces_out=tmp_path / "anon.jsonl",
+        sealed_map_out=tmp_path / "sealed.json",
+    )
+    res = export_apphub_traces_and_sme_candidates(cfg, limit=120, runner=_fake_runner)
+    assert res["exported_trace_count"] == 100
+
+    rows_a = [
+        {
+            "trace_id": f"tr-bias-{i:03d}",
+            "apphub_application_id": "app-1",
+            "sampling_stratum": "ERROR_OR_SLA_TAIL" if i < 15 else "HEALTHY_POPULATION",
+            "user_prompt": f"P{i}",
+            "retrieved_context": f"C{i}",
+            "final_response": f"R{i}",
+            "judge_ordinal_score": 1 if i < 15 else 4,
+        }
+        for i in range(30)
+    ]
+    rows_b = [{**r, "judge_ordinal_score": 5 - int(str(r["judge_ordinal_score"]))} for r in rows_a]
+    p_a, p_b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    k_a, k_b = tmp_path / "ka.json", tmp_path / "kb.json"
+    p_a.write_text("".join(json.dumps(r) + "\n" for r in rows_a), encoding="utf-8")
+    p_b.write_text("".join(json.dumps(r) + "\n" for r in rows_b), encoding="utf-8")
+    export_blind_sme_kit(
+        traces_jsonl=p_a, out_dir=tmp_path / "da", sealed_key_out=k_a, min_cases=12, max_cases=12
+    )
+    export_blind_sme_kit(
+        traces_jsonl=p_b, out_dir=tmp_path / "db", sealed_key_out=k_b, min_cases=12, max_cases=12
+    )
+    ca = json.loads(k_a.read_text(encoding="utf-8"))["cases"]
+    assert set(ca) == set(json.loads(k_b.read_text(encoding="utf-8"))["cases"])
+    strata = [str(v["sampling_stratum"]) for v in ca.values()]
+    assert strata.count("ERROR_OR_SLA_TAIL") == 6 and strata.count("HEALTHY_POPULATION") == 6
