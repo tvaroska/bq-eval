@@ -333,6 +333,20 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
         ),
         *[
             make_span(
+                f"tr-healthy-slow-extra-{i}",
+                f"sp-healthy-slow-extra-{i}",
+                app_id="tail-align-app",
+                input_tokens=1_000,
+                cached_input_tokens=0,
+                output_tokens=100,
+                latency_ms=8_000.0,
+                offset_s=5 + i,
+                base_time=base,
+            )
+            for i in range(2)
+        ],
+        *[
+            make_span(
                 f"tr-healthy-fast-{i}",
                 f"sp-healthy-fast-{i}",
                 app_id="tail-align-app",
@@ -431,7 +445,15 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
                     "judge_thinking_tokens": 0,
                     "evaluated_at": "2026-11-21T12:10:00+00:00",
                 }
-                for idx, tid in enumerate(("tr-steps-ok", "tr-esc-fast", "tr-healthy-slow"))
+                for idx, tid in enumerate(
+                    (
+                        "tr-steps-ok",
+                        "tr-esc-fast",
+                        "tr-healthy-slow",
+                        "tr-healthy-slow-extra-0",
+                        "tr-healthy-slow-extra-1",
+                    )
+                )
             ]
             + [
                 {
@@ -455,17 +477,15 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
             ],
             append=False,
         )
-        seed_sme_confusion(
-            runner,
-            "tail-align-app",
-            ConfusionMatrix(tp=12, fn=1, tn=12, fp=1),
-        )
+        cm_ta = ConfusionMatrix(tp=12, fn=1, tn=12, fp=1)
+        seed_sme_confusion(runner, "tail-align-app", cm_ta, sampling_stratum="HEALTHY_POPULATION")
+        seed_sme_confusion(runner, "tail-align-app", cm_ta, sampling_stratum="ERROR_OR_SLA_TAIL")
         summary_row = runner.query(
             "SELECT calibration_status, judged_samples, raw_judge_pass_rate "
             "FROM `agent_eval.v_agent_eval_and_finops_summary` "
             "WHERE apphub_application_id = 'tail-align-app'"
         ).rows[0]
-        assert int(str(summary_row["judged_samples"])) == 10
+        assert int(str(summary_row["judged_samples"])) == 12
         assert summary_row["calibration_status"] == "CALIBRATED"
         assert abs(float(str(summary_row["raw_judge_pass_rate"])) - 1.0) < 1e-9
         missing_row = runner.query(

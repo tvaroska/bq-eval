@@ -316,7 +316,8 @@ class OfflineSqlRunner:
         )
 
     def _bump_table_version(self, sqlite_name: str) -> None:
-        self._table_versions[sqlite_name] = self._table_versions.get(sqlite_name, 0) + 1
+        key = sqlite_name.lower()
+        self._table_versions[key] = self._table_versions.get(key, 0) + 1
         if self._live_stage_sigs:
             self._stage_snapshot = self._current_stage_snapshot()
 

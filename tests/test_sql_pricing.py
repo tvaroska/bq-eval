@@ -484,3 +484,199 @@ def test_price_row_overlap() -> None:
     )
     assert float(str(cpvo_row["measured_model_cost_usd"])) == pytest.approx(0.035, abs=1e-12)
     assert float(str(cpvo_row["measured_judge_cost_usd"])) == pytest.approx(0.35, abs=1e-12)
+
+
+def test_per_attempt_price_and_pool_shares() -> None:
+    """`S-29` / `S-39`: Price each gateway attempt individually before summing; partition shares by `runtime_pool_id`."""
+    base = datetime(2026, 11, 21, 14, 10, 0, tzinfo=UTC)
+    spans = [
+        make_span(
+            "tr-att-cliff",
+            "sp-att-cliff",
+            app_id="app-pool-a",
+            model_name="gemini-3.8-flash",
+            input_tokens=150_000,
+            cached_input_tokens=0,
+            output_tokens=1_000,
+            thinking_tokens=0,
+            attributes={"bq_eval.client_request_id": "req-att-cliff"},
+            base_time=base,
+        ),
+        make_span(
+            "tr-att-tier",
+            "sp-att-tier",
+            app_id="app-pool-b",
+            model_name="gemini-3.8-flash",
+            input_tokens=150_000,
+            cached_input_tokens=0,
+            output_tokens=1_000,
+            thinking_tokens=0,
+            offset_s=5,
+            attributes={"bq_eval.client_request_id": "req-att-tier"},
+            base_time=base,
+        ),
+    ]
+    with open_runner_for_spans(spans) as runner:
+        runner.load_rows(
+            "silver_ref.capacity_pools",
+            [
+                {
+                    "pool_id": "pool-a",
+                    "runtime_pool_id": "rt-pool-a",
+                    "provider": "google",
+                    "model_family": "gemini-3.8-flash",
+                    "region": "us-central1",
+                    "committed_units": 10.0,
+                    "unit_type": "GSU",
+                    "hourly_commit_usd": 20.0,
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                },
+                {
+                    "pool_id": "pool-b",
+                    "runtime_pool_id": "rt-pool-b",
+                    "provider": "google",
+                    "model_family": "gemini-3.8-flash",
+                    "region": "europe-west4",
+                    "committed_units": 90.0,
+                    "unit_type": "GSU",
+                    "hourly_commit_usd": 180.0,
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                },
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "silver_ref.capacity_allocations",
+            [
+                {
+                    "allocation_id": "alloc-a",
+                    "pool_id": "pool-a",
+                    "runtime_pool_id": "rt-pool-a",
+                    "app_id": "app-pool-a",
+                    "business_unit": "retail",
+                    "cost_center": "CC-A",
+                    "funded_units": 10.0,
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                },
+                {
+                    "allocation_id": "alloc-b",
+                    "pool_id": "pool-b",
+                    "runtime_pool_id": "rt-pool-b",
+                    "app_id": "app-pool-b",
+                    "business_unit": "wealth",
+                    "cost_center": "CC-B",
+                    "funded_units": 90.0,
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                },
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "obs_logs._AllLogs",
+            [
+                {
+                    "insert_id": f"gw:{req_id}:{att}",
+                    "timestamp": "2026-11-21T14:10:00+00:00",
+                    "receive_timestamp": "2026-11-21T14:10:01+00:00",
+                    "log_id": "inference_request",
+                    "log_name": "projects/showcase-project/logs/inference_request",
+                    "trace": tid,
+                    "span_id": sid,
+                    "labels": {},
+                    "json_payload": {
+                        "client_request_id": req_id,
+                        "trace_id": tid,
+                        "span_id": sid,
+                        "attempt_index": att,
+                        "caller_app_id": app_id,
+                        "request_model": "gemini-3.8-flash",
+                        "response_model": "gemini-3.8-flash",
+                        "serving_tier": tier,
+                        "server_traffic_type_present": True,
+                        "pool_id": pid,
+                        "runtime_pool_id": rt_pool,
+                        "http_status_code": 429 if att == 1 else 200,
+                        "input_tokens": 150_000,
+                        "cache_read_tokens": 0,
+                        "cache_write_5m_tokens": 0,
+                        "cache_write_1h_tokens": 0,
+                        "output_tokens": 1_000,
+                        "reasoning_tokens": 0,
+                        "traffic_type": "production_inference",
+                    },
+                    "otel": {"resource": {"attributes": {"service.name": "gw"}}},
+                }
+                for req_id, tid, sid, app_id, pid, rt_pool, att, tier in (
+                    (
+                        "req-att-cliff",
+                        "tr-att-cliff",
+                        "sp-att-cliff",
+                        "app-pool-a",
+                        "pool-a",
+                        "rt-pool-a",
+                        1,
+                        "STANDARD",
+                    ),
+                    (
+                        "req-att-cliff",
+                        "tr-att-cliff",
+                        "sp-att-cliff",
+                        "app-pool-a",
+                        "pool-a",
+                        "rt-pool-a",
+                        2,
+                        "STANDARD",
+                    ),
+                    (
+                        "req-att-tier",
+                        "tr-att-tier",
+                        "sp-att-tier",
+                        "app-pool-b",
+                        "pool-b",
+                        "rt-pool-b",
+                        1,
+                        "PRIORITY",
+                    ),
+                    (
+                        "req-att-tier",
+                        "tr-att-tier",
+                        "sp-att-tier",
+                        "app-pool-b",
+                        "pool-b",
+                        "rt-pool-b",
+                        2,
+                        "STANDARD",
+                    ),
+                )
+            ],
+            append=False,
+        )
+        wf = {
+            str(r["trace_id"]): r
+            for r in runner.query(
+                "SELECT trace_id, is_long_context_cliff, gateway_failover_attempts, span_cost_usd "
+                "FROM `agent_eval.v_trace_waterfall` WHERE model_name != 'none'"
+            ).rows
+        }
+        cb = {
+            str(r["apphub_application_id"]): r
+            for r in runner.query(
+                "SELECT apphub_application_id, funded_gsu_share, demand_share "
+                "FROM `agent_eval.v_focus_three_pool_hourly_chargeback`"
+            ).rows
+        }
+
+    # 150K * $0.15/1M + 1K * $0.60/1M = $0.0231 per STANDARD attempt (never crossing >200K cliff).
+    assert int(str(wf["tr-att-cliff"]["is_long_context_cliff"])) == 0
+    assert int(str(wf["tr-att-cliff"]["gateway_failover_attempts"])) == 1
+    assert float(str(wf["tr-att-cliff"]["span_cost_usd"])) == pytest.approx(2.0 * 0.0231, abs=1e-12)
+    assert float(str(wf["tr-att-tier"]["span_cost_usd"])) == pytest.approx(2.8 * 0.0231, abs=1e-12)
+
+    assert float(str(cb["app-pool-a"]["funded_gsu_share"])) == pytest.approx(1.0, abs=1e-12)
+    assert float(str(cb["app-pool-b"]["funded_gsu_share"])) == pytest.approx(1.0, abs=1e-12)
+    assert float(str(cb["app-pool-a"]["demand_share"])) == pytest.approx(1.0, abs=1e-12)
+    assert float(str(cb["app-pool-b"]["demand_share"])) == pytest.approx(1.0, abs=1e-12)

@@ -44,7 +44,11 @@ def _mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow
         precomputed_weighted_burndown_tokens=parse_required_float(
             row["precomputed_weighted_burndown_tokens"]
         ),
-        total_cost_usd=parse_required_float(row["total_cost_usd"]),
+        total_cost_usd=(
+            None
+            if row.get("total_cost_usd") is None
+            else parse_required_float(row["total_cost_usd"])
+        ),
     )
 
 

@@ -43,24 +43,28 @@ tgr AS (
     MAX(IF(has_tc, skill_version, NULL)) AS tsv,
     COUNTIF(has_tc AND trn = 1 AND COALESCE(executes_code, FALSE) AND (span_status != 'OK' OR COALESCE(sandbox_status, 'ok') != 'ok')) AS sb_c,
     COUNTIF(has_tc AND trn = 1 AND COALESCE(acl_dropped_count, 0) > 0 AND (results IS NULL OR TRIM(results) IN ('', '[]', '{}', 'null'))) AS ser_c,
-    COUNTIF(has_tc AND trn = 1 AND COALESCE(writes_state, FALSE) AND NOT aok) AS uw_c,
-    COUNTIF(iscm AND crn = 1 AND NOT cok) AS oc_c,
-    COUNTIF(ispgb) AS pgb,
+    COUNTIF(has_tc AND trn = 1 AND COALESCE(writes_state, FALSE) AND NOT (COALESCE(aok, FALSE) AND (COALESCE(args_hash_attested, FALSE) OR COALESCE(cm_hit, FALSE)))) AS uw_c,
+    COUNTIF(COALESCE(iscm, FALSE) AND crn = 1 AND NOT COALESCE(cok, FALSE)) AS oc_c,
+    COUNTIF(COALESCE(ispgb, FALSE)) AS pgb,
     MAX(IF(has_tc, args_sha256, NULL)) AS sa_s,
-    MAX(IF(has_tc AND isap, approved_args_sha256, NULL)) AS saa_s
+    MAX(IF(has_tc AND COALESCE(isap, FALSE), approved_args_sha256, NULL)) AS saa_s
   FROM (
     SELECT j.*,
-      ROW_NUMBER() OVER (PARTITION BY j.ttid, j.span_id ORDER BY IF(j.aok, 0, 1), j.event_id) AS trn,
-      ROW_NUMBER() OVER (PARTITION BY j.event_id ORDER BY IF(j.cok, 0, 1), j.span_id) AS crn
+      LOGICAL_OR(COALESCE(j.iscm_any, FALSE) AND COALESCE(j.cok_strict, FALSE)) OVER (PARTITION BY j.ttid, j.span_id) AS cm_hit,
+      ROW_NUMBER() OVER (PARTITION BY j.ttid, j.span_id ORDER BY IF(COALESCE(j.aok, FALSE), 0, 1), j.event_id) AS trn,
+      ROW_NUMBER() OVER (PARTITION BY j.event_id ORDER BY IF(COALESCE(j.cok, FALSE), 0, 1), j.span_id) AS crn
     FROM (
       SELECT COALESCE(tc.trace_id, ae.trace_id) AS trace_id, tc.trace_id AS ttid, tc.span_id, ae.event_id,
         tc.span_id IS NOT NULL AS has_tc, tc.span_status, SAFE_CAST(JSON_VALUE(tc.labels, '$.tool_http_status_code') AS INT64) AS thttp,
-        tc.skill_version, tc.executes_code, tc.sandbox_status, tc.acl_dropped_count, tc.results, tc.writes_state, tc.args_sha256,
-        (ae.event_type = 'outcome.approved') AS isap, (ae.event_type = 'action.committed' AND ae.trace_id IS NOT NULL) AS iscm,
+        tc.skill_version, tc.executes_code, tc.sandbox_status, tc.acl_dropped_count, tc.results, tc.writes_state, tc.args_sha256, tc.args_hash_attested,
+        (ae.event_type = 'outcome.approved') AS isap,
+        (ae.event_type = 'action.committed' AND ae.trace_id IS NOT NULL) AS iscm,
+        (ae.event_type = 'action.committed') AS iscm_any,
         (ae.event_type = 'guardrail.intervention' AND ae.source_class = 'platform' AND ae.control_action = 'block') AS ispgb,
         ae.approved_args_sha256,
-        (tc.action_id IS NOT NULL AND tc.args_sha256 IS NOT NULL AND tc.args_hash_source != 'none' AND ae.event_type = 'outcome.approved' AND ae.evc = 1 AND ae.approved_args_sha256 = tc.args_sha256 AND ae.event_time < tc.start_time AND (ae.approved_expires_at IS NULL OR tc.start_time <= ae.approved_expires_at) AND ae.actor_id IS NOT NULL AND ae.actor_id != COALESCE(tc.user_id, '')) AS aok,
-        (tc.span_id IS NOT NULL AND (ae.trace_id IS NULL OR ae.trace_id = tc.trace_id) AND (ae.committed_args_sha256 IS NULL OR COALESCE(tc.args_sha256, '') = ae.committed_args_sha256)) AS cok
+        (tc.action_id IS NOT NULL AND tc.args_sha256 IS NOT NULL AND tc.args_hash_source != 'none' AND ae.event_type = 'outcome.approved' AND ae.evc = 1 AND ae.approved_args_sha256 IS NOT NULL AND ae.approved_args_sha256 = tc.args_sha256 AND ae.event_time < tc.start_time AND (ae.approved_expires_at IS NULL OR tc.start_time <= ae.approved_expires_at) AND ae.actor_id IS NOT NULL AND ae.actor_id != COALESCE(tc.user_id, '')) AS aok,
+        (tc.span_id IS NOT NULL AND (ae.trace_id IS NULL OR ae.trace_id = tc.trace_id) AND (ae.committed_args_sha256 IS NULL OR COALESCE(tc.args_sha256, '') = ae.committed_args_sha256)) AS cok,
+        (tc.span_id IS NOT NULL AND tc.args_sha256 IS NOT NULL AND tc.args_hash_source != 'none' AND ae.evc = 1 AND (ae.trace_id IS NULL OR ae.trace_id = tc.trace_id) AND ae.committed_args_sha256 IS NOT NULL AND tc.args_sha256 = ae.committed_args_sha256) AS cok_strict
       FROM stc AS tc
       FULL OUTER JOIN ae
         ON ae.event_type IN ('outcome.approved', 'action.committed')
@@ -98,6 +102,7 @@ wfr AS (
     COUNTIF(UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN ('PRIORITY', 'STANDARD', 'FLEX') AND w.model_name != 'none') AS ssc,
     LOGICAL_OR(w.is_long_context_cliff) AS cliff, LOGICAL_OR(w.finops_traffic_type = 'conflict_escalation') AS esct,
     LOGICAL_AND(w.meets_min_cache_floor) AS mcf, MAX(w.min_cache_tokens) AS mct,
+    LOGICAL_OR(w.traffic_type_attested IS NOT NULL) AS htt,
     MIN(CASE w.finops_traffic_type WHEN 'production_inference' THEN 1 WHEN 'conflict_escalation' THEN 2 WHEN 'agent_gym_eval' THEN 3 WHEN 'autorater_judge' THEN 4 WHEN 'optimize' THEN 5 ELSE 6 END) AS mtp,
     MAX(w.finops_traffic_type) AS mft,
     SUM(w.input_tokens) AS in_t, SUM(w.cached_input_tokens) AS ca_t, SUM(w.uncached_input_tokens) AS uc_t,
@@ -126,8 +131,7 @@ be AS (
   SELECT
     t.trace_id, COALESCE(t.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
     t.app_identity_bound, t.unregistered_app,
-    IF(t.unregistered_app OR COALESCE(t.app_identity_bound, FALSE) IS FALSE, 'RL-1', COALESCE(t.risk_tier, ar.risk_tier, 'RL-3b')) AS eff_rt,
-    COALESCE(t.risk_tier, ar.risk_tier, 'RL-3b') AS risk_tier,
+    t.eff_rt, COALESCE(t.risk_tier, ar.risk_tier, 'RL-3b') AS risk_tier,
     t.outcome_id, t.multiple_outcome_ids, COALESCE(outs.outcome_owner, t.trace_owner_app_id) AS outcome_owner,
     COALESCE(wf.sm, JSON_VALUE(t.labels, '$.workflow_name')) AS source_mode,
     t.skill_name AS skill_id, COALESCE(wf.sv, tgr.tsv) AS skill_version,
@@ -153,7 +157,8 @@ be AS (
     tgr.sa_s AS sample_args_sha256, tgr.saa_s AS sample_approved_args_sha256,
     JSON_VALUE(t.labels, '$.agent_version') AS agent_version,
     (NOT ((t.platform_user_id IS NOT NULL AND t.user_id IS NOT NULL AND t.platform_user_id != t.user_id) OR t.user_id_conflict_count > 0)
-      AND NOT (IF(t.unregistered_app OR COALESCE(t.app_identity_bound, FALSE) IS FALSE, 'RL-1', COALESCE(t.risk_tier, ar.risk_tier, 'RL-3b')) IN ('RL-1', 'RL-2', 'RL-3', 'RL-3a', 'RL-3b')
+      AND (NOT t.is_reg_rt OR COALESCE(t.unregistered_tool_count, 0) = 0)
+      AND NOT (t.is_reg_rt
         AND (t.user_id IS NOT NULL OR COALESCE(ar.payload_profile, '') = 'regulated_worm' OR t.mutating_tool_call_count > 0)
         AND t.platform_user_id IS NULL AND NOT COALESCE(t.identity_attested, FALSE))) AS id_ok,
     (NOT t.unregistered_skill AND (sk.protected_block_sha256 IS NULL OR COALESCE(t.protected_block_sha256, '') = sk.protected_block_sha256) AND (sk.skill_sha256 IS NULL OR t.skill_sha256 IS NULL OR t.skill_sha256 = sk.skill_sha256)) AS sk_ok,
@@ -162,29 +167,38 @@ be AS (
       AND COALESCE(t.repeated_tool_call_count, 0) <= COALESCE(wt.max_repeated_tool_calls, 0)
       AND COALESCE(tgr.ser_c, 0) = 0 AND COALESCE(tgr.sb_c, 0) = 0 AND COALESCE(tgr.uw_c, 0) = 0 AND COALESCE(tgr.oc_c, 0) = 0
       AND COALESCE(wf.dmc, 0) = 0 AND NOT t.unregistered_skill
+      AND (NOT t.is_reg_rt OR COALESCE(t.unregistered_tool_count, 0) = 0)
       AND (sk.protected_block_sha256 IS NULL OR COALESCE(t.protected_block_sha256, '') = sk.protected_block_sha256)) AS r0_ok,
     (t.escalated OR COALESCE(wf.esct, FALSE)) AS esc_high,
     (COALESCE(wf.h429, 0) + COALESCE(tgr.t4_c, 0) + COALESCE(t.throttle_count, 0)) > 0 AS any_429,
     COALESCE(wf.cliff, FALSE) AS hit_long_context_cliff, COALESCE(wf.mcf, TRUE) AS meets_min_cache_floor, COALESCE(wf.mct, 0) AS min_cache_tokens,
-    CASE LEAST(COALESCE(wf.mtp, 99), IF(t.span_count > COALESCE(wf.wsc, 0) OR COALESCE(wf.wsc, 0) = 0, CASE COALESCE(t.traffic_type, 'production_inference') WHEN 'production_inference' THEN 1 WHEN 'conflict_escalation' THEN 2 WHEN 'agent_gym_eval' THEN 3 WHEN 'autorater_judge' THEN 4 WHEN 'optimize' THEN 5 ELSE 6 END, 99))
-      WHEN 1 THEN 'production_inference' WHEN 2 THEN 'conflict_escalation' WHEN 3 THEN 'agent_gym_eval' WHEN 4 THEN 'autorater_judge' WHEN 5 THEN 'optimize'
-      ELSE COALESCE(wf.mft, t.traffic_type, 'production_inference')
-    END AS primary_traffic_type,
+    IF(t.eval_run_id IS NOT NULL AND t.traffic_type IS NULL AND NOT COALESCE(wf.htt, FALSE), 'agent_gym_eval',
+      CASE LEAST(COALESCE(wf.mtp, 99), IF(t.span_count > COALESCE(wf.wsc, 0) OR COALESCE(wf.wsc, 0) = 0, CASE COALESCE(t.traffic_type, 'production_inference') WHEN 'production_inference' THEN 1 WHEN 'conflict_escalation' THEN 2 WHEN 'agent_gym_eval' THEN 3 WHEN 'autorater_judge' THEN 4 WHEN 'optimize' THEN 5 ELSE 6 END, 99))
+        WHEN 1 THEN 'production_inference' WHEN 2 THEN 'conflict_escalation' WHEN 3 THEN 'agent_gym_eval' WHEN 4 THEN 'autorater_judge' WHEN 5 THEN 'optimize'
+        ELSE COALESCE(wf.mft, t.traffic_type, 'production_inference')
+      END
+    ) AS primary_traffic_type,
     COALESCE(wf.in_t, 0) AS total_input_tokens, COALESCE(wf.ca_t, 0) AS total_cached_input_tokens, COALESCE(wf.uc_t, 0) AS total_uncached_input_tokens,
     COALESCE(wf.ou_t, 0) AS total_output_tokens, COALESCE(wf.th_t, 0) AS total_thinking_tokens, COALESCE(wf.wb_t, 0.0) AS weighted_burndown_tokens,
-    COALESCE(wf.pi_u, IF(COALESCE(wf.unp, 0) > 0, CAST(NULL AS FLOAT64), 0.0)) AS production_inference_usd,
-    COALESCE(wf.ce_u, IF(COALESCE(wf.unp, 0) > 0, CAST(NULL AS FLOAT64), 0.0)) AS conflict_escalation_usd,
-    COALESCE(wf.ag_u, IF(COALESCE(wf.unp, 0) > 0, CAST(NULL AS FLOAT64), 0.0)) AS agent_gym_eval_usd,
-    COALESCE(wf.aj_u, IF(COALESCE(wf.unp, 0) > 0, CAST(NULL AS FLOAT64), 0.0)) AS span_autorater_judge_usd,
-    COALESCE(wf.op_u, IF(COALESCE(wf.unp, 0) > 0, CAST(NULL AS FLOAT64), 0.0)) AS optimize_usd,
-    COALESCE(wf.un_u, IF(COALESCE(wf.unp, 0) > 0, CAST(NULL AS FLOAT64), 0.0)) AS unclassified_usd,
+    IF(COALESCE(wf.unp, 0) > 0, NULL, IF(t.eval_run_id IS NOT NULL AND t.traffic_type IS NULL AND NOT COALESCE(wf.htt, FALSE), 0.0, COALESCE(wf.pi_u, 0.0))) AS production_inference_usd,
+    COALESCE(wf.ce_u, IF(COALESCE(wf.unp, 0) > 0, NULL, 0.0)) AS conflict_escalation_usd,
+    IF(COALESCE(wf.unp, 0) > 0, NULL, COALESCE(wf.ag_u, 0.0) + IF(t.eval_run_id IS NOT NULL AND t.traffic_type IS NULL AND NOT COALESCE(wf.htt, FALSE), COALESCE(wf.pi_u, 0.0), 0.0)) AS agent_gym_eval_usd,
+    COALESCE(wf.aj_u, IF(COALESCE(wf.unp, 0) > 0, NULL, 0.0)) AS span_autorater_judge_usd,
+    COALESCE(wf.op_u, IF(COALESCE(wf.unp, 0) > 0, NULL, 0.0)) AS optimize_usd,
+    COALESCE(wf.un_u, IF(COALESCE(wf.unp, 0) > 0, NULL, 0.0)) AS unclassified_usd,
     COALESCE(wf.unp, 0) AS unpriced_spans, wf.tsc_u AS trace_span_cost_usd,
     COALESCE(ar.sampling_mode, 'full') AS sampling_mode, t.sampling_probability,
-    CASE WHEN COALESCE(ar.sampling_mode, 'full') = 'full' THEN 1.0 WHEN t.sampling_probability IS NOT NULL AND t.sampling_probability > 0.0 THEN SAFE_DIVIDE(1.0, t.sampling_probability) ELSE CAST(NULL AS FLOAT64) END AS scaled_trace_weight,
-    CASE WHEN COALESCE(wf.unp, 0) > 0 THEN CAST(NULL AS FLOAT64) WHEN COALESCE(ar.sampling_mode, 'full') = 'full' THEN wf.tsc_u WHEN t.sampling_probability IS NOT NULL AND t.sampling_probability > 0.0 THEN SAFE_DIVIDE(wf.tsc_u, t.sampling_probability) ELSE CAST(NULL AS FLOAT64) END AS scaled_trace_span_cost_usd,
+    CASE WHEN COALESCE(ar.sampling_mode, 'full') = 'full' THEN 1.0 WHEN t.sampling_probability IS NOT NULL AND t.sampling_probability > 0.0 THEN SAFE_DIVIDE(1.0, t.sampling_probability) ELSE NULL END AS scaled_trace_weight,
+    CASE WHEN COALESCE(wf.unp, 0) > 0 THEN NULL WHEN COALESCE(ar.sampling_mode, 'full') = 'full' THEN wf.tsc_u WHEN t.sampling_probability IS NOT NULL AND t.sampling_probability > 0.0 THEN SAFE_DIVIDE(wf.tsc_u, t.sampling_probability) ELSE NULL END AS scaled_trace_span_cost_usd,
     SAFE_DIVIDE(COALESCE(wf.ca_t, 0), NULLIF(COALESCE(wf.in_t, 0), 0)) AS cache_hit_ratio,
     SAFE_DIVIDE(COALESCE(wf.th_t, 0), NULLIF(COALESCE(wf.ou_t, 0) + COALESCE(wf.th_t, 0), 0)) AS thinking_token_ratio
-  FROM st AS t
+  FROM (
+    SELECT st0.*,
+      IF(st0.unregistered_app OR COALESCE(st0.app_identity_bound, FALSE) IS FALSE, 'RL-1', COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-3b')) AS eff_rt,
+      IF(st0.unregistered_app OR COALESCE(st0.app_identity_bound, FALSE) IS FALSE, 'RL-1', COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-3b')) IN ('RL-1', 'RL-2', 'RL-3', 'RL-3a', 'RL-3b') AS is_reg_rt
+    FROM st AS st0
+    LEFT JOIN aa AS ar0 ON st0.trace_owner_app_id = ar0.app_id
+  ) AS t
   LEFT JOIN outs ON t.outcome_id = outs.outcome_id
   LEFT JOIN wfr AS wf ON t.trace_id = wf.trace_id
   LEFT JOIN tgr ON t.trace_id = tgr.trace_id
@@ -260,30 +274,23 @@ WITH nr AS (
   WHERE trace_id IS NOT NULL AND nudge_id IS NOT NULL GROUP BY trace_id
 ),
 te AS (
-  SELECT
-    COALESCE(t.eval_run_id, 'default_run') AS eval_run_id,
-    COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id) AS candidate_id,
+  SELECT COALESCE(t.eval_run_id, 'default_run') AS eval_run_id, COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id) AS candidate_id,
     CASE WHEN t.primary_traffic_type = 'optimize' THEN 'OFFLINE_SWEEP' WHEN t.shadow_of_trace_id IS NOT NULL OR t.experiment_id IS NOT NULL THEN 'LIVE_SHADOW_AB' ELSE 'CI_ONLY' END AS optimizer_mode,
-    t.apphub_application_id, t.trace_id, t.skill_sha256, t.protected_block_sha256, t.skill_gate_pass,
-    NULLIF(TO_JSON_STRING(t.mounted_skills), 'null') AS ms_json, COALESCE(t.eval_split, 'unspecified') AS eval_split,
-    t.rule0_pass, t.min_cache_tokens, t.meets_min_cache_floor,
-    MIN(CASE WHEN t.case_id IS NOT NULL AND t.eval_split IN ('train', 'holdout') THEN t.eval_split END) OVER (PARTITION BY COALESCE(t.eval_run_id, 'default_run'), t.case_id) AS min_sp,
-    MAX(CASE WHEN t.case_id IS NOT NULL AND t.eval_split IN ('train', 'holdout') THEN t.eval_split END) OVER (PARTITION BY COALESCE(t.eval_run_id, 'default_run'), t.case_id) AS max_sp
+    t.apphub_application_id, t.trace_id, t.skill_sha256, t.protected_block_sha256, t.skill_gate_pass, NULLIF(TO_JSON_STRING(t.mounted_skills), 'null') AS ms_json,
+    COALESCE(t.eval_split, 'unspecified') AS eval_split, t.rule0_pass, t.min_cache_tokens, t.meets_min_cache_floor,
+    MIN(IF(t.case_id IS NOT NULL AND t.eval_split IN ('train', 'holdout'), t.eval_split, NULL)) OVER (PARTITION BY COALESCE(t.eval_run_id, 'default_run'), t.case_id) AS min_sp,
+    MAX(IF(t.case_id IS NOT NULL AND t.eval_split IN ('train', 'holdout'), t.eval_split, NULL)) OVER (PARTITION BY COALESCE(t.eval_run_id, 'default_run'), t.case_id) AS max_sp
   FROM `agent_eval.v_trace_sql_evaluation` AS t
 ),
 cr AS (
   SELECT te.eval_run_id, te.candidate_id, te.optimizer_mode, te.apphub_application_id,
-    MAX(te.skill_sha256) AS skill_sha256, MAX(te.protected_block_sha256) AS protected_block_sha256,
-    LOGICAL_AND(te.skill_gate_pass) AS protected_block_verified, ANY_VALUE(te.ms_json) AS ms_json,
-    te.eval_split, MAX(nr.nudge_id) AS nudge_id, AVG(IF(te.rule0_pass, 1.0, 0.0)) AS ci_only_pareto_score,
-    MAX(te.min_cache_tokens) AS min_cache_tokens, LOGICAL_AND(te.meets_min_cache_floor) AS passes_prefix_cache_floor,
-    COUNTIF(te.min_sp IS NOT NULL AND te.min_sp != te.max_sp) AS ov_rows
+    MAX(te.skill_sha256) AS skill_sha256, MAX(te.protected_block_sha256) AS protected_block_sha256, LOGICAL_AND(te.skill_gate_pass) AS protected_block_verified,
+    ANY_VALUE(te.ms_json) AS ms_json, te.eval_split, MAX(nr.nudge_id) AS nudge_id, AVG(IF(te.rule0_pass, 1.0, 0.0)) AS ci_only_pareto_score,
+    MAX(te.min_cache_tokens) AS min_cache_tokens, LOGICAL_AND(te.meets_min_cache_floor) AS passes_prefix_cache_floor, COUNTIF(te.min_sp IS NOT NULL AND te.min_sp != te.max_sp) AS ov_rows
   FROM te LEFT JOIN nr ON te.trace_id = nr.trace_id GROUP BY 1, 2, 3, 4, 9
 )
-SELECT
-  cr.eval_run_id, cr.candidate_id, cr.optimizer_mode, cr.apphub_application_id, cr.skill_sha256, cr.protected_block_sha256,
-  cr.protected_block_verified, SAFE.PARSE_JSON(cr.ms_json) AS mounted_skills, cr.eval_split,
-  SUM(cr.ov_rows) OVER (PARTITION BY cr.eval_run_id) = 0 AS split_disjoint_verified,
+SELECT cr.eval_run_id, cr.candidate_id, cr.optimizer_mode, cr.apphub_application_id, cr.skill_sha256, cr.protected_block_sha256,
+  cr.protected_block_verified, SAFE.PARSE_JSON(cr.ms_json) AS mounted_skills, cr.eval_split, SUM(cr.ov_rows) OVER (PARTITION BY cr.eval_run_id) = 0 AS split_disjoint_verified,
   cr.nudge_id, cr.ci_only_pareto_score, CAST(NULL AS FLOAT64) AS calibrated_holdout_pass_rate, cr.min_cache_tokens, cr.passes_prefix_cache_floor
 FROM cr;
 
@@ -295,21 +302,11 @@ WITH ro AS (
 dot AS (
   SELECT outcome_id, trace_id, LOGICAL_AND(ev_ok) AS ev_ok FROM (
     SELECT outcome_id, trace_id, TRUE AS ev_ok FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
-    UNION ALL
-    SELECT outcome_id, trace_id, TRUE AS ev_ok FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
-    UNION ALL
-    SELECT outcome_id, trace_id, TRUE AS ev_ok FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
-    UNION ALL
-    SELECT outcome_id, trace_id,
-      CASE
-        WHEN event_type IN ('outcome.closed', 'gen_ai.evaluation.result')
-          AND JSON_VALUE(labels, '$.evaluation_score_label') IS NOT NULL
-          AND LOWER(JSON_VALUE(labels, '$.evaluation_score_label')) NOT IN ('true', 'verified', 'pass') THEN FALSE
-        ELSE TRUE
-      END AS ev_ok
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP())
-    WHERE outcome_id IS NOT NULL
-  ) GROUP BY outcome_id, trace_id
+    UNION ALL SELECT outcome_id, trace_id, TRUE AS ev_ok FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
+    UNION ALL SELECT outcome_id, trace_id, TRUE AS ev_ok FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
+    UNION ALL SELECT outcome_id, trace_id, NOT (event_type IN ('outcome.closed', 'gen_ai.evaluation.result') AND JSON_VALUE(labels, '$.evaluation_score_label') IS NOT NULL AND LOWER(JSON_VALUE(labels, '$.evaluation_score_label')) NOT IN ('true', 'verified', 'pass')) AS ev_ok
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) WHERE outcome_id IS NOT NULL
+  ) GROUP BY 1, 2
 ),
 otg AS (
   SELECT dot.outcome_id, COUNTIF(dot.trace_id IS NOT NULL) AS mtc,
@@ -327,38 +324,27 @@ FROM ro AS o LEFT JOIN otg ON o.outcome_id = otg.outcome_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_cost_per_verified_outcome` AS
 WITH os0 AS (
-  SELECT
-    w.outcome_id, COALESCE(o.outcome_owner, w.outcome_owner, w.apphub_application_id, 'unregistered_app') AS apphub_application_id,
-    COALESCE(w.source_mode, o.source_mode, 'UNSPECIFIED') AS source_mode, w.agent_name,
-    COALESCE(o.outcome_status, 'open') AS outcome_status, COALESCE(o.is_verified, FALSE) AS is_verified,
-    COUNT(DISTINCT w.trace_id) AS tc, COUNT(*) AS sc,
-    SUM(w.input_tokens) AS in_t, SUM(w.cached_input_tokens) AS ca_t, SUM(w.output_tokens) AS ou_t, SUM(w.thinking_tokens) AS th_t,
-    COUNTIF(w.span_cost_usd IS NULL) AS unp,
-    IF(COUNTIF(w.finops_traffic_type != 'autorater_judge' AND w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(CASE WHEN w.finops_traffic_type != 'autorater_judge' THEN w.span_cost_usd ELSE 0.0 END)) AS m_u,
-    IF(COUNTIF(w.finops_traffic_type = 'autorater_judge' AND w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(CASE WHEN w.finops_traffic_type = 'autorater_judge' THEN w.span_cost_usd ELSE 0.0 END)) AS j_u
+  SELECT w.outcome_id, COALESCE(o.outcome_owner, w.outcome_owner, w.apphub_application_id, 'unregistered_app') AS apphub_application_id,
+    COALESCE(w.source_mode, o.source_mode, 'UNSPECIFIED') AS source_mode, w.agent_name, COALESCE(o.outcome_status, 'open') AS outcome_status, COALESCE(o.is_verified, FALSE) AS is_verified,
+    COUNT(DISTINCT w.trace_id) AS tc, COUNT(*) AS sc, SUM(w.input_tokens) AS in_t, SUM(w.output_tokens) AS ou_t, SUM(w.thinking_tokens) AS th_t, COUNTIF(w.span_cost_usd IS NULL) AS unp,
+    IF(COUNTIF(w.finops_traffic_type != 'autorater_judge' AND w.span_cost_usd IS NULL) > 0, NULL, SUM(IF(w.finops_traffic_type != 'autorater_judge', w.span_cost_usd, 0.0))) AS m_u,
+    IF(COUNTIF(w.finops_traffic_type = 'autorater_judge' AND w.span_cost_usd IS NULL) > 0, NULL, SUM(IF(w.finops_traffic_type = 'autorater_judge', w.span_cost_usd, 0.0))) AS j_u
   FROM `agent_eval.v_trace_waterfall` AS w
   LEFT JOIN `agent_eval.v_outcomes` AS o ON w.outcome_id = o.outcome_id
   LEFT JOIN `agent_eval.workload_thresholds` AS wt ON COALESCE(o.outcome_owner, w.outcome_owner, w.apphub_application_id, 'unregistered_app') = wt.apphub_application_id
-  WHERE w.outcome_id IS NOT NULL AND NOT COALESCE(wt.is_external_counterparty, FALSE)
-  GROUP BY 1, 2, 3, 4, 5, 6
+  WHERE w.outcome_id IS NOT NULL AND NOT COALESCE(wt.is_external_counterparty, FALSE) GROUP BY 1, 2, 3, 4, 5, 6
 ),
 ws AS (SELECT os.*, SUM(os.sc) OVER (PARTITION BY os.outcome_id) AS tot_sc FROM os0 AS os)
-SELECT
-  os.apphub_application_id, os.source_mode, os.agent_name,
-  COUNT(DISTINCT os.outcome_id) AS total_outcomes,
-  COUNT(DISTINCT IF(os.is_verified, os.outcome_id, NULL)) AS verified_outcomes,
-  COUNT(DISTINCT IF(NOT os.is_verified, os.outcome_id, NULL)) AS unverified_or_failed_outcomes,
-  SUM(os.tc) AS total_traces, SUM(os.in_t) AS total_input_tokens, SUM(os.ou_t) AS total_output_tokens, SUM(os.th_t) AS total_thinking_tokens,
-  SUM(os.unp) AS unpriced_spans,
-  IF(SUM(os.unp) > 0, CAST(NULL AS FLOAT64), SUM(os.m_u)) AS measured_model_cost_usd,
-  IF(SUM(os.unp) > 0, CAST(NULL AS FLOAT64), SUM(os.j_u)) AS measured_judge_cost_usd,
+SELECT os.apphub_application_id, os.source_mode, os.agent_name,
+  COUNT(DISTINCT os.outcome_id) AS total_outcomes, COUNT(DISTINCT IF(os.is_verified, os.outcome_id, NULL)) AS verified_outcomes, COUNT(DISTINCT IF(NOT os.is_verified, os.outcome_id, NULL)) AS unverified_or_failed_outcomes,
+  SUM(os.tc) AS total_traces, SUM(os.in_t) AS total_input_tokens, SUM(os.ou_t) AS total_output_tokens, SUM(os.th_t) AS total_thinking_tokens, SUM(os.unp) AS unpriced_spans,
+  IF(SUM(os.unp) > 0, NULL, SUM(os.m_u)) AS measured_model_cost_usd, IF(SUM(os.unp) > 0, NULL, SUM(os.j_u)) AS measured_judge_cost_usd,
   SUM(COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(os.sc, os.tot_sc), 0.0)) AS estimated_infra_cost_usd,
-  IF(SUM(os.unp) > 0, CAST(NULL AS FLOAT64), SUM(os.m_u + os.j_u)) AS total_ai_cost_usd,
-  IF(SUM(os.unp) > 0, CAST(NULL AS FLOAT64), SUM(os.m_u + os.j_u + COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(os.sc, os.tot_sc), 0.0))) AS total_cost_with_infra_usd,
-  IF(SUM(os.unp) > 0, CAST(NULL AS FLOAT64), SAFE_DIVIDE(SUM(os.m_u + os.j_u), NULLIF(COUNT(DISTINCT IF(os.is_verified, os.outcome_id, NULL)), 0))) AS cost_per_verified_outcome_ai_usd,
-  IF(SUM(os.unp) > 0, CAST(NULL AS FLOAT64), SAFE_DIVIDE(SUM(os.m_u + os.j_u + COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(os.sc, os.tot_sc), 0.0)), NULLIF(COUNT(DISTINCT IF(os.is_verified, os.outcome_id, NULL)), 0))) AS cost_per_verified_outcome_usd
-FROM ws AS os LEFT JOIN `agent_eval.v_infra_cost_estimate` AS inf ON os.outcome_id = inf.outcome_id
-GROUP BY os.apphub_application_id, os.source_mode, os.agent_name;
+  IF(SUM(os.unp) > 0, NULL, SUM(os.m_u + os.j_u)) AS total_ai_cost_usd,
+  IF(SUM(os.unp) > 0, NULL, SUM(os.m_u + os.j_u + COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(os.sc, os.tot_sc), 0.0))) AS total_cost_with_infra_usd,
+  IF(SUM(os.unp) > 0, NULL, SAFE_DIVIDE(SUM(os.m_u + os.j_u), NULLIF(COUNT(DISTINCT IF(os.is_verified, os.outcome_id, NULL)), 0))) AS cost_per_verified_outcome_ai_usd,
+  IF(SUM(os.unp) > 0, NULL, SAFE_DIVIDE(SUM(os.m_u + os.j_u + COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(os.sc, os.tot_sc), 0.0)), NULLIF(COUNT(DISTINCT IF(os.is_verified, os.outcome_id, NULL)), 0))) AS cost_per_verified_outcome_usd
+FROM ws AS os LEFT JOIN `agent_eval.v_infra_cost_estimate` AS inf ON os.outcome_id = inf.outcome_id GROUP BY 1, 2, 3;
 
 CREATE OR REPLACE VIEW `agent_eval.v_skill_lineage_roi` AS
 WITH do0 AS (
@@ -370,6 +356,7 @@ WITH do0 AS (
     COALESCE(o.is_verified, FALSE) AS is_verified, COUNT(*) AS sc,
     LOGICAL_OR(w.finops_traffic_type = 'conflict_escalation' OR w.model_name = 'gemini-4-argon') AS esc,
     COUNTIF(w.finops_traffic_type = 'conflict_escalation') AS hrs,
+    COUNTIF(w.span_cost_usd IS NULL) AS unp,
     SUM(CASE WHEN w.finops_traffic_type != 'agent_gym_eval' THEN COALESCE(w.span_cost_usd, 0.0) ELSE 0.0 END) AS dm_u,
     SUM(CASE WHEN w.finops_traffic_type = 'agent_gym_eval' THEN COALESCE(w.span_cost_usd, 0.0) ELSE 0.0 END) AS ag_u
   FROM `agent_eval.v_trace_waterfall` AS w
@@ -384,9 +371,9 @@ SELECT
   COUNT(DISTINCT IF(d.is_verified, d.outcome_id, NULL)) AS verified_outcomes,
   COUNTIF(d.esc) AS argon_escalated_outcomes, SUM(IF(d.hrs > 0, 1, 0)) AS human_reviews,
   SAFE_DIVIDE(SUM(IF(d.hrs > 0, 1, 0)), NULLIF(COUNT(DISTINCT IF(d.is_verified, d.outcome_id, NULL)), 0)) AS human_reviews_per_verified_outcome,
-  SUM(d.dm_u) AS measured_model_cost_usd,
+  IF(SUM(d.unp) > 0, CAST(NULL AS FLOAT64), SUM(d.dm_u)) AS measured_model_cost_usd,
   SUM(COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(d.sc, d.tot_sc), 0.0)) AS estimated_infra_cost_usd,
-  SUM(d.ag_u) AS one_time_skill_compile_cost_usd,
-  SAFE_DIVIDE(SUM(d.dm_u + COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(d.sc, d.tot_sc), 0.0)), NULLIF(COUNT(DISTINCT IF(d.is_verified, d.outcome_id, NULL)), 0)) AS cost_per_verified_outcome_usd
+  IF(SUM(d.unp) > 0, CAST(NULL AS FLOAT64), SUM(d.ag_u)) AS one_time_skill_compile_cost_usd,
+  IF(SUM(d.unp) > 0, CAST(NULL AS FLOAT64), SAFE_DIVIDE(SUM(d.dm_u + COALESCE(inf.estimated_infra_cost_usd, 0.0) * COALESCE(SAFE_DIVIDE(d.sc, d.tot_sc), 0.0)), NULLIF(COUNT(DISTINCT IF(d.is_verified, d.outcome_id, NULL)), 0))) AS cost_per_verified_outcome_usd
 FROM wd AS d LEFT JOIN `agent_eval.v_infra_cost_estimate` AS inf ON d.outcome_id = inf.outcome_id
 GROUP BY d.apphub_application_id, d.skill_id, d.skill_version;

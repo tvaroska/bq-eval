@@ -18,7 +18,7 @@ from bq_eval.core.engine.calibration import (
     compute_confusion_matrix,
     compute_gwet_ac2,
     rogan_gladen_calibrate,
-    stratified_rogan_gladen_calibrate,
+    stratum_specific_rogan_gladen_calibrate,
 )
 from bq_eval.core.engine.sql_eval import (
     build_ai_generate_table_judge_sql,
@@ -403,18 +403,22 @@ def test_cli_demo_judge_sql_and_retail_2app_pins(tmp_path: Path) -> None:
     artifacts = run_showcase_pipeline(corpus="retail-2app")
     order = artifacts.summaries["order-support-agent"]
     assert order.judged_samples == 23
-    assert order.calibrated_pass_rate is not None
-    assert order.cost_per_verified_outcome_usd is not None
-    expected_lr = stratified_rogan_gladen_calibrate(
-        strata=[(35, 20, 18), (3, 3, 3)],
-        confusion=ConfusionMatrix(tp=87, fn=2, tn=7, fp=4),
-    )
-    assert order.calibrated_pass_rate == pytest.approx(0.886570627173, abs=1e-6)
-    assert order.calibrated_pass_rate == pytest.approx(expected_lr.calibrated_pass_rate, abs=1e-12)
-    assert order.calibrated_ci_95_lower == pytest.approx(expected_lr.ci_95_lower, abs=1e-12)
-    assert order.calibrated_ci_95_upper == pytest.approx(1.0, abs=1e-12)
-    assert f"${order.cost_per_verified_outcome_usd:.4f}" == "$0.0231"
+    assert order.raw_judge_pass_rate == pytest.approx((35.0 * 0.90 + 3.0 * 1.0) / 38.0, abs=1e-12)
+    assert order.calibration_status == "UNCALIBRATED"
+    assert order.calibrated_pass_rate is None
+    assert order.calibrated_ci_95_lower is None
+    assert order.calibrated_ci_95_upper is None
+    assert order.cost_per_verified_outcome_usd is None
     assert order.passes_irr_gate is True
+    expected_ss = stratum_specific_rogan_gladen_calibrate(
+        strata=[
+            (35, 20, 18, ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)),
+            (5, 5, 4, ConfusionMatrix(tp=20, fn=5, tn=15, fp=2)),
+        ]
+    )
+    assert (
+        0.0 < expected_ss.ci_95_lower <= expected_ss.calibrated_pass_rate <= expected_ss.ci_95_upper
+    )
     assert write_html_scorecard(artifacts, tmp_path / "direct.html").exists()
 
     unjudged_summary = SQLTraceEvalSummary(

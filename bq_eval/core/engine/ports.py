@@ -38,6 +38,7 @@ class EvalBackend(Protocol):
         sme_confusion: ConfusionMatrix
         | Mapping[str, ConfusionMatrix]
         | Mapping[tuple[str, str], ConfusionMatrix]
+        | Mapping[tuple[str, str, str], ConfusionMatrix]
         | None = None,
         rubric_id: str = "groundedness_4pt_v1",
         judge_cost_per_call_usd: float = 0.0025,

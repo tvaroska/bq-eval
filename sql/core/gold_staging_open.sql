@@ -167,7 +167,7 @@ BEGIN
     COUNTIF(w.is_long_context_cliff) AS long_context_cliff_spans,
     SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
     SUM(w.weighted_burndown_tokens) AS precomputed_weighted_burndown_tokens,
-    SUM(COALESCE(w.span_cost_usd, 0.0)) AS total_cost_usd,
+    IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd,
     v_now AS staged_at
   FROM `agent_eval.gold_staged_open_waterfall` AS w
   WHERE w.start_time >= v_hour_start AND w.start_time < v_hour_end

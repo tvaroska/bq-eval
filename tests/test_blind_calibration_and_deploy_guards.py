@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
+import re
 import subprocess
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -40,7 +42,7 @@ from scripts.blind_sme_kit import (
 )
 from scripts.empirical_proof import validate_human_rater_id
 from scripts.run_m16_live_proof import redact_and_shuffle_traces
-from tests.conftest import open_runner_for_spans
+from tests.conftest import REPO_ROOT, open_runner_for_spans
 
 
 def _write_judged_traces_jsonl(path: Path, count: int = 12) -> list[dict[str, object]]:
@@ -730,3 +732,71 @@ def test_bootstrap_batching_reduces_spawns_and_pt_committed_cost_guard() -> None
     bad_pt_span = pt_span.model_copy(update={"model_name": "unknown-model-sku"})
     with pytest.raises(ValueError, match="Unknown model_name"):
         compute_span_cost_usd(bad_pt_span, include_committed_list_equivalent=False)
+
+
+def test_committed_blind_traces_resist_dictionary(tmp_path: Path) -> None:
+    """`T-19`: Committed anonymized traces use random tokens (0 dictionary reversals) and rater sheets scrub `redacted-*`."""
+    anon_path = REPO_ROOT / "benchmarks" / "results" / "m16_anonymized_traces_100.jsonl"
+    text = anon_path.read_text(encoding="utf-8")
+    tokens = set(re.findall(r"(?:redacted|opaque)-([0-9a-f]{8,16})", text))
+    assert len(tokens) >= 200
+
+    salts = ("m16-slug", "m16-trace", "m16-outcome", "m16-ctx")
+    slug_prefixes = (
+        "kyc-s2trap",
+        "kyc-clean",
+        "kyc-pobox",
+        "kyc-struct",
+        "kyc-ocr",
+        "kyc-case",
+        "kyc-trap",
+        "rfp-case",
+        "skill-case",
+        "shadow-case",
+        "tr",
+        "trace",
+        "out",
+        "ctx",
+    )
+    reversed_hits = 0
+    for salt in salts:
+        for pfx in slug_prefixes:
+            for num in range(3000):
+                for width in (1, 2, 3, 4, 5):
+                    cand = f"{salt}:{pfx}-{num:0{width}d}".encode()
+                    digest = hashlib.sha256(cand).hexdigest()
+                    if digest[:8] in tokens or digest[:12] in tokens:
+                        reversed_hits += 1
+    assert reversed_hits == 0
+
+    sealed_a = tmp_path / "map_a.json"
+    sealed_b = tmp_path / "map_b.json"
+    sample_in = [{"trace_id": "raw-1", "user_prompt": "Verify kyc-s2trap-007"}]
+    out_a = redact_and_shuffle_traces(sample_in, sealed_map_out=sealed_a)
+    out_b = redact_and_shuffle_traces(sample_in, sealed_map_out=sealed_b)
+    assert out_a[0]["trace_id"] != out_b[0]["trace_id"]
+    assert out_a[0]["user_prompt"] != out_b[0]["user_prompt"]
+    sealed_doc = json.loads(sealed_a.read_text(encoding="utf-8"))
+    assert sum(len(v) for v in sealed_doc.values()) >= 2
+
+    scored_copy = tmp_path / "scored_anon.jsonl"
+    raw_lines = [json.loads(ln) for ln in text.splitlines() if ln.strip()][:12]
+    for idx, rec in enumerate(raw_lines):
+        rec["rule0_pass"] = True
+        rec["judge_ordinal_score"] = 4 if idx < 6 else 1
+    scored_copy.write_text("".join(json.dumps(r) + "\n" for r in raw_lines), encoding="utf-8")
+
+    pack_dir = tmp_path / "pack_anon"
+    export_blind_sme_kit(
+        traces_jsonl=scored_copy,
+        out_dir=pack_dir,
+        sealed_key_out=tmp_path / "sealed_anon.json",
+        min_cases=12,
+    )
+    for fname in (
+        "rater_a_blind_sheet.csv",
+        "rater_b_blind_sheet.csv",
+        "rater_a_blind_workbench.html",
+    ):
+        sheet_text = (pack_dir / fname).read_text(encoding="utf-8")
+        assert re.search(r"kyc-case-redacted-[0-9a-f]{6,}", sheet_text) is None

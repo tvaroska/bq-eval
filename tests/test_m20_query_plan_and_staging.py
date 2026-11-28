@@ -10,6 +10,8 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
+from bq_eval.core.contract.otel import FinOpsTrafficType
+from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.silver_deploy import (
     SILVER_SQL_ORDER,
@@ -19,7 +21,7 @@ from bq_eval.deploy.engine.silver_deploy import (
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
 from bq_eval.runner.engine.silver_udfs import render_silver_sql
-from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans
+from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans, seed_sme_confusion
 
 SILVER_DIR = SQL_DIR / "silver"
 CORE_DIR = SQL_DIR / "core"
@@ -461,3 +463,211 @@ def test_split_sa_gold_staging_zero_json_and_uc9_tenant_isolation() -> None:
 def test_repo_root_reference_keeps_summary_under_cap() -> None:
     """Guard `sql/core/summary_views.sql` stays compact after OOM fix."""
     assert (REPO_ROOT / "sql" / "core" / "summary_views.sql").stat().st_size <= 35_000
+
+
+def test_staged_matches_live() -> None:
+    """`S-30`: `v_staged_agent_eval_and_finops_summary` matches live `v_agent_eval_and_finops_summary` & isolates multi-tenant outcomes."""
+    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    spans = [
+        *[
+            make_span(
+                f"tr-st-prod-{i:02d}",
+                f"sp-st-prod-{i:02d}",
+                app_id="staged-parity-app",
+                offset_s=i,
+                base_time=base,
+            )
+            for i in range(20)
+        ],
+        *[
+            make_span(
+                f"tr-st-eval-{i:02d}",
+                f"sp-st-eval-{i:02d}",
+                app_id="staged-parity-app",
+                finops_traffic_type=FinOpsTrafficType.AGENT_GYM_EVAL,
+                offset_s=30 + i,
+                base_time=base,
+            )
+            for i in range(20)
+        ],
+        *[
+            make_span(
+                f"tr-st-err-{i:02d}",
+                f"sp-st-err-{i:02d}",
+                app_id="staged-parity-app",
+                status_code="ERROR",
+                rule0_pass=False,
+                offset_s=60 + i,
+                base_time=base,
+            )
+            for i in range(20)
+        ],
+    ]
+    with open_runner_for_spans(spans) as runner:
+        runner.load_rows(
+            "silver_internal.unit_entitlements",
+            [
+                {
+                    "principal_email": "runner@example.invalid",
+                    "business_unit": "operations",
+                    "tenant_id": "*",
+                }
+            ],
+            append=True,
+        )
+        eval_rows = [
+            {
+                "eval_id": f"ev-sp-{tid}",
+                "eval_run_id": "run-sp",
+                "trace_id": tid,
+                "apphub_application_id": "staged-parity-app",
+                "rubric_id": "groundedness_4pt_v1",
+                "judge_model": "gemini-3.8-flash",
+                "sampling_stratum": "CANARY_5PCT",
+                "rule0_pass": True,
+                "ordinal_score": 4 if passed else 1,
+                "binary_pass": passed,
+                "judge_status": "SCORED",
+                "judge_input_tokens": 500,
+                "judge_output_tokens": 50,
+                "judge_thinking_tokens": 0,
+                "evaluated_at": "2026-11-25T10:05:00+00:00",
+            }
+            for tid, passed in [
+                *((f"tr-st-prod-{i:02d}", i < 13) for i in range(20)),
+                *((f"tr-st-eval-{i:02d}", False) for i in range(20)),
+                *((f"tr-st-err-{i:02d}", False) for i in range(20)),
+            ]
+        ]
+        runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
+        seed_sme_confusion(
+            runner,
+            "staged-parity-app",
+            ConfusionMatrix(tp=87, fn=2, tn=7, fp=4),
+            sampling_stratum="HEALTHY_POPULATION",
+        )
+        seed_sme_confusion(
+            runner,
+            "staged-parity-app",
+            ConfusionMatrix(tp=87, fn=2, tn=7, fp=4),
+            sampling_stratum="ERROR_OR_SLA_TAIL",
+        )
+
+        live_te = runner.query("SELECT * FROM `agent_eval.v_trace_sql_evaluation`").rows
+        staged_rows = [
+            {
+                **{
+                    k: r[k]
+                    for k in (
+                        "trace_id",
+                        "apphub_application_id",
+                        "business_unit",
+                        "effective_risk_tier",
+                        "risk_tier",
+                        "outcome_id",
+                        "outcome_owner",
+                        "conversation_id",
+                        "previous_interaction_id",
+                        "trace_start_time",
+                        "trace_end_time",
+                        "trace_latency_ms",
+                        "span_count",
+                        "model_call_count",
+                        "tool_call_count",
+                        "tool_error_count",
+                        "http_429_count",
+                        "content_missing_call_count",
+                        "platform_guardrail_blocks",
+                        "rule0_pass",
+                        "is_loop_or_error_tail",
+                        "is_healthy_slow_tail",
+                        "primary_traffic_type",
+                        "weighted_burndown_tokens",
+                        "production_inference_usd",
+                        "conflict_escalation_usd",
+                        "agent_gym_eval_usd",
+                        "span_autorater_judge_usd",
+                        "optimize_usd",
+                        "unclassified_usd",
+                        "unpriced_spans",
+                        "trace_span_cost_usd",
+                        "sampling_mode",
+                        "sampling_probability",
+                        "scaled_trace_weight",
+                        "cache_hit_ratio",
+                    )
+                },
+                "tenant_id": "tenant-a",
+                "has_trace_payload": False,
+                "empty_prior_history": True,
+                "payload_read_incomplete": False,
+                "prior_turn_matched": True,
+                "staged_at": "2026-11-25T10:06:00+00:00",
+            }
+            for r in live_te
+        ]
+        runner.load_rows("agent_eval_internal.gold_staged_trace_eval", staged_rows, append=False)
+        runner.load_rows(
+            "agent_eval_internal.gold_staged_outcomes",
+            [
+                {
+                    "outcome_id": "out-cross-tenant",
+                    "apphub_application_id": "staged-parity-app",
+                    "business_unit": "unassigned_bu",
+                    "tenant_id": None,
+                    "outcome_status": "succeeded",
+                    "is_verified": True,
+                    "activity_time": "2026-11-25T10:05:00+00:00",
+                    "unpriced_spans": 0,
+                    "ai_cost_usd": 0.50,
+                    "infra_cost_usd": 0.0,
+                    "staged_at": "2026-11-25T10:06:00+00:00",
+                }
+            ],
+            append=False,
+        )
+
+        live_sum = runner.query(
+            "SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary` "
+            "WHERE apphub_application_id = 'staged-parity-app'"
+        ).rows[0]
+        staged_sum = runner.query(
+            "SELECT * FROM `agent_eval.v_staged_agent_eval_and_finops_summary` "
+            "WHERE apphub_application_id = 'staged-parity-app'"
+        ).rows[0]
+
+        assert int(str(staged_sum["judged_samples"])) == int(str(live_sum["judged_samples"])) == 20
+        assert staged_sum["calibration_status"] == live_sum["calibration_status"] == "CALIBRATED"
+        assert float(str(staged_sum["raw_judge_pass_rate"])) == pytest.approx(0.65, abs=1e-12)
+        for col in (
+            "raw_judge_pass_rate",
+            "calibrated_pass_rate",
+            "calibrated_ci_95_lower",
+            "calibrated_ci_95_upper",
+            "autorater_judge_usd",
+            "total_spend_usd",
+            "cost_per_verified_outcome_usd",
+        ):
+            assert float(str(staged_sum[col])) == pytest.approx(
+                float(str(live_sum[col])), abs=1e-12
+            )
+
+        # Cross-tenant (`tenant_id = NULL`) outcome is invisible to a single-tenant principal.
+        runner.load_rows(
+            "silver_internal.unit_entitlements",
+            [
+                {
+                    "principal_email": "runner@example.invalid",
+                    "business_unit": "unassigned_bu",
+                    "tenant_id": "tenant-a",
+                }
+            ],
+            append=False,
+        )
+        tenant_scoped = runner.query(
+            "SELECT outcome_total_count, outcome_verified_count "
+            "FROM `agent_eval.v_staged_agent_eval_and_finops_summary` "
+            "WHERE apphub_application_id = 'staged-parity-app'"
+        ).rows[0]
+        assert int(str(tenant_scoped["outcome_total_count"])) == 0
+        assert int(str(tenant_scoped["outcome_verified_count"])) == 0

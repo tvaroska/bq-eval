@@ -118,6 +118,140 @@ def make_span(  # noqa: PLR0913
     )
 
 
+def make_tool_span(  # noqa: PLR0913
+    trace_id: str,
+    span_id: str,
+    parent_span_id: str,
+    *,
+    app_id: str = "critical-app",
+    tool_name: str = "lookup",
+    span_kind: GenAISpanKind = GenAISpanKind.EXECUTE_TOOL,
+    tool_call_status: str = "SUCCESS",
+    latency_ms: float = 20.0,
+    offset_s: int = 0,
+    offset_ms: int = 10,
+    attributes: Mapping[str, object] | None = None,
+    base_time: datetime | None = None,
+) -> OTelGenAISpanRecord:
+    """Zero-token tool/retrieval child span factory for Silver + Gold tests."""
+    return make_span(
+        trace_id,
+        span_id,
+        parent_span_id=parent_span_id,
+        span_name="retrieval" if span_kind == GenAISpanKind.RETRIEVAL else "execute_tool",
+        app_id=app_id,
+        span_kind=span_kind,
+        model_name="none",
+        tool_name=tool_name,
+        tool_call_status=tool_call_status,
+        input_tokens=0,
+        cached_input_tokens=0,
+        output_tokens=0,
+        thinking_tokens=0,
+        latency_ms=latency_ms,
+        offset_s=offset_s,
+        offset_ms=offset_ms,
+        attributes=attributes,
+        base_time=base_time,
+    )
+
+
+def make_eval_result_row(  # noqa: PLR0913
+    eval_id: str,
+    eval_run_id: str,
+    trace_id: str,
+    app_id: str,
+    *,
+    outcome_id: str | None = None,
+    rubric_id: str = "groundedness_4pt_v1",
+    judge_model: str = "gemini-3.8-flash",
+    sampling_stratum: str = "CANARY_5PCT",
+    rule0_pass: bool = True,
+    passed: bool = True,
+    input_tokens: int = 500,
+    output_tokens: int = 50,
+    evaluated_at: str = "2026-11-21T12:05:00+00:00",
+    policy_sha256: str | None = None,
+    amended_clause_ids: str | None = None,
+    target_clause_id: str | None = None,
+    judge_model_snapshot_id: str | None = None,
+) -> dict[str, object]:
+    """Canonical `agent_eval.eval_results` row builder for Silver + Gold SQL tests."""
+    row: dict[str, object] = {
+        "eval_id": eval_id,
+        "eval_run_id": eval_run_id,
+        "trace_id": trace_id,
+        "outcome_id": outcome_id,
+        "apphub_application_id": app_id,
+        "rubric_id": rubric_id,
+        "judge_model": judge_model,
+        "sampling_stratum": sampling_stratum,
+        "rule0_pass": rule0_pass,
+        "reasoning_trace": "verdict",
+        "ordinal_score": 4 if passed else 1,
+        "binary_pass": passed,
+        "judge_status": "SCORED",
+        "judge_input_tokens": input_tokens,
+        "judge_output_tokens": output_tokens,
+        "judge_thinking_tokens": 0,
+        "evaluated_at": evaluated_at,
+    }
+    if policy_sha256 is not None:
+        row["policy_sha256"] = policy_sha256
+    if amended_clause_ids is not None:
+        row["amended_clause_ids"] = amended_clause_ids
+    if target_clause_id is not None:
+        row["target_clause_id"] = target_clause_id
+    if judge_model_snapshot_id is not None:
+        row["judge_model_snapshot_id"] = judge_model_snapshot_id
+    return row
+
+
+def make_raw_bronze_span(  # noqa: PLR0913
+    trace_id: str,
+    span_id: str,
+    app_id: str | None,
+    ts_iso: str,
+    *,
+    op_name: str = "invoke_agent",
+    kind: int = 2,
+    service_name: str = "eval-svc",
+    include_usage: bool = True,
+    extra_attrs: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Build a raw Cloud Trace `_AllSpans` row dict for Silver edge-case tests."""
+    attrs: dict[str, object] = {
+        "gen_ai.operation.name": op_name,
+        "gen_ai.request.model": "gemini-3.8-flash",
+        "gen_ai.input.messages": [{"role": "user", "text": "q"}],
+        "gen_ai.output.messages": [{"role": "assistant", "text": "a"}],
+    }
+    if include_usage:
+        attrs["gen_ai.usage.input_tokens"] = 10_000
+        attrs["gen_ai.usage.output_tokens"] = 500
+    if extra_attrs:
+        attrs.update(extra_attrs)
+    res_attrs: dict[str, object] = {"service.name": service_name}
+    if app_id is not None:
+        res_attrs["apphub.application.id"] = app_id
+    return {
+        "trace_id": trace_id,
+        "span_id": span_id,
+        "parent_span_id": None,
+        "name": op_name,
+        "kind": kind,
+        "start_time": ts_iso,
+        "end_time": ts_iso,
+        "receive_time": ts_iso,
+        "status": {"code": 1},
+        "attributes": attrs,
+        "resource": {"attributes": res_attrs},
+        "instrumentation_scope": {"name": "bq_eval.offline"},
+        "events": [],
+        "links": [],
+    }
+
+
 def eval_traces(  # noqa: PLR0913
     spans: Sequence[OTelGenAISpanRecord],
     *,
@@ -125,6 +259,7 @@ def eval_traces(  # noqa: PLR0913
     sme_confusion: ConfusionMatrix
     | Mapping[str, ConfusionMatrix]
     | Mapping[tuple[str, str], ConfusionMatrix]
+    | Mapping[tuple[str, str, str], ConfusionMatrix]
     | None = None,
     rubric_id: str = "groundedness_4pt_v1",
     judge_cost_per_call_usd: float = 0.0025,
@@ -158,6 +293,7 @@ def eval_all_rubrics(  # noqa: PLR0913
     sme_confusion: ConfusionMatrix
     | Mapping[str, ConfusionMatrix]
     | Mapping[tuple[str, str], ConfusionMatrix]
+    | Mapping[tuple[str, str, str], ConfusionMatrix]
     | None = None,
     rubric_id: str = "groundedness_4pt_v1",
     judge_cost_per_call_usd: float = 0.0025,
@@ -231,7 +367,7 @@ def seed_sme_confusion(  # noqa: PLR0913
     *,
     rubric_id: str = "groundedness_4pt_v1",
     labeled_at: str = "2026-11-21T12:10:00+00:00",
-    sampling_stratum: str | None = None,
+    sampling_stratum: str | None = "HEALTHY_POPULATION",
 ) -> None:
     """Insert `ConfusionMatrix` rows into `agent_eval.sme_labels` inside `runner`."""
     rows: list[dict[str, object]] = []
@@ -262,6 +398,30 @@ def seed_sme_confusion(  # noqa: PLR0913
             )
     if rows:
         runner.load_rows("agent_eval.sme_labels", rows, append=True)
+
+
+def make_sor_event(  # noqa: PLR0913
+    event_id: str,
+    event_type: str,
+    action_id: str,
+    *,
+    trace_id: str | None = None,
+    action_args: str | None = '{"amount":500}',
+    payload_json: str | None = None,
+    event_time: str = "2026-11-21T11:59:50+00:00",
+) -> dict[str, object]:
+    """Build an authoritative `workflow_events_sor` row for approval/commit gate tests."""
+    return {
+        "event_id": event_id,
+        "event_time": event_time,
+        "event_type": event_type,
+        "source_system": "core_ledger",
+        "trace_id": trace_id,
+        "action_id": action_id,
+        "action_args": action_args,
+        "actor_id": "approver-carol" if event_type == "outcome.approved" else "core_ledger",
+        "payload_json": payload_json,
+    }
 
 
 def normalize_ai_tvf_sql(sql: str) -> str:

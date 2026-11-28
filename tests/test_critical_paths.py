@@ -20,6 +20,7 @@ from bq_eval.core.engine.calibration import (
     rogan_gladen_calibrate,
     rogan_gladen_wilson_ci,
     stratified_rogan_gladen_calibrate,
+    stratum_specific_rogan_gladen_calibrate,
 )
 from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
@@ -32,7 +33,39 @@ from bq_eval.finops.engine.spend import (
     allocate_focus_two_pool_chargeback,
     compute_pareto_frontier,
 )
-from tests.conftest import eval_traces, make_span, open_runner_for_spans, seed_sme_confusion
+from tests.conftest import (
+    eval_traces,
+    make_eval_result_row,
+    make_raw_bronze_span,
+    make_span,
+    open_runner_for_spans,
+    seed_sme_confusion,
+)
+
+_BASE_TS = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+
+
+def _span_batch(
+    prefix: str,
+    app_id: str,
+    count: int,
+    *,
+    latency_ms: float = 400.0,
+    attrs: dict[str, object] | None = None,
+) -> list[OTelGenAISpanRecord]:
+    offset0 = 200 if latency_ms >= 5000.0 else 0
+    return [
+        make_span(
+            f"tr-{prefix}-{i:03d}",
+            f"sp-{prefix}-{i:03d}",
+            app_id=app_id,
+            latency_ms=latency_ms,
+            offset_s=offset0 + i,
+            attributes=attrs,
+            base_time=_BASE_TS,
+        )
+        for i in range(count)
+    ]
 
 
 def test_silver_gold_rogan_gladen_and_gwet_ac2_exact_parity() -> None:
@@ -239,44 +272,20 @@ def test_unjudged_stratum_fails_closed() -> None:
 
 def test_judged_exceeding_population_fails_closed() -> None:
     """`A-15`: Orphan `eval_results` trace IDs or `judged_n > pop_n` fail closed to UNCALIBRATED / NULL."""
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     with pytest.raises(ValueError, match="cannot exceed population_count"):
         stratified_rogan_gladen_calibrate([(10, 11, 10)], cm)
 
-    spans = [
-        make_span(
-            f"tr-pop-{i:02d}", f"sp-pop-{i:02d}", app_id="orphan-app", offset_s=i, base_time=base
-        )
-        for i in range(10)
-    ]
+    spans = _span_batch("pop", "orphan-app", 10)
     with open_runner_for_spans(spans) as runner:
         eval_rows = [
-            {
-                "eval_id": f"ev-pop-{i:02d}",
-                "eval_run_id": "run-orphan",
-                "trace_id": f"tr-pop-{i:02d}",
-                "apphub_application_id": "orphan-app",
-                "rubric_id": "groundedness_4pt_v1",
-                "judge_model": "gemini-3.8-flash",
-                "sampling_stratum": "CANARY_5PCT",
-                "rule0_pass": True,
-                "ordinal_score": 4,
-                "binary_pass": True,
-                "judge_status": "SCORED",
-                "judge_input_tokens": 500,
-                "judge_output_tokens": 50,
-                "judge_thinking_tokens": 0,
-                "evaluated_at": "2026-11-21T12:05:00+00:00",
-            }
-            for i in range(10)
+            make_eval_result_row(f"ev-pop-{i:02d}", "run-orphan", s.trace_id, "orphan-app")
+            for i, s in enumerate(spans)
         ]
         eval_rows.append(
-            {
-                **eval_rows[0],
-                "eval_id": "ev-orphan-extra",
-                "trace_id": "tr-nonexistent-999",
-            }
+            make_eval_result_row(
+                "ev-orphan-extra", "run-orphan", "tr-nonexistent-999", "orphan-app"
+            )
         )
         runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
         seed_sme_confusion(runner, "orphan-app", cm)
@@ -292,17 +301,10 @@ def test_judged_exceeding_population_fails_closed() -> None:
 
 def test_agreement_gate_minimum_pairs_and_status() -> None:
     """`A-13` / `A-18`: `passes_irr_gate = FALSE` blocks `CALIBRATED`, enforces `RL-1 >= 100`, and flags `STALE_CALIBRATION`."""
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
-    spans = [
-        make_span(
-            f"tr-irr-{i:02d}", f"sp-irr-{i:02d}", app_id="irr-app", offset_s=i, base_time=base
-        )
-        for i in range(15)
-    ]
-    # Binary TPR=TNR=1.0 via confusion matrix, but only 6 ordinal pairs (< 10 minimum) -> fails closed!
+    spans = _span_batch("irr", "irr-app", 15)
     short_pairs_res = eval_traces(
         spans=spans,
-        judge_outcomes={f"tr-irr-{i:02d}": True for i in range(15)},
+        judge_outcomes={s.trace_id: True for s in spans},
         sme_confusion=ConfusionMatrix(tp=10, fn=0, tn=10, fp=0),
         sme_ordinal_pairs=[(4, 4), (4, 4), (4, 4), (1, 1), (1, 1), (1, 1)],
     )["irr-app"]
@@ -310,7 +312,6 @@ def test_agreement_gate_minimum_pairs_and_status() -> None:
     assert short_pairs_res.calibration_status == "UNCALIBRATED"
     assert short_pairs_res.calibrated_pass_rate is None
 
-    # Dual-SME disagreement (`sme_vs_sme_ac2 < 0.80`), dual-SME floor `< min_pairs`, & `STALE_CALIBRATION`
     gate_dual_fail = evaluate_calibration_agreement_gate(
         [4] * 10 + [1] * 10,
         [4] * 10 + [1] * 10,
@@ -330,25 +331,14 @@ def test_agreement_gate_minimum_pairs_and_status() -> None:
         runner.load_rows(
             "agent_eval.eval_results",
             [
-                {
-                    "eval_id": f"ev-st-{i:02d}",
-                    "eval_run_id": "run-st",
-                    "trace_id": f"tr-irr-{i:02d}",
-                    "apphub_application_id": "irr-app",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "judge_model": "gemini-3.8-flash",
-                    "judge_model_snapshot_id": "gemini-3.8-flash@2026-12",
-                    "sampling_stratum": "CANARY_5PCT",
-                    "rule0_pass": True,
-                    "ordinal_score": 4,
-                    "binary_pass": True,
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 500,
-                    "judge_output_tokens": 50,
-                    "judge_thinking_tokens": 0,
-                    "evaluated_at": "2026-11-21T12:05:00+00:00",
-                }
-                for i in range(15)
+                make_eval_result_row(
+                    f"ev-st-{i:02d}",
+                    "run-st",
+                    s.trace_id,
+                    "irr-app",
+                    judge_model_snapshot_id="gemini-3.8-flash@2026-12",
+                )
+                for i, s in enumerate(spans)
             ],
             append=True,
         )
@@ -401,17 +391,11 @@ def test_python_calibration_enforces_minimum_samples() -> None:
 
 def test_boundary_interval_not_degenerate() -> None:
     """Lang & Reiczigel (2014) CI never collapses at 100%/0% boundaries and enforces min-n (`A-2`)."""
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     cm_std = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
-    spans_15 = [
-        make_span(
-            f"tr-b15-{i:02d}", f"sp-b15-{i:02d}", app_id="b15-app", offset_s=i, base_time=base
-        )
-        for i in range(15)
-    ]
+    spans_15 = _span_batch("b15", "b15-app", 15)
     sq_15 = eval_traces(
         spans=spans_15,
-        judge_outcomes={f"tr-b15-{i:02d}": True for i in range(15)},
+        judge_outcomes={s.trace_id: True for s in spans_15},
         sme_confusion=cm_std,
     )["b15-app"]
     py_15 = rogan_gladen_calibrate(1.0, 15, cm_std)
@@ -420,46 +404,31 @@ def test_boundary_interval_not_degenerate() -> None:
     assert sq_15.calibrated_ci_95_lower is not None and sq_15.calibrated_ci_95_lower < 0.70
 
     cm_perf = ConfusionMatrix(tp=25, fn=0, tn=5, fp=0)
-    spans_236 = [
-        make_span(
-            f"tr-b236-{i:03d}", f"sp-b236-{i:03d}", app_id="b236-app", offset_s=i, base_time=base
-        )
-        for i in range(236)
-    ]
+    spans_236 = _span_batch("b236", "b236-app", 236)
     sq_236 = eval_traces(
         spans=spans_236,
-        judge_outcomes={f"tr-b236-{i:03d}": True for i in range(236)},
+        judge_outcomes={s.trace_id: True for s in spans_236},
         sme_confusion=cm_perf,
     )["b236-app"]
     py_236 = rogan_gladen_calibrate(1.0, 236, cm_perf)
     assert sq_236.calibrated_ci_95_lower == pytest.approx(py_236.ci_95_lower, abs=1e-12)
     assert sq_236.calibrated_ci_95_upper == pytest.approx(1.0, abs=1e-12)
 
-    spans_20 = [
-        make_span(
-            f"tr-z20-{i:02d}", f"sp-z20-{i:02d}", app_id="z20-app", offset_s=i, base_time=base
-        )
-        for i in range(20)
-    ]
+    spans_20 = _span_batch("z20", "z20-app", 20)
     sq_0 = eval_traces(
         spans=spans_20,
-        judge_outcomes={f"tr-z20-{i:02d}": False for i in range(20)},
+        judge_outcomes=dict.fromkeys((s.trace_id for s in spans_20), False),
         sme_confusion=cm_perf,
     )["z20-app"]
     py_0 = rogan_gladen_calibrate(0.0, 20, cm_perf)
     assert sq_0.calibrated_ci_95_upper == pytest.approx(py_0.ci_95_upper, abs=1e-12)
     assert sq_0.calibrated_ci_95_upper is not None and 0.05 < sq_0.calibrated_ci_95_upper < 0.50
 
-    spans_10 = [
-        make_span(
-            f"tr-s10-{i:02d}", f"sp-s10-{i:02d}", app_id="s10-app", offset_s=i, base_time=base
-        )
-        for i in range(10)
-    ]
+    spans_10 = _span_batch("s10", "s10-app", 10)
     assert (
         eval_traces(
             spans=spans_10[:9],
-            judge_outcomes={f"tr-s10-{i:02d}": True for i in range(9)},
+            judge_outcomes={s.trace_id: True for s in spans_10[:9]},
             sme_confusion=cm_std,
         )["s10-app"].calibration_status
         == "UNCALIBRATED"
@@ -467,7 +436,7 @@ def test_boundary_interval_not_degenerate() -> None:
     assert (
         eval_traces(
             spans=spans_10,
-            judge_outcomes={f"tr-s10-{i:02d}": True for i in range(10)},
+            judge_outcomes={s.trace_id: True for s in spans_10},
             sme_confusion=ConfusionMatrix(tp=6, fn=0, tn=4, fp=0),
         )["s10-app"].calibration_status
         == "UNCALIBRATED"
@@ -639,3 +608,161 @@ def test_outcome_requires_step1() -> None:
     assert bq_outcomes["out-clean-pass"] == ("succeeded", True)
     assert int(str(bq_cpvo["total_outcomes"])) == twin.outcome_total_count == 6
     assert int(str(bq_cpvo["verified_outcomes"])) == twin.outcome_verified_count == 1
+
+
+def _assert_sampled_weights_and_eval_run_exclusion() -> None:
+    spans = [
+        *_span_batch("smp-h", "sampled-app", 10, attrs={"bq_eval.sampling_probability": 0.1}),
+        *_span_batch(
+            "smp-t",
+            "sampled-app",
+            10,
+            latency_ms=8000.0,
+            attrs={"bq_eval.sampling_probability": 1.0},
+        ),
+        make_span(
+            "tr-smp-r0fail",
+            "sp-smp-r0fail",
+            app_id="sampled-app",
+            status_code="ERROR",
+            rule0_pass=False,
+            offset_s=45,
+            attributes={"bq_eval.sampling_probability": 1.0},
+            base_time=_BASE_TS,
+        ),
+    ]
+    cm_perf = ConfusionMatrix(tp=10, fn=0, tn=10, fp=0)
+    with open_runner_for_spans(spans) as runner:
+        runner.conn.execute(
+            "UPDATE silver_ref__app_registry SET sampling_mode = 'sampled', risk_tier = 'RL-3b' "
+            "WHERE app_id = 'sampled-app'"
+        )
+        runner.load_rows(
+            "obs_traces._AllSpans",
+            [
+                make_raw_bronze_span(
+                    "tr-evalrun-notraffic",
+                    "sp-evalrun-notraffic",
+                    "sampled-app",
+                    "2026-11-21T12:01:00+00:00",
+                    extra_attrs={"bq_eval.eval_run_id": "eval-run-99"},
+                )
+            ],
+            append=True,
+        )
+        eval_rows = [
+            make_eval_result_row(
+                f"ev-smp-{tid}",
+                "run-smp",
+                tid,
+                "sampled-app",
+                passed=passed,
+                sampling_stratum=stratum,
+                rule0_pass=stored_r0,
+            )
+            for tid, passed, stratum, stored_r0 in [
+                *((f"tr-smp-h-{i:03d}", True, "CANARY_10PCT", False) for i in range(10)),
+                *((f"tr-smp-t-{i:03d}", False, "ERROR_OR_SLA_TAIL", True) for i in range(10)),
+                ("tr-smp-r0fail", True, "ERROR_OR_SLA_TAIL", True),
+                ("tr-evalrun-notraffic", False, "CANARY_10PCT", True),
+            ]
+        ]
+        runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
+        seed_sme_confusion(runner, "sampled-app", cm_perf, sampling_stratum="HEALTHY_POPULATION")
+        seed_sme_confusion(runner, "sampled-app", cm_perf, sampling_stratum="ERROR_OR_SLA_TAIL")
+        row = runner.query(
+            "SELECT production_traces, judged_samples, calibration_status, raw_judge_pass_rate, "
+            "calibrated_pass_rate, agent_gym_eval_usd FROM `agent_eval.v_agent_eval_and_finops_summary` "
+            "WHERE apphub_application_id = 'sampled-app'"
+        ).rows[0]
+        assert int(str(row["production_traces"])) == 21
+        assert int(str(row["judged_samples"])) == 20
+        assert row["calibration_status"] == "CALIBRATED"
+        assert float(str(row["raw_judge_pass_rate"])) == pytest.approx(10.0 / 11.0, abs=1e-12)
+        assert float(str(row["calibrated_pass_rate"])) == pytest.approx(10.0 / 11.0, abs=1e-12)
+        assert float(str(row["agent_gym_eval_usd"])) > 0.0
+
+        runner.load_rows(
+            "obs_traces._AllSpans",
+            [
+                make_raw_bronze_span(
+                    "tr-smp-missing-p",
+                    "sp-smp-missing-p",
+                    "sampled-app",
+                    "2026-11-21T12:02:00+00:00",
+                )
+            ],
+            append=True,
+        )
+        missing_p = runner.query(
+            "SELECT calibration_status, raw_judge_pass_rate, calibrated_pass_rate "
+            "FROM `agent_eval.v_agent_eval_and_finops_summary` WHERE apphub_application_id = 'sampled-app'"
+        ).rows[0]
+        assert missing_p["calibration_status"] == "UNCALIBRATED"
+        assert missing_p["raw_judge_pass_rate"] is None
+        assert missing_p["calibrated_pass_rate"] is None
+
+
+def test_sampling_and_stratum_fail_closed() -> None:
+    """`S-27`: Inverse-probability weights, required SME strata, per-stratum floors, and per-stratum Wilson CIs."""
+    _assert_sampled_weights_and_eval_run_exclusion()
+    spans_200 = [
+        *_span_batch("ci-h", "ci-stratum-app", 190),
+        *_span_batch("ci-t", "ci-stratum-app", 10, latency_ms=8000.0),
+    ]
+    outcomes_200 = {
+        **{f"tr-ci-h-{i:03d}": (i < 171) for i in range(190)},
+        **{f"tr-ci-t-{i:03d}": (i < 4) for i in range(10)},
+    }
+    cm_h = ConfusionMatrix(tp=200, fn=0, tn=200, fp=0)
+    cm_t = ConfusionMatrix(tp=100, fn=100, tn=200, fp=0)
+    ord_pairs = [(4, 4)] * 60 + [(1, 1)] * 60
+
+    sq_ci = eval_traces(
+        spans=spans_200,
+        judge_outcomes=outcomes_200,
+        sme_confusion={
+            ("ci-stratum-app", "groundedness_4pt_v1", "HEALTHY_POPULATION"): cm_h,
+            ("ci-stratum-app", "groundedness_4pt_v1", "ERROR_OR_SLA_TAIL"): cm_t,
+        },
+        sme_ordinal_pairs=ord_pairs,
+    )["ci-stratum-app"]
+    py_ci = stratum_specific_rogan_gladen_calibrate([(190, 190, 171, cm_h), (10, 10, 4, cm_t)])
+    assert sq_ci.calibration_status == "CALIBRATED"
+    assert sq_ci.calibrated_pass_rate == pytest.approx(0.895, abs=1e-12)
+    assert sq_ci.calibrated_pass_rate == pytest.approx(py_ci.calibrated_pass_rate, abs=1e-12)
+    assert sq_ci.calibrated_ci_95_lower == pytest.approx(py_ci.ci_95_lower, abs=1e-12)
+    assert sq_ci.calibrated_ci_95_upper == pytest.approx(py_ci.ci_95_upper, abs=1e-12)
+    assert sq_ci.calibrated_ci_95_lower is not None and sq_ci.calibrated_ci_95_upper is not None
+    assert sq_ci.calibrated_ci_95_lower < 0.895 < sq_ci.calibrated_ci_95_upper
+
+    small_tail = spans_200[:15] + spans_200[190:194]
+    short_tail_res = eval_traces(
+        spans=small_tail,
+        judge_outcomes={s.trace_id: True for s in small_tail},
+        sme_confusion={
+            ("ci-stratum-app", "groundedness_4pt_v1", "HEALTHY_POPULATION"): cm_h,
+            ("ci-stratum-app", "groundedness_4pt_v1", "ERROR_OR_SLA_TAIL"): cm_h,
+        },
+        sme_ordinal_pairs=ord_pairs,
+    )["ci-stratum-app"]
+    assert short_tail_res.calibration_status == "UNCALIBRATED"
+    assert short_tail_res.calibrated_pass_rate is None
+
+    with open_runner_for_spans(spans_200[:15]) as runner:
+        runner.load_rows(
+            "agent_eval.eval_results",
+            [
+                make_eval_result_row(f"ev-ns-{i}", "run-ns", f"tr-ci-h-{i:03d}", "ci-stratum-app")
+                for i in range(15)
+            ],
+            append=True,
+        )
+        seed_sme_confusion(runner, "ci-stratum-app", cm_h, sampling_stratum=None)
+        seed_sme_confusion(runner, "ci-stratum-app", cm_h, sampling_stratum="BOGUS_STRATUM")
+        bad_sme = runner.query(
+            "SELECT calibration_status, calibrated_pass_rate FROM `agent_eval.v_agent_eval_and_finops_summary` "
+            "WHERE apphub_application_id = 'ci-stratum-app'"
+        ).rows[0]
+    assert bad_sme["calibration_status"] == "UNCALIBRATED"
+    assert bad_sme["calibrated_pass_rate"] is None

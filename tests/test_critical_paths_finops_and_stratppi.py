@@ -17,6 +17,7 @@ from bq_eval.core.engine.calibration import (
     rogan_gladen_calibrate,
     rogan_gladen_wilson_ci,
     stratified_rogan_gladen_calibrate,
+    stratum_specific_rogan_gladen_calibrate,
 )
 from bq_eval.core.engine.cost import compute_span_cost_usd
 from bq_eval.core.engine.sql_eval import (
@@ -294,25 +295,43 @@ def test_stratppi_20_to_1_tail_sampling_sql_python_parity() -> None:
             sampling_strata[tid] = stratum
 
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
+    cm_tail = ConfusionMatrix(tp=20, fn=5, tn=15, fp=2)
     py_strat = stratified_rogan_gladen_calibrate(
         strata=[(50, 50, 10), (950, 50, 48)],
         confusion=cm,
     )
-    sql_summary = eval_traces(
+    assert py_strat.raw_pass_rate == pytest.approx(0.922, abs=1e-12)
+
+    missing_tail_sme = eval_traces(
         spans=spans,
         judge_outcomes=judge_outcomes,
         sme_confusion=cm,
         sampling_strata=sampling_strata,
         sla_latency_ms=5000.0,
     )["strat-app"]
+    assert missing_tail_sme.calibration_status == "UNCALIBRATED"
+    assert missing_tail_sme.calibrated_pass_rate is None
 
-    assert py_strat.raw_pass_rate == pytest.approx(0.922, abs=1e-12)
-    assert sql_summary.raw_judge_pass_rate == pytest.approx(py_strat.raw_pass_rate, abs=1e-12)
-    assert sql_summary.calibrated_pass_rate == pytest.approx(
-        py_strat.calibrated_pass_rate, abs=1e-12
+    py_ss = stratum_specific_rogan_gladen_calibrate(
+        strata=[(50, 50, 10, cm_tail), (950, 50, 48, cm)],
     )
-    assert sql_summary.calibrated_ci_95_lower == pytest.approx(py_strat.ci_95_lower, abs=1e-12)
-    assert sql_summary.calibrated_ci_95_upper == pytest.approx(py_strat.ci_95_upper, abs=1e-12)
+    sql_summary = eval_traces(
+        spans=spans,
+        judge_outcomes=judge_outcomes,
+        sme_confusion={
+            ("strat-app", "groundedness_4pt_v1", "HEALTHY_POPULATION"): cm,
+            ("strat-app", "groundedness_4pt_v1", "ERROR_OR_SLA_TAIL"): cm_tail,
+        },
+        sme_ordinal_pairs=[(4, 4)] * 50 + [(1, 1)] * 50,
+        sampling_strata=sampling_strata,
+        sla_latency_ms=5000.0,
+    )["strat-app"]
+
+    assert sql_summary.calibration_status == "CALIBRATED"
+    assert sql_summary.raw_judge_pass_rate == pytest.approx(py_ss.raw_pass_rate, abs=1e-12)
+    assert sql_summary.calibrated_pass_rate == pytest.approx(py_ss.calibrated_pass_rate, abs=1e-12)
+    assert sql_summary.calibrated_ci_95_lower == pytest.approx(py_ss.ci_95_lower, abs=1e-12)
+    assert sql_summary.calibrated_ci_95_upper == pytest.approx(py_ss.ci_95_upper, abs=1e-12)
 
     perfect_cm = ConfusionMatrix(tp=50, fn=0, tn=20, fp=0)
     wilson_lo, wilson_hi = rogan_gladen_wilson_ci(1.0, 20, perfect_cm)

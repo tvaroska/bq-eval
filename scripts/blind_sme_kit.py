@@ -47,7 +47,7 @@ BLIND_CSV_COLUMNS: tuple[str, ...] = (
 _IDENT_RE = re.compile(r"^[a-zA-Z0-9_-]{2,64}$")
 _STRICT_SCORE_STR_RE = re.compile(r"^[1-4]$")
 _TRAP_CASE_SLUG_RE = re.compile(
-    r"\bkyc-(?:s2trap|clean|pobox|ocr|struct)[a-z0-9-]*\b",
+    r"\bkyc-(?:case-redacted(?:-[a-z0-9-]+)?|(?:s2trap|clean|pobox|ocr|struct)[a-z0-9-]*)\b",
     re.IGNORECASE,
 )
 
@@ -310,6 +310,7 @@ def _load_eligible_sme_cases(
                 "rubric_id": rubric_id,
                 "passing_score": passing_score,
                 "rule0_pass": r0_bool,
+                "sampling_stratum": str(row.get("sampling_stratum") or "HEALTHY_POPULATION"),
                 "user_prompt": _scrub_blind_text(prompt),
                 "retrieved_context": _scrub_blind_text(
                     str(row.get("retrieved_context", "")).strip()
@@ -413,6 +414,7 @@ def export_blind_sme_kit(  # noqa: PLR0913
                 "apphub_application_id": c["apphub_application_id"],
                 "judge_ordinal_score": c["judge_ordinal_score"],
                 "rule0_pass": bool(c["rule0_pass"]),
+                "sampling_stratum": c["sampling_stratum"],
             }
             for c in eligible
         },
@@ -520,6 +522,7 @@ def _write_sme_labels_merge_sql(  # noqa: PLR0913
         r0_sql = (
             "TRUE" if _parse_strict_bool(meta.get("rule0_pass", True), default=True) else "FALSE"
         )
+        stratum = str(meta.get("sampling_stratum") or "HEALTHY_POPULATION")
         j_pass = "TRUE" if j_sc >= passing_score else "FALSE"
         sc_a = scores_a[tid]
         sc_b = scores_b[tid]
@@ -529,6 +532,7 @@ def _write_sme_labels_merge_sql(  # noqa: PLR0913
         selects.append(
             f"SELECT {_sql_str(label_id)} AS label_id, {_sql_str(tid)} AS trace_id, "
             f"{_sql_str(app_id)} AS apphub_application_id, {_sql_str(rubric_id)} AS rubric_id, "
+            f"{_sql_str(stratum)} AS sampling_stratum, "
             f"{r0_sql} AS rule0_pass, {consensus} AS human_ordinal_score, {h_pass} AS human_pass, "
             f"{j_sc} AS judge_ordinal_score, {j_pass} AS judge_pass, "
             f"{_sql_str(combined_rater)} AS rater_id, {_sql_str(rater_a_id)} AS rater_a_id, "
@@ -542,6 +546,7 @@ def _write_sme_labels_merge_sql(  # noqa: PLR0913
         f"WHEN MATCHED THEN\n"
         f"  UPDATE SET\n"
         f"    apphub_application_id = src.apphub_application_id,\n"
+        f"    sampling_stratum = src.sampling_stratum,\n"
         f"    rule0_pass = src.rule0_pass,\n"
         f"    human_ordinal_score = src.human_ordinal_score,\n"
         f"    human_pass = src.human_pass,\n"
@@ -554,10 +559,10 @@ def _write_sme_labels_merge_sql(  # noqa: PLR0913
         f"    rater_b_score = src.rater_b_score,\n"
         f"    labeled_at = CURRENT_TIMESTAMP()\n"
         f"WHEN NOT MATCHED THEN\n"
-        f"  INSERT (label_id, trace_id, apphub_application_id, rubric_id, rule0_pass, "
+        f"  INSERT (label_id, trace_id, apphub_application_id, rubric_id, sampling_stratum, rule0_pass, "
         f"human_ordinal_score, human_pass, judge_ordinal_score, judge_pass, rater_id, "
         f"rater_a_id, rater_b_id, rater_a_score, rater_b_score, labeled_at)\n"
-        f"  VALUES (src.label_id, src.trace_id, src.apphub_application_id, src.rubric_id, "
+        f"  VALUES (src.label_id, src.trace_id, src.apphub_application_id, src.rubric_id, src.sampling_stratum, "
         f"src.rule0_pass, src.human_ordinal_score, src.human_pass, src.judge_ordinal_score, "
         f"src.judge_pass, src.rater_id, src.rater_a_id, src.rater_b_id, src.rater_a_score, "
         f"src.rater_b_score, CURRENT_TIMESTAMP());\n"

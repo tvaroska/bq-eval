@@ -20,6 +20,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       CASE WHEN tm.has_gw_caller THEN gw_r.app_id ELSE tm.root_app_id END AS trace_owner_app_id,
       tm.root_user_id AS trace_user_id,
       COALESCE(tm.gw_tenant_id, tm.root_tenant_id, tm.earliest_tenant_id) AS trace_tenant_id,
+      tm.action_tools_kv,
       ROW_NUMBER() OVER (PARTITION BY tm.trace_id ORDER BY gw_r.effective_from DESC) AS reg_rn
     FROM (
       SELECT
@@ -31,10 +32,11 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
         ARRAY_AGG(CASE WHEN s.source_class = 'platform' THEN s.caller_app_id END IGNORE NULLS ORDER BY s.start_time ASC, s.span_id ASC LIMIT 1)[SAFE_OFFSET(0)] AS gw_caller_app_id,
         ARRAY_AGG(CASE WHEN s.source_class = 'platform' AND s.caller_app_id IS NOT NULL THEN s.start_time END IGNORE NULLS ORDER BY s.start_time ASC, s.span_id ASC LIMIT 1)[SAFE_OFFSET(0)] AS gw_start_time,
         ARRAY_AGG(CASE WHEN s.source_class = 'platform' THEN s.tenant_id END IGNORE NULLS ORDER BY s.start_time ASC, s.span_id ASC LIMIT 1)[SAFE_OFFSET(0)] AS gw_tenant_id,
-        ARRAY_AGG(s.tenant_id IGNORE NULLS ORDER BY s.start_time ASC, s.span_id ASC LIMIT 1)[SAFE_OFFSET(0)] AS earliest_tenant_id
+        ARRAY_AGG(s.tenant_id IGNORE NULLS ORDER BY s.start_time ASC, s.span_id ASC LIMIT 1)[SAFE_OFFSET(0)] AS earliest_tenant_id,
+        STRING_AGG(CASE WHEN s.source_class = 'platform' AND s.action_id IS NOT NULL AND s.tool_name IS NOT NULL THEN CONCAT(s.action_id, ':', s.tool_name) END, '|') AS action_tools_kv
       FROM (
         SELECT
-          trace_id, span_id, start_time, source_class, app_id, caller_app_id, user_id, tenant_id,
+          trace_id, span_id, start_time, source_class, app_id, caller_app_id, user_id, tenant_id, action_id, tool_name,
           ROW_NUMBER() OVER (
             PARTITION BY trace_id
             ORDER BY CASE WHEN source_class IS NOT NULL THEN 0 ELSE 1 END, start_time ASC, span_id ASC
@@ -360,7 +362,14 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
     SELECT
       r.*,
       SUM(CASE WHEN r.ev_rn > 1 AND r.row_content_sig = r.winning_sig THEN 1 ELSE 0 END) OVER (PARTITION BY r.source_class, r.event_id) AS duplicate_count,
-      SUM(CASE WHEN r.ev_rn > 1 AND r.row_content_sig != r.winning_sig THEN 1 ELSE 0 END) OVER (PARTITION BY r.source_class, r.event_id) AS conflict_count
+      SUM(CASE WHEN r.ev_rn > 1 AND r.row_content_sig != r.winning_sig THEN 1 ELSE 0 END) OVER (PARTITION BY r.source_class, r.event_id) AS conflict_count,
+      IF(
+        r.action_id IS NOT NULL
+          AND MIN(IF(r.is_authoritative AND r.ev_rn = 1, COALESCE(JSON_VALUE(r.payload_json, '$.tool_name'), JSON_VALUE(r.payload_json, '$."gen_ai.tool.name"'), JSON_VALUE(r.action_args, '$.tool_name')), NULL)) OVER (PARTITION BY r.action_id)
+            = MAX(IF(r.is_authoritative AND r.ev_rn = 1, COALESCE(JSON_VALUE(r.payload_json, '$.tool_name'), JSON_VALUE(r.payload_json, '$."gen_ai.tool.name"'), JSON_VALUE(r.action_args, '$.tool_name')), NULL)) OVER (PARTITION BY r.action_id),
+        MIN(IF(r.is_authoritative AND r.ev_rn = 1, COALESCE(JSON_VALUE(r.payload_json, '$.tool_name'), JSON_VALUE(r.payload_json, '$."gen_ai.tool.name"'), JSON_VALUE(r.action_args, '$.tool_name')), NULL)) OVER (PARTITION BY r.action_id),
+        CAST(NULL AS STRING)
+      ) AS sor_action_tool_name
     FROM ranked AS r
   ),
   with_bu AS (
@@ -371,6 +380,19 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       -- Trace-level gateway/root tenant takes precedence over untrusted child spans (blocks UC9 cross-tenant spoofing).
       COALESCE(to_map.trace_tenant_id, w.tenant_id) AS resolved_tenant_id,
       COALESCE(w.user_id, to_map.trace_user_id) AS resolved_user_id,
+      COALESCE(
+        JSON_VALUE(w.payload_json, '$.tool_name'),
+        JSON_VALUE(w.payload_json, '$."gen_ai.tool.name"'),
+        w.sor_action_tool_name,
+        CASE
+          WHEN w.action_id IS NOT NULL AND STRPOS(CONCAT('|', COALESCE(to_map.action_tools_kv, ''), '|'), CONCAT('|', w.action_id, ':')) > 0 THEN
+            SUBSTR(
+              SUBSTR(CONCAT('|', to_map.action_tools_kv, '|'), STRPOS(CONCAT('|', to_map.action_tools_kv, '|'), CONCAT('|', w.action_id, ':')) + LENGTH(w.action_id) + 2),
+              1,
+              STRPOS(SUBSTR(CONCAT('|', to_map.action_tools_kv, '|'), STRPOS(CONCAT('|', to_map.action_tools_kv, '|'), CONCAT('|', w.action_id, ':')) + LENGTH(w.action_id) + 2), '|') - 1
+            )
+        END
+      ) AS resolved_tool_name,
       ROW_NUMBER() OVER (PARTITION BY w.source_class, w.event_id ORDER BY r.effective_from DESC) AS bu_rn
     FROM with_counts AS w
     LEFT JOIN trace_owner AS to_map ON to_map.trace_id = w.trace_id AND to_map.reg_rn = 1
@@ -385,8 +407,32 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
     trace_id, span_id, response_id, outcome_id, linked_outcome_id, outcome_status, state_transition_to,
     conversation_id, verified_app_id AS trace_owner_app_id, action_id, nudge_id,
     control_id, control_layer, control_action, action_args,
-    CASE WHEN event_type = 'outcome.approved' AND action_args IS NOT NULL THEN `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args) ELSE CAST(NULL AS STRING) END AS approved_args_sha256,
-    CASE WHEN event_type = 'action.committed' AND action_args IS NOT NULL THEN `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args) ELSE CAST(NULL AS STRING) END AS committed_args_sha256,
+    CASE
+      WHEN event_type = 'outcome.approved' AND action_args IS NOT NULL THEN
+        IF(
+          JSON_VALUE(action_args, '$.tool_name') IS NOT NULL AND JSON_QUERY(action_args, '$.args') IS NOT NULL,
+          `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args),
+          IF(
+            resolved_tool_name IS NOT NULL,
+            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_tool_args_sha256`(resolved_tool_name, action_args),
+            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args)
+          )
+        )
+      ELSE CAST(NULL AS STRING)
+    END AS approved_args_sha256,
+    CASE
+      WHEN event_type = 'action.committed' AND action_args IS NOT NULL THEN
+        IF(
+          JSON_VALUE(action_args, '$.tool_name') IS NOT NULL AND JSON_QUERY(action_args, '$.args') IS NOT NULL,
+          `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args),
+          IF(
+            resolved_tool_name IS NOT NULL,
+            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_tool_args_sha256`(resolved_tool_name, action_args),
+            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args)
+          )
+        )
+      ELSE CAST(NULL AS STRING)
+    END AS committed_args_sha256,
     approved_expires_at, feedback_reason, duplicate_count, conflict_count,
     resolved_user_id AS user_id,
     resolved_tenant_id AS tenant_id,

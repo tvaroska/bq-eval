@@ -112,7 +112,7 @@ class HourlyBurndownExportRow(BaseModel):
     long_context_cliff_spans: int = Field(..., ge=0)
     weighted_burndown_tokens: NonNegFloat
     precomputed_weighted_burndown_tokens: NonNegFloat
-    total_cost_usd: NonNegFloat
+    total_cost_usd: NonNegFloat | None
 
 
 class OffPeakSchedulePlan(BaseModel):

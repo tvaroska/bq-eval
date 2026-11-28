@@ -33,26 +33,62 @@ from bq_eval.runner.engine.bronze_bridge import (
     spans_to_bronze_bundle as spans_to_bronze_bundle,
 )
 
+_VALID_STRATA = frozenset(
+    {
+        "HEALTHY_POPULATION",
+        "HEALTHY",
+        "FULL_POPULATION",
+        "ERROR_OR_SLA_TAIL",
+        "LOOP_OR_ERROR_TAIL",
+        "HEALTHY_SLOW",
+    }
+)
 
-def _resolve_per_app_rubric_cm(
+
+def _match_stratum_map(
+    sme_map: Mapping[str, ConfusionMatrix]
+    | Mapping[tuple[str, str], ConfusionMatrix]
+    | Mapping[tuple[str, str, str], ConfusionMatrix],
+    app_id: str,
+    rubric_id: str,
+) -> list[tuple[str, ConfusionMatrix]]:
+    three = [
+        (str(k[2]), v)
+        for k, v in sme_map.items()
+        if isinstance(k, tuple) and len(k) == 3 and k[0] == app_id and k[1] == rubric_id
+    ]
+    if three:
+        return three
+    two = [
+        (str(k[1]), v)
+        for k, v in sme_map.items()
+        if isinstance(k, tuple) and len(k) == 2 and k[0] == app_id and k[1] in _VALID_STRATA
+    ]
+    if two:
+        return two
+    for key, val in sme_map.items():
+        if key == (app_id, rubric_id):
+            return [("HEALTHY_POPULATION", val)]
+    for key, val in sme_map.items():
+        if key == app_id:
+            return [("HEALTHY_POPULATION", val)]
+    return []
+
+
+def _resolve_per_app_rubric_strata_cms(
     sme_confusion: ConfusionMatrix
     | Mapping[str, ConfusionMatrix]
     | Mapping[tuple[str, str], ConfusionMatrix]
+    | Mapping[tuple[str, str, str], ConfusionMatrix]
     | None,
     app_id: str,
     rubric_id: str,
-) -> ConfusionMatrix | None:
+) -> list[tuple[str, ConfusionMatrix]]:
     if sme_confusion is None:
-        return None
+        return []
     if isinstance(sme_confusion, ConfusionMatrix):
-        return sme_confusion
-    for key, val in sme_confusion.items():
-        if key == (app_id, rubric_id):
-            return val
-    for key, val in sme_confusion.items():
-        if key == app_id:
-            return val
-    return None
+        return [("HEALTHY_POPULATION", sme_confusion)]
+    return _match_stratum_map(sme_confusion, app_id, rubric_id)
 
 
 def _resolve_per_app_rubric_pairs(
@@ -87,6 +123,7 @@ def _make_sme_row(  # noqa: PLR0913
     h_pass: bool | None,
     j_ord: int | None,
     j_pass: bool | None,
+    sampling_stratum: str = "HEALTHY_POPULATION",
 ) -> dict[str, object]:
     return {
         "label_id": f"{prefix}-{seq}",
@@ -94,6 +131,7 @@ def _make_sme_row(  # noqa: PLR0913
         "apphub_application_id": app_id,
         "rubric_id": rub_id,
         "rater_id": "offline_sme",
+        "sampling_stratum": sampling_stratum,
         "rule0_pass": True,
         "human_ordinal_score": h_ord,
         "human_pass": h_pass,
@@ -103,65 +141,30 @@ def _make_sme_row(  # noqa: PLR0913
     }
 
 
-def _sme_rows_for_app_rubric(  # noqa: PLR0913
+def _append_cm_rows(  # noqa: PLR0913
+    rows: list[dict[str, object]],
+    seq: int,
     app_id: str,
     rub_id: str,
-    passing_score: int,
-    cm: ConfusionMatrix | None,
-    pairs: Sequence[tuple[int, int]] | None,
     labeled_at_iso: str,
-    seq: int,
-) -> tuple[list[dict[str, object]], int]:
-    rows: list[dict[str, object]] = []
-    if cm is not None and pairs is not None:
-        for h_pass, j_pass, count in (
-            (True, True, cm.tp),
-            (True, False, cm.fn),
-            (False, False, cm.tn),
-            (False, True, cm.fp),
-        ):
+    strata_cms: Sequence[tuple[str, ConfusionMatrix]],
+    *,
+    include_ordinals: bool,
+) -> int:
+    prefix = "sme-full" if include_ordinals else "sme-cm"
+    for stratum, cm in strata_cms:
+        cells = (
+            (4 if include_ordinals else None, True, 4 if include_ordinals else None, True, cm.tp),
+            (4 if include_ordinals else None, True, 2 if include_ordinals else None, False, cm.fn),
+            (1 if include_ordinals else None, False, 1 if include_ordinals else None, False, cm.tn),
+            (1 if include_ordinals else None, False, 4 if include_ordinals else None, True, cm.fp),
+        )
+        for h_ord, h_pass, j_ord, j_pass, count in cells:
             for _ in range(count):
                 seq += 1
                 rows.append(
                     _make_sme_row(
-                        "sme-cm",
-                        seq,
-                        app_id,
-                        rub_id,
-                        labeled_at_iso,
-                        h_ord=None,
-                        h_pass=h_pass,
-                        j_ord=None,
-                        j_pass=j_pass,
-                    )
-                )
-        for h_ord, j_ord in pairs:
-            seq += 1
-            rows.append(
-                _make_sme_row(
-                    "sme-ord",
-                    seq,
-                    app_id,
-                    rub_id,
-                    labeled_at_iso,
-                    h_ord=int(h_ord),
-                    h_pass=None,
-                    j_ord=int(j_ord),
-                    j_pass=None,
-                )
-            )
-    elif cm is not None:
-        for h_ord, h_pass, j_ord, j_pass, count in (
-            (4, True, 4, True, cm.tp),
-            (4, True, 2, False, cm.fn),
-            (1, False, 1, False, cm.tn),
-            (1, False, 4, True, cm.fp),
-        ):
-            for _ in range(count):
-                seq += 1
-                rows.append(
-                    _make_sme_row(
-                        "sme-full",
+                        prefix,
                         seq,
                         app_id,
                         rub_id,
@@ -170,22 +173,47 @@ def _sme_rows_for_app_rubric(  # noqa: PLR0913
                         h_pass=h_pass,
                         j_ord=j_ord,
                         j_pass=j_pass,
+                        sampling_stratum=stratum,
                     )
                 )
-    elif pairs is not None:
+    return seq
+
+
+def _sme_rows_for_app_rubric(  # noqa: PLR0913
+    app_id: str,
+    rub_id: str,
+    passing_score: int,
+    strata_cms: Sequence[tuple[str, ConfusionMatrix]],
+    pairs: Sequence[tuple[int, int]] | None,
+    labeled_at_iso: str,
+    seq: int,
+) -> tuple[list[dict[str, object]], int]:
+    rows: list[dict[str, object]] = []
+    if strata_cms:
+        seq = _append_cm_rows(
+            rows,
+            seq,
+            app_id,
+            rub_id,
+            labeled_at_iso,
+            strata_cms,
+            include_ordinals=(pairs is None),
+        )
+    if pairs is not None:
+        prefix = "sme-ord" if strata_cms else "sme-pair"
         for h_ord, j_ord in pairs:
             seq += 1
             rows.append(
                 _make_sme_row(
-                    "sme-pair",
+                    prefix,
                     seq,
                     app_id,
                     rub_id,
                     labeled_at_iso,
                     h_ord=int(h_ord),
-                    h_pass=int(h_ord) >= passing_score,
+                    h_pass=None if strata_cms else (int(h_ord) >= passing_score),
                     j_ord=int(j_ord),
-                    j_pass=int(j_ord) >= passing_score,
+                    j_pass=None if strata_cms else (int(j_ord) >= passing_score),
                 )
             )
     return rows, seq
@@ -197,6 +225,7 @@ def _build_sme_label_rows(
     sme_confusion: ConfusionMatrix
     | Mapping[str, ConfusionMatrix]
     | Mapping[tuple[str, str], ConfusionMatrix]
+    | Mapping[tuple[str, str, str], ConfusionMatrix]
     | None,
     sme_ordinal_pairs: Sequence[tuple[int, int]]
     | Mapping[str, Sequence[tuple[int, int]]]
@@ -215,7 +244,7 @@ def _build_sme_label_rows(
                 app_id,
                 rub_id,
                 passing_score,
-                _resolve_per_app_rubric_cm(sme_confusion, app_id, rub_id),
+                _resolve_per_app_rubric_strata_cms(sme_confusion, app_id, rub_id),
                 _resolve_per_app_rubric_pairs(sme_ordinal_pairs, app_id, rub_id),
                 labeled_at_iso,
                 seq,
@@ -325,6 +354,7 @@ class OfflineEvalBackend:
         sme_confusion: ConfusionMatrix
         | Mapping[str, ConfusionMatrix]
         | Mapping[tuple[str, str], ConfusionMatrix]
+        | Mapping[tuple[str, str, str], ConfusionMatrix]
         | None = None,
         rubric_id: str = "groundedness_4pt_v1",
         judge_cost_per_call_usd: float = 0.0025,
@@ -414,6 +444,7 @@ class OfflineEvalBackend:
         sme_confusion: ConfusionMatrix
         | Mapping[str, ConfusionMatrix]
         | Mapping[tuple[str, str], ConfusionMatrix]
+        | Mapping[tuple[str, str, str], ConfusionMatrix]
         | None = None,
         rubric_id: str = "groundedness_4pt_v1",
         judge_cost_per_call_usd: float = 0.0025,
@@ -448,6 +479,7 @@ class OfflineEvalBackend:
         sme_confusion: ConfusionMatrix
         | Mapping[str, ConfusionMatrix]
         | Mapping[tuple[str, str], ConfusionMatrix]
+        | Mapping[tuple[str, str, str], ConfusionMatrix]
         | None = None,
         rubric_id: str = "groundedness_4pt_v1",
         judge_cost_per_call_usd: float = 0.0025,
@@ -486,6 +518,7 @@ class OfflineEvalBackend:
         sme_confusion: ConfusionMatrix
         | Mapping[str, ConfusionMatrix]
         | Mapping[tuple[str, str], ConfusionMatrix]
+        | Mapping[tuple[str, str, str], ConfusionMatrix]
         | None = None,
         rubric_id: str = "groundedness_4pt_v1",
         judge_cost_per_call_usd: float = 0.0025,

@@ -9,76 +9,58 @@ import pytest
 
 from bq_eval.core.contract.otel import FinOpsTrafficType, GenAISpanKind, OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix
-from tests.conftest import make_span, open_runner_for_spans, seed_sme_confusion
+from tests.conftest import (
+    eval_hourly_burndown,
+    make_eval_result_row,
+    make_raw_bronze_span,
+    make_sor_event,
+    make_span,
+    make_tool_span,
+    open_runner_for_spans,
+    seed_sme_confusion,
+)
+
+_GUARD_TS = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+
+
+def _cov_span(
+    trace_id: str,
+    app_id: str | None,
+    *,
+    outcome_id: str | None = None,
+    model_name: str = "gemini-3.8-flash",
+    offset_s: int = 0,
+) -> OTelGenAISpanRecord:
+    return make_span(
+        trace_id,
+        f"sp-{trace_id[3:]}",
+        app_id=app_id,
+        model_name=model_name,
+        outcome_id=outcome_id,
+        outcome_owner=app_id if app_id and outcome_id else None,
+        input_tokens=50_000,
+        cached_input_tokens=0,
+        output_tokens=1_000,
+        thinking_tokens=0,
+        offset_s=offset_s,
+        base_time=_GUARD_TS,
+    )
 
 
 def test_attribution_coverage_unpriced_unattributed_fails_gate() -> None:
     """`v_attribution_coverage` fails `passes_coverage_gate` on unpriced, unattributed, or unregistered apps (`S-16`)."""
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [
-        make_span(
-            "tr-cov-clean",
-            "sp-cov-clean",
-            app_id="app-clean",
-            outcome_id="out-clean-1",
-            outcome_owner="app-clean",
-            input_tokens=50_000,
-            cached_input_tokens=0,
-            output_tokens=1_000,
-            thinking_tokens=0,
-            base_time=base,
-        ),
-        make_span(
+        _cov_span("tr-cov-clean", "app-clean", outcome_id="out-clean-1"),
+        _cov_span(
             "tr-cov-unpriced",
-            "sp-cov-unpriced",
-            app_id="app-unpriced",
+            "app-unpriced",
             model_name="mystery-unpriced-sku",
             outcome_id="out-unpriced-1",
-            outcome_owner="app-unpriced",
-            input_tokens=50_000,
-            cached_input_tokens=0,
-            output_tokens=1_000,
-            thinking_tokens=0,
             offset_s=1,
-            base_time=base,
         ),
-        make_span(
-            "tr-cov-half-1",
-            "sp-cov-half-1",
-            app_id="app-low-cov",
-            outcome_id="out-half-1",
-            outcome_owner="app-low-cov",
-            input_tokens=50_000,
-            cached_input_tokens=0,
-            output_tokens=1_000,
-            thinking_tokens=0,
-            offset_s=2,
-            base_time=base,
-        ),
-        make_span(
-            "tr-cov-half-2",
-            "sp-cov-half-2",
-            app_id="app-low-cov",
-            outcome_id=None,
-            input_tokens=50_000,
-            cached_input_tokens=0,
-            output_tokens=1_000,
-            thinking_tokens=0,
-            offset_s=3,
-            base_time=base,
-        ),
-        make_span(
-            "tr-cov-unreg",
-            "sp-cov-unreg",
-            app_id=None,
-            outcome_id="out-unreg-1",
-            input_tokens=50_000,
-            cached_input_tokens=0,
-            output_tokens=1_000,
-            thinking_tokens=0,
-            offset_s=4,
-            base_time=base,
-        ),
+        _cov_span("tr-cov-half-1", "app-low-cov", outcome_id="out-half-1", offset_s=2),
+        _cov_span("tr-cov-half-2", "app-low-cov", offset_s=3),
+        _cov_span("tr-cov-unreg", None, outcome_id="out-unreg-1", offset_s=4),
     ]
     with open_runner_for_spans(spans) as runner:
         by_app = {
@@ -168,20 +150,11 @@ def _assert_unregistered_and_cliff_and_tool_loop_sql_guards() -> None:
         )
         for i in range(n_tools):
             spans.append(
-                make_span(
+                make_tool_span(
                     count_tag,
                     f"sp-{count_tag}-{i}",
-                    parent_span_id=root_id,
-                    span_name="execute_tool",
+                    root_id,
                     app_id="tool-app",
-                    span_kind=GenAISpanKind.EXECUTE_TOOL,
-                    model_name="none",
-                    tool_name="lookup",
-                    tool_call_status="SUCCESS",
-                    input_tokens=0,
-                    cached_input_tokens=0,
-                    output_tokens=0,
-                    thinking_tokens=0,
                     latency_ms=10.0,
                     offset_s=10,
                     offset_ms=10 + i,
@@ -263,28 +236,14 @@ def _assert_unregistered_and_cliff_and_tool_loop_sql_guards() -> None:
         runner.load_rows(
             "silver_internal.workflow_events_sor",
             [
-                {
-                    "event_id": "ev-orphan-1",
-                    "event_time": "2026-11-21T12:00:15+00:00",
-                    "event_type": "action.committed",
-                    "source_system": "core_ledger",
-                    "trace_id": "tr-tools-8",
-                    "span_id": None,
-                    "response_id": None,
-                    "outcome_id": None,
-                    "conversation_id": None,
-                    "action_id": "act-missing-tool-99",
-                    "nudge_id": None,
-                    "control_id": None,
-                    "control_layer": None,
-                    "control_action": None,
-                    "action_args": '{"amount":100}',
-                    "approved_expires_at": None,
-                    "user_id": None,
-                    "tenant_id": None,
-                    "actor_id": "system",
-                    "payload_json": None,
-                }
+                make_sor_event(
+                    "ev-orphan-1",
+                    "action.committed",
+                    "act-missing-tool-99",
+                    trace_id="tr-tools-8",
+                    action_args='{"amount":100}',
+                    event_time="2026-11-21T12:00:15+00:00",
+                )
             ],
             append=False,
         )
@@ -366,125 +325,77 @@ def _assert_dedup_cpvo_rule0_and_nfr_sql_guards() -> None:
 
     with open_runner_for_spans(spans) as runner:
         eval_rows: list[dict[str, object]] = [
-            {
-                "eval_id": "ev-g-00-old",
-                "eval_run_id": "run-1",
-                "trace_id": "trace-g-00",
-                "outcome_id": "out-g-00",
-                "apphub_application_id": "guard-app",
-                "rubric_id": "groundedness_4pt_v1",
-                "judge_model": "gemini-3.8-flash",
-                "sampling_stratum": "CANARY_5PCT",
-                "rule0_pass": True,
-                "reasoning_trace": "old fail",
-                "ordinal_score": 1,
-                "binary_pass": False,
-                "judge_status": "SCORED",
-                "judge_input_tokens": 100_000,
-                "judge_output_tokens": 10_000,
-                "judge_thinking_tokens": 0,
-                "evaluated_at": "2026-11-21T12:01:00+00:00",
-                "policy_sha256": "sha-v1",
-                "amended_clause_ids": None,
-                "target_clause_id": "CL-1",
-            },
-            {
-                "eval_id": "ev-g-00-new",
-                "eval_run_id": "run-1",
-                "trace_id": "trace-g-00",
-                "outcome_id": "out-g-00",
-                "apphub_application_id": "guard-app",
-                "rubric_id": "groundedness_4pt_v1",
-                "judge_model": "gemini-3.8-flash",
-                "sampling_stratum": "CANARY_5PCT",
-                "rule0_pass": True,
-                "reasoning_trace": "new pass",
-                "ordinal_score": 4,
-                "binary_pass": True,
-                "judge_status": "SCORED",
-                "judge_input_tokens": 1_000,
-                "judge_output_tokens": 100,
-                "judge_thinking_tokens": 0,
-                "evaluated_at": "2026-11-21T12:05:00+00:00",
-                "policy_sha256": "sha-v1",
-                "amended_clause_ids": None,
-                "target_clause_id": "CL-1",
-            },
+            make_eval_result_row(
+                "ev-g-00-old",
+                "run-1",
+                "trace-g-00",
+                "guard-app",
+                outcome_id="out-g-00",
+                passed=False,
+                input_tokens=100_000,
+                output_tokens=10_000,
+                evaluated_at="2026-11-21T12:01:00+00:00",
+                policy_sha256="sha-v1",
+                target_clause_id="CL-1",
+            ),
+            make_eval_result_row(
+                "ev-g-00-new",
+                "run-1",
+                "trace-g-00",
+                "guard-app",
+                outcome_id="out-g-00",
+                passed=True,
+                input_tokens=1_000,
+                output_tokens=100,
+                policy_sha256="sha-v1",
+                target_clause_id="CL-1",
+            ),
+            *[
+                make_eval_result_row(
+                    f"ev-g-{i:02d}",
+                    "run-1",
+                    f"trace-g-{i:02d}",
+                    "guard-app",
+                    outcome_id=f"out-g-{i:02d}" if i < 2 else None,
+                    passed=True,
+                    input_tokens=1_000,
+                    output_tokens=100,
+                    policy_sha256="sha-v1",
+                    target_clause_id="CL-1",
+                )
+                for i in range(1, 10)
+            ],
+            *[
+                make_eval_result_row(
+                    f"ev-g-r0f-{i}",
+                    "run-1",
+                    f"trace-g-{i:02d}",
+                    "guard-app",
+                    passed=False,
+                    sampling_stratum="ERROR_OR_SLA_TAIL",
+                    rule0_pass=False,
+                    input_tokens=1_000,
+                    output_tokens=100,
+                    policy_sha256="sha-v1",
+                    target_clause_id="CL-1",
+                )
+                for i in (10, 11)
+            ],
+            make_eval_result_row(
+                "ev-g-01-flip",
+                "run-2",
+                "trace-g-01",
+                "guard-app",
+                outcome_id="out-g-01",
+                passed=False,
+                input_tokens=1_000,
+                output_tokens=100,
+                evaluated_at="2026-11-21T13:00:00+00:00",
+                policy_sha256="sha-v2",
+                amended_clause_ids="CL-9",
+                target_clause_id="CL-1",
+            ),
         ]
-        for i in range(1, 10):
-            eval_rows.append(
-                {
-                    "eval_id": f"ev-g-{i:02d}",
-                    "eval_run_id": "run-1",
-                    "trace_id": f"trace-g-{i:02d}",
-                    "outcome_id": f"out-g-{i:02d}" if i < 2 else None,
-                    "apphub_application_id": "guard-app",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "judge_model": "gemini-3.8-flash",
-                    "sampling_stratum": "CANARY_5PCT",
-                    "rule0_pass": True,
-                    "reasoning_trace": "pass",
-                    "ordinal_score": 4,
-                    "binary_pass": True,
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 1_000,
-                    "judge_output_tokens": 100,
-                    "judge_thinking_tokens": 0,
-                    "evaluated_at": "2026-11-21T12:05:00+00:00",
-                    "policy_sha256": "sha-v1",
-                    "amended_clause_ids": None,
-                    "target_clause_id": "CL-1",
-                }
-            )
-        for i in (10, 11):
-            eval_rows.append(
-                {
-                    "eval_id": f"ev-g-r0f-{i}",
-                    "eval_run_id": "run-1",
-                    "trace_id": f"trace-g-{i:02d}",
-                    "outcome_id": None,
-                    "apphub_application_id": "guard-app",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "judge_model": "gemini-3.8-flash",
-                    "sampling_stratum": "ERROR_OR_SLA_TAIL",
-                    "rule0_pass": False,
-                    "reasoning_trace": "r0 fail",
-                    "ordinal_score": 1,
-                    "binary_pass": False,
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 1_000,
-                    "judge_output_tokens": 100,
-                    "judge_thinking_tokens": 0,
-                    "evaluated_at": "2026-11-21T12:05:00+00:00",
-                    "policy_sha256": "sha-v1",
-                    "amended_clause_ids": None,
-                    "target_clause_id": "CL-1",
-                }
-            )
-        eval_rows.append(
-            {
-                "eval_id": "ev-g-01-flip",
-                "eval_run_id": "run-2",
-                "trace_id": "trace-g-01",
-                "outcome_id": "out-g-01",
-                "apphub_application_id": "guard-app",
-                "rubric_id": "groundedness_4pt_v1",
-                "judge_model": "gemini-3.8-flash",
-                "sampling_stratum": "CANARY_5PCT",
-                "rule0_pass": True,
-                "reasoning_trace": "regressed",
-                "ordinal_score": 1,
-                "binary_pass": False,
-                "judge_status": "SCORED",
-                "judge_input_tokens": 1_000,
-                "judge_output_tokens": 100,
-                "judge_thinking_tokens": 0,
-                "evaluated_at": "2026-11-21T13:00:00+00:00",
-                "policy_sha256": "sha-v2",
-                "amended_clause_ids": "CL-9",
-                "target_clause_id": "CL-1",
-            }
-        )
         runner.load_rows("agent_eval.eval_results", eval_rows, append=False)
         seed_sme_confusion(runner, "guard-app", ConfusionMatrix(tp=10, fn=0, tn=10, fp=0))
         corrupt_sme = [
@@ -555,22 +466,14 @@ def test_rule0_repeat_loop_and_silent_empty_rag_gates() -> None:
             base_time=base,
         ),
         *[
-            make_span(
+            make_tool_span(
                 "tr-repeat-loop",
                 f"sp-rep-{idx}",
-                parent_span_id="sp-rep-root",
-                span_name="execute_tool",
+                "sp-rep-root",
                 app_id="loop-app",
-                span_kind=GenAISpanKind.EXECUTE_TOOL,
-                model_name="none",
                 tool_name="lookup_customer",
-                tool_call_status="SUCCESS",
                 latency_ms=25.0,
                 offset_ms=10 + idx,
-                input_tokens=0,
-                cached_input_tokens=0,
-                output_tokens=0,
-                thinking_tokens=0,
                 attributes={"gen_ai.tool.call.arguments": '{"id": "A-1"}'},
                 base_time=base,
             )
@@ -587,23 +490,16 @@ def test_rule0_repeat_loop_and_silent_empty_rag_gates() -> None:
             offset_s=10,
             base_time=base,
         ),
-        make_span(
+        make_tool_span(
             "tr-empty-rag",
             "sp-rag-ret",
-            parent_span_id="sp-rag-root",
-            span_name="retrieval",
+            "sp-rag-root",
             app_id="rag-app",
-            span_kind=GenAISpanKind.RETRIEVAL,
-            model_name="none",
             tool_name="policy_retriever",
-            tool_call_status="SUCCESS",
+            span_kind=GenAISpanKind.RETRIEVAL,
             latency_ms=30.0,
             offset_s=10,
             offset_ms=20,
-            input_tokens=0,
-            cached_input_tokens=0,
-            output_tokens=0,
-            thinking_tokens=0,
             attributes={"bq_eval.acl_dropped_count": 4, "gen_ai.tool.call.result": "[]"},
             base_time=base,
         ),
@@ -618,23 +514,16 @@ def test_rule0_repeat_loop_and_silent_empty_rag_gates() -> None:
             offset_s=20,
             base_time=base,
         ),
-        make_span(
+        make_tool_span(
             "tr-nonempty-rag",
             "sp-ok-rag-ret",
-            parent_span_id="sp-ok-rag-root",
-            span_name="retrieval",
+            "sp-ok-rag-root",
             app_id="rag-app",
-            span_kind=GenAISpanKind.RETRIEVAL,
-            model_name="none",
             tool_name="policy_retriever",
-            tool_call_status="SUCCESS",
+            span_kind=GenAISpanKind.RETRIEVAL,
             latency_ms=30.0,
             offset_s=20,
             offset_ms=20,
-            input_tokens=0,
-            cached_input_tokens=0,
-            output_tokens=0,
-            thinking_tokens=0,
             attributes={
                 "bq_eval.acl_dropped_count": 2,
                 "gen_ai.tool.call.result": '["chunk-visible"]',
@@ -675,3 +564,265 @@ def test_rule0_repeat_loop_and_silent_empty_rag_gates() -> None:
             "WHERE trace_id = 'tr-repeat-loop'"
         ).rows[0]
         assert int(str(loop_override["rule0_pass"])) == 1
+
+
+def test_write_and_tool_gates_fail_closed() -> None:
+    """`S-28`: Writes require attested args hash or matching commit; unregistered tools fail regulated tiers."""
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    spans: list[OTelGenAISpanRecord] = []
+    for idx, (tid, aid) in enumerate(
+        (("tr-wr-app", "act-wr-1"), ("tr-null-ap", "act-na-1"), ("tr-swap", "act-sw-1"))
+    ):
+        spans.extend(
+            (
+                make_span(tid, f"sp-r-{idx}", app_id="wr-app", offset_s=idx, base_time=base),
+                make_tool_span(
+                    tid,
+                    f"sp-t-{idx}",
+                    f"sp-r-{idx}",
+                    app_id="wr-app",
+                    tool_name="wire_transfer",
+                    offset_s=idx,
+                    offset_ms=50,
+                    attributes={
+                        "bq_eval.action_id": aid,
+                        "gen_ai.tool.call.arguments": '{"amount":500}',
+                        "enduser.id": "requester-alice",
+                    },
+                    base_time=base,
+                ),
+            )
+        )
+    spans.extend(
+        (
+            make_span(
+                "tr-unreg-tool-rl1",
+                "sp-ut-root",
+                app_id="rl1-app",
+                offset_s=5,
+                attributes={"enduser.id": "attested-bob"},
+                base_time=base,
+            ),
+            make_tool_span(
+                "tr-unreg-tool-rl1",
+                "sp-ut-call",
+                "sp-ut-root",
+                app_id="rl1-app",
+                tool_name="rogue_tool",
+                offset_s=5,
+                offset_ms=50,
+                attributes={"bq_eval.unregistered_tool": True},
+                base_time=base,
+            ),
+        )
+    )
+    with open_runner_for_spans(spans) as runner:
+        runner.conn.execute(
+            "UPDATE silver_ref__app_registry SET risk_tier = 'RL-4' WHERE app_id = 'wr-app'"
+        )
+        runner.conn.execute(
+            "UPDATE silver_ref__app_registry SET risk_tier = 'RL-1' WHERE app_id = 'rl1-app'"
+        )
+        runner.conn.execute(
+            "UPDATE silver_ref__tools SET writes_state = 1 "
+            "WHERE app_id = 'wr-app' AND tool_name = 'wire_transfer'"
+        )
+        runner.load_rows(
+            "platform_traces._AllSpans",
+            [
+                make_raw_bronze_span(
+                    "tr-unreg-tool-rl1",
+                    "sp-ut-gw",
+                    None,
+                    "2026-11-21T12:00:05+00:00",
+                    op_name="gateway_ingress",
+                    service_name="ai-gateway",
+                    include_usage=False,
+                    extra_attrs={"bq_eval.caller_app_id": "rl1-app", "enduser.id": "attested-bob"},
+                )
+            ],
+            append=True,
+        )
+        runner.load_rows(
+            "silver_internal.workflow_events_sor",
+            [
+                make_sor_event(
+                    "ev-ap-1",
+                    "outcome.approved",
+                    "act-wr-1",
+                    payload_json='{"tool_name":"wire_transfer"}',
+                ),
+                make_sor_event(
+                    "ev-na-ap",
+                    "outcome.approved",
+                    "act-na-1",
+                    trace_id="tr-null-ap",
+                    action_args=None,
+                ),
+                make_sor_event(
+                    "ev-na-cm",
+                    "action.committed",
+                    "act-na-1",
+                    trace_id="tr-null-ap",
+                    action_args='{"tool_name":"wire_transfer","args":{"amount":500}}',
+                    event_time="2026-11-21T12:00:03+00:00",
+                ),
+                make_sor_event("ev-sw-ap", "outcome.approved", "act-sw-1", trace_id="tr-swap"),
+                make_sor_event(
+                    "ev-sw-cm",
+                    "action.committed",
+                    "act-sw-1",
+                    trace_id="tr-swap",
+                    event_time="2026-11-21T12:00:04+00:00",
+                ),
+            ],
+            append=False,
+        )
+        pre_commit = {
+            str(r["trace_id"]): r
+            for r in runner.query(
+                "SELECT trace_id, unauthorized_write_count, identity_gate_pass, rule0_pass "
+                "FROM `agent_eval.v_trace_sql_evaluation`"
+            ).rows
+        }
+        for bad_tid in ("tr-wr-app", "tr-null-ap", "tr-swap"):
+            assert int(str(pre_commit[bad_tid]["unauthorized_write_count"])) == 1
+            assert int(str(pre_commit[bad_tid]["rule0_pass"])) == 0
+        assert int(str(pre_commit["tr-unreg-tool-rl1"]["identity_gate_pass"])) == 0
+        assert int(str(pre_commit["tr-unreg-tool-rl1"]["rule0_pass"])) == 0
+
+        runner.load_rows(
+            "silver_internal.workflow_events_sor",
+            [
+                make_sor_event(
+                    "ev-cm-1",
+                    "action.committed",
+                    "act-wr-1",
+                    trace_id="tr-wr-app",
+                    payload_json='{"tool_name":"wire_transfer"}',
+                    event_time="2026-11-21T12:00:01+00:00",
+                )
+            ],
+            append=True,
+        )
+        post_commit = runner.query(
+            "SELECT unauthorized_write_count, rule0_pass FROM `agent_eval.v_trace_sql_evaluation` "
+            "WHERE trace_id = 'tr-wr-app'"
+        ).rows[0]
+        assert int(str(post_commit["unauthorized_write_count"])) == 0
+        assert int(str(post_commit["rule0_pass"])) == 1
+
+
+def test_unknown_cost_is_null() -> None:
+    """`S-31`: Missing token usage and unpriced judge/model calls surface `unpriced_spans` and `NULL` costs."""
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    spans = [
+        make_span(
+            "tr-j-unpriced",
+            "sp-j-unpriced",
+            app_id="judge-null-app",
+            outcome_id="out-jn-1",
+            outcome_owner="judge-null-app",
+            skill_id="sk-1",
+            skill_version="1.0.0",
+            session_id="sess-jn-1",
+            base_time=base,
+        ),
+        make_span(
+            "tr-exp-priced",
+            "sp-exp-priced",
+            app_id="export-null-app",
+            outcome_id="out-ex-1",
+            outcome_owner="export-null-app",
+            skill_id="sk-1",
+            skill_version="1.0.0",
+            session_id="sess-ex-1",
+            offset_s=4,
+            base_time=base,
+        ),
+        make_span(
+            "tr-exp-unpriced",
+            "sp-exp-unpriced",
+            app_id="export-null-app",
+            model_name="mystery-unpriced-v1",
+            outcome_id="out-ex-1",
+            outcome_owner="export-null-app",
+            skill_id="sk-1",
+            skill_version="1.0.0",
+            session_id="sess-ex-1",
+            offset_s=5,
+            base_time=base,
+        ),
+        make_span(
+            "tr-nousage-seed", "sp-nousage-seed", app_id="nousage-app", offset_s=6, base_time=base
+        ),
+    ]
+    burndown = {(r.tenant, r.model_name): r for r in eval_hourly_burndown(spans[:3])}
+    assert burndown[("export-null-app", "mystery-unpriced-v1")].total_cost_usd is None
+
+    with open_runner_for_spans(spans) as runner:
+        runner.conn.execute("DELETE FROM obs_traces___allspans WHERE trace_id = 'tr-nousage-seed'")
+        runner.load_rows(
+            "obs_traces._AllSpans",
+            [
+                make_raw_bronze_span(
+                    f"tr-nousage-{i}",
+                    f"sp-nousage-{i}",
+                    "nousage-app",
+                    "2026-11-21T12:00:10+00:00",
+                    op_name="generate_content",
+                    kind=3,
+                    include_usage=False,
+                )
+                for i in range(5)
+            ],
+            append=True,
+        )
+        runner.load_rows(
+            "agent_eval.eval_results",
+            [
+                make_eval_result_row(
+                    "ev-unpriced-judge",
+                    "run-uj",
+                    "tr-j-unpriced",
+                    "judge-null-app",
+                    outcome_id="out-jn-1",
+                    judge_model="unpriced-custom-judge",
+                    input_tokens=10_000_000,
+                    output_tokens=2_000_000,
+                )
+            ],
+            append=True,
+        )
+        cov = runner.query(
+            "SELECT unpriced_spans, total_spend_usd, passes_coverage_gate "
+            "FROM `agent_eval.v_attribution_coverage` WHERE apphub_application_id = 'nousage-app'"
+        ).rows[0]
+        assert int(str(cov["unpriced_spans"])) == 5
+        assert cov["total_spend_usd"] is None
+        assert bool(cov["passes_coverage_gate"]) is False
+
+        jsum = runner.query(
+            "SELECT unpriced_spans, autorater_judge_usd, total_spend_usd "
+            "FROM `agent_eval.v_agent_eval_and_finops_summary` WHERE apphub_application_id = 'judge-null-app'"
+        ).rows[0]
+        assert int(str(jsum["unpriced_spans"])) == 1
+        assert jsum["autorater_judge_usd"] is None
+        assert jsum["total_spend_usd"] is None
+
+        sess = runner.query(
+            "SELECT cumulative_cost_usd FROM `agent_eval.v_interaction_session_lineage` "
+            "WHERE apphub_application_id = 'export-null-app'"
+        ).rows[0]
+        roi = runner.query(
+            "SELECT measured_model_cost_usd, cost_per_verified_outcome_usd "
+            "FROM `agent_eval.v_skill_lineage_roi` WHERE apphub_application_id = 'export-null-app'"
+        ).rows[0]
+        lob = runner.query(
+            "SELECT total_cost_usd FROM `agent_eval.v_lob_model_lifecycle_export` "
+            "WHERE apphub_application_id = 'export-null-app' AND model_name = 'mystery-unpriced-v1'"
+        ).rows[0]
+        assert sess["cumulative_cost_usd"] is None
+        assert roi["measured_model_cost_usd"] is None
+        assert roi["cost_per_verified_outcome_usd"] is None
+        assert lob["total_cost_usd"] is None

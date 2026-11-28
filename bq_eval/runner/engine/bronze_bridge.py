@@ -332,13 +332,14 @@ def _populate_standard_span_attrs(
         attrs["bq_eval.app_failed"] = "true"
     if is_err:
         attrs.setdefault("error.type", span.tool_call_status or "ERROR")
-    if span.span_kind == GenAISpanKind.EXECUTE_TOOL and not force_chat_leaf:
+    if (span.span_kind == GenAISpanKind.EXECUTE_TOOL or span.tool_name) and not force_chat_leaf:
         attrs["gen_ai.tool.name"] = span.tool_name or "tool"
-        attrs.setdefault("gen_ai.tool.call.arguments", "{}")
-        attrs.setdefault(
-            "gen_ai.tool.call.result",
-            payload.retrieved_context if payload is not None else '{"status":"ok"}',
-        )
+        if span.span_kind == GenAISpanKind.EXECUTE_TOOL:
+            attrs.setdefault("gen_ai.tool.call.arguments", "{}")
+            attrs.setdefault(
+                "gen_ai.tool.call.result",
+                payload.retrieved_context if payload is not None else '{"status":"ok"}',
+            )
     return is_err
 
 
@@ -574,6 +575,69 @@ def spans_to_bronze_bundle(
     return bronze_spans, bronze_logs, app_rows, threshold_rows
 
 
+def _seed_runner_skills_and_tools(
+    runner: OfflineSqlRunner,
+    spans: Sequence[OTelGenAISpanRecord],
+) -> None:
+    skill_keys: dict[tuple[str, str], tuple[str, str, str | None]] = {}
+    tool_keys: dict[tuple[str, str], tuple[bool, bool, bool]] = {}
+    for sp in spans:
+        app_id = sp.resolved_application_id
+        if app_id == "unregistered_app":
+            continue
+        if sp.skill_id:
+            sha = str(sp.attributes.get("bq_eval.skill.sha256") or ("0" * 64))
+            raw_prot = sp.attributes.get("bq_eval.skill.protected_block_sha256")
+            skill_keys[(app_id, sp.skill_id)] = (
+                sp.skill_version or "1.0.0",
+                sha,
+                str(raw_prot) if raw_prot else None,
+            )
+        if sp.tool_name and not sp.attributes.get("bq_eval.unregistered_tool"):
+            ws = str(sp.attributes.get("bq_eval.writes_state", "false")).lower() == "true"
+            mw = str(sp.attributes.get("bq_eval.modifies_workspace", "false")).lower() == "true"
+            ec = str(sp.attributes.get("bq_eval.executes_code", "false")).lower() == "true"
+            prev = tool_keys.get((app_id, sp.tool_name), (False, False, False))
+            tool_keys[(app_id, sp.tool_name)] = (prev[0] or ws, prev[1] or mw, prev[2] or ec)
+    if skill_keys:
+        runner.load_rows(
+            "silver_ref.skill_registry",
+            [
+                {
+                    "app_id": app_id,
+                    "skill_name": sk_name,
+                    "skill_version": ver,
+                    "skill_sha256": sha,
+                    "protected_block_sha256": prot,
+                    "effective_from": "2020-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+                for (app_id, sk_name), (ver, sha, prot) in sorted(skill_keys.items())
+            ],
+            append=True,
+        )
+    if tool_keys:
+        runner.load_rows(
+            "silver_ref.tools",
+            [
+                {
+                    "app_id": app_id,
+                    "tool_name": t_name,
+                    "writes_state": ws,
+                    "modifies_workspace": mw,
+                    "executes_code": ec,
+                    "sends_external_reply": False,
+                    "returns_pii": False,
+                    "creates_ticket": False,
+                    "effective_from": "1970-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+                for (app_id, t_name), (ws, mw, ec) in sorted(tool_keys.items())
+            ],
+            append=True,
+        )
+
+
 def populate_runner_from_spans(
     runner: OfflineSqlRunner,
     spans: Sequence[OTelGenAISpanRecord],
@@ -593,34 +657,7 @@ def populate_runner_from_spans(
         runner.load_rows("obs_logs._AllLogs", bronze_logs, extra_columns=BRONZE_LOG_EXTRA_COLS)
     if app_rows:
         runner.load_rows("silver_ref.app_registry", app_rows, append=True)
-    skill_keys: dict[tuple[str, str], tuple[str, str, str | None]] = {}
-    for sp in spans:
-        app_id = sp.resolved_application_id
-        if app_id != "unregistered_app" and sp.skill_id:
-            sha = str(sp.attributes.get("bq_eval.skill.sha256") or ("0" * 64))
-            prot = (
-                str(sp.attributes["bq_eval.skill.protected_block_sha256"])
-                if sp.attributes.get("bq_eval.skill.protected_block_sha256")
-                else None
-            )
-            skill_keys[(app_id, sp.skill_id)] = (sp.skill_version or "1.0.0", sha, prot)
-    if skill_keys:
-        runner.load_rows(
-            "silver_ref.skill_registry",
-            [
-                {
-                    "app_id": app_id,
-                    "skill_name": sk_name,
-                    "skill_version": ver,
-                    "skill_sha256": sha,
-                    "protected_block_sha256": prot,
-                    "effective_from": "2020-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                }
-                for (app_id, sk_name), (ver, sha, prot) in sorted(skill_keys.items())
-            ],
-            append=True,
-        )
+    _seed_runner_skills_and_tools(runner, spans)
     if threshold_rows:
         runner.load_rows("agent_eval.workload_thresholds", threshold_rows, append=True)
     if bq_query_jobs:

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import time
@@ -57,10 +58,11 @@ class M16LiveProofConfig:
     receipt_out: Path = Path("benchmarks/results/m16_live_cloud_proof.json")
     traces_out: Path = Path("benchmarks/results/m16_live_traces_120.jsonl")
     anonymized_traces_out: Path | None = None
+    sealed_map_out: Path | None = None
 
 
 _BLIND_SLUG_RE = re.compile(
-    r"\bkyc-(?:s2trap|clean|pobox|ocr|struct)[a-z0-9-]*\b",
+    r"\bkyc-(?:case-redacted(?:-[a-z0-9-]+)?|(?:s2trap|clean|pobox|ocr|struct)[a-z0-9-]*)\b",
     re.IGNORECASE,
 )
 _CTX_ASSIGN_RE = re.compile(r"\bcontext=([A-Za-z0-9_-]+)")
@@ -68,32 +70,46 @@ _CTX_JSON_RE = re.compile(r'"context_id"\s*:\s*"([^"]+)"')
 _SENSITIVE_TRACE_KEYS = ("judge_ordinal_score", "reasoning_trace")
 
 
-def _opaque_digest(namespace: str, raw_value: str, length: int = 16) -> str:
-    return hashlib.sha256(f"m16-{namespace}:{raw_value}".encode()).hexdigest()[:length]
-
-
-def _opaque_id(namespace: str, prefix: str, raw_value: str) -> str:
-    if raw_value.startswith(prefix):
-        return raw_value
-    return f"{prefix}{_opaque_digest(namespace, raw_value)}"
+def _random_opaque_token(
+    token_map: dict[tuple[str, str], str],
+    namespace: str,
+    prefix: str,
+    raw_value: str,
+    hex_chars: int = 16,
+) -> str:
+    key = (namespace, raw_value)
+    existing = token_map.get(key)
+    if existing is not None:
+        return existing
+    used = set(token_map.values())
+    candidate = f"{prefix}{secrets.token_hex(hex_chars // 2)}"
+    while candidate in used:
+        candidate = f"{prefix}{secrets.token_hex(hex_chars // 2)}"
+    token_map[key] = candidate
+    return candidate
 
 
 def _scrub_blind_payload(
     text: str,
     raw_to_opaque: dict[str, str],
+    token_map: dict[tuple[str, str], str],
 ) -> str:
     scrubbed = _BLIND_SLUG_RE.sub(
-        lambda m: f"kyc-case-redacted-{_opaque_digest('slug', m.group(0).lower(), 8)}",
+        lambda m: _random_opaque_token(
+            token_map, "slug", "kyc-case-redacted-", m.group(0).lower(), 8
+        ),
         text,
     )
     scrubbed = _CTX_ASSIGN_RE.sub(
-        lambda m: f"context={_opaque_id('context', 'ctx-opaque-', m.group(1))}",
+        lambda m: (
+            f"context={_random_opaque_token(token_map, 'context', 'ctx-opaque-', m.group(1))}"
+        ),
         scrubbed,
     )
     scrubbed = _CTX_JSON_RE.sub(
         lambda m: m.group(0).replace(
             m.group(1),
-            _opaque_id("context", "ctx-opaque-", m.group(1)),
+            _random_opaque_token(token_map, "context", "ctx-opaque-", m.group(1)),
         ),
         scrubbed,
     )
@@ -103,38 +119,62 @@ def _scrub_blind_payload(
     return scrubbed
 
 
-def redact_and_shuffle_traces(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Strip judge scores/reasoning, opacify trace/outcome/context IDs & scenario slugs, and shuffle."""
+def redact_and_shuffle_traces(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    sealed_map_out: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Strip judge scores/reasoning, map IDs & slugs to random tokens (sealed key), and shuffle."""
+    token_map: dict[tuple[str, str], str] = {}
     keyed_rows: list[tuple[str, dict[str, Any]]] = []
     for row in rows:
         item = {k: v for k, v in row.items() if k not in _SENSITIVE_TRACE_KEYS}
         raw_trace_id = str(item["trace_id"])
-        shuffle_key = hashlib.sha256(f"m16-blind-shuffle:{raw_trace_id}".encode()).hexdigest()
+        shuffle_key = secrets.token_hex(16)
 
         raw_to_opaque: dict[str, str] = {}
-        opaque_trace_id = _opaque_id("trace", "tr-opaque-", raw_trace_id)
+        opaque_trace_id = _random_opaque_token(token_map, "trace", "tr-opaque-", raw_trace_id)
         raw_to_opaque[raw_trace_id] = opaque_trace_id
         item["trace_id"] = opaque_trace_id
 
         raw_outcome_id = item.get("outcome_id")
         if raw_outcome_id:
             raw_out_str = str(raw_outcome_id)
-            opaque_outcome_id = _opaque_id("outcome", "out-opaque-", raw_out_str)
+            opaque_outcome_id = _random_opaque_token(
+                token_map, "outcome", "out-opaque-", raw_out_str
+            )
             raw_to_opaque[raw_out_str] = opaque_outcome_id
             item["outcome_id"] = opaque_outcome_id
 
         raw_context_id = item.get("context_id")
         if raw_context_id:
             raw_ctx_str = str(raw_context_id)
-            opaque_context_id = _opaque_id("context", "ctx-opaque-", raw_ctx_str)
+            opaque_context_id = _random_opaque_token(
+                token_map, "context", "ctx-opaque-", raw_ctx_str
+            )
             raw_to_opaque[raw_ctx_str] = opaque_context_id
             item["context_id"] = opaque_context_id
 
         for text_key in ("user_prompt", "retrieved_context", "final_response"):
             if text_key in item and item[text_key] is not None:
-                item[text_key] = _scrub_blind_payload(str(item[text_key]), raw_to_opaque)
+                item[text_key] = _scrub_blind_payload(str(item[text_key]), raw_to_opaque, token_map)
 
         keyed_rows.append((shuffle_key, item))
+
+    if sealed_map_out is not None:
+        sealed_map_out.parent.mkdir(parents=True, exist_ok=True)
+        sealed_doc = {
+            namespace: {
+                raw_val: opaque_val
+                for (ns, raw_val), opaque_val in token_map.items()
+                if ns == namespace
+            }
+            for namespace in sorted({ns for ns, _ in token_map})
+        }
+        sealed_map_out.write_text(
+            json.dumps(sealed_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        sealed_map_out.chmod(0o600)
 
     keyed_rows.sort(key=lambda pair: pair[0])
     return [item for _, item in keyed_rows]
@@ -344,14 +384,16 @@ def verify_live_views_and_sync_jobs(project_id: str, dataset_id: str) -> dict[st
 
 
 def export_apphub_traces_and_sme_candidates(
+    cfg: M16LiveProofConfig,
     *,
-    source_project_id: str,
-    source_dataset_id: str,
-    traces_out: Path,
-    anonymized_traces_out: Path | None = None,
     limit: int = 120,
 ) -> dict[str, Any]:
     """Export `N >= 100` anonymized real traces + App Hub ownership join receipts from Scratchpad fleet."""
+    source_project_id = cfg.source_project_id
+    source_dataset_id = cfg.dataset_id
+    traces_out = cfg.traces_out
+    anonymized_traces_out = cfg.anonymized_traces_out
+    sealed_map_out = cfg.sealed_map_out
     runner = bq_cli_query_runner(source_project_id)
     sensitive = (source_project_id,)
 
@@ -429,7 +471,12 @@ def export_apphub_traces_and_sme_candidates(
         else traces_out.with_name(f"{traces_out.stem}_anonymized.jsonl")
     )
     anon_path.parent.mkdir(parents=True, exist_ok=True)
-    blind_rows = redact_and_shuffle_traces(clean_rows)
+    eff_sealed_out = (
+        sealed_map_out
+        if sealed_map_out is not None
+        else Path(f"/tmp/bq_eval_m16_{source_project_id}_sealed_map.json")  # noqa: S108
+    )
+    blind_rows = redact_and_shuffle_traces(clean_rows, sealed_map_out=eff_sealed_out)
     anon_lines = [json.dumps(item, sort_keys=True) for item in blind_rows]
     anon_bytes = ("\n".join(anon_lines) + "\n").encode("utf-8")
     anon_path.write_bytes(anon_bytes)
@@ -612,13 +659,7 @@ def run_live_m16_proof(cfg: M16LiveProofConfig) -> dict[str, Any]:
     )
     concurrency_proof = verify_concurrent_quota_lock_live(cfg.target_project_id, cfg.dataset_id)
     views_and_jobs = verify_live_views_and_sync_jobs(cfg.target_project_id, cfg.dataset_id)
-    apphub_export = export_apphub_traces_and_sme_candidates(
-        source_project_id=cfg.source_project_id,
-        source_dataset_id=cfg.dataset_id,
-        traces_out=cfg.traces_out,
-        anonymized_traces_out=cfg.anonymized_traces_out,
-        limit=120,
-    )
+    apphub_export = export_apphub_traces_and_sme_candidates(cfg, limit=120)
 
     receipt = {
         "schema_version": "m16-live-proof-v1",
@@ -663,6 +704,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         default=Path("benchmarks/results/m16_anonymized_traces_100.jsonl"),
     )
+    parser.add_argument("--sealed-map-out", type=Path, default=None)
     args = parser.parse_args(argv)
     receipt = run_live_m16_proof(
         M16LiveProofConfig(
@@ -677,6 +719,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             receipt_out=args.receipt_out,
             traces_out=args.traces_out,
             anonymized_traces_out=args.anonymized_traces_out,
+            sealed_map_out=args.sealed_map_out,
         )
     )
     print(json.dumps(receipt, indent=2, sort_keys=True))

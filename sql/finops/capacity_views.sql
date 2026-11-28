@@ -29,7 +29,7 @@ SELECT
   COUNTIF(w.is_long_context_cliff) AS long_context_cliff_spans,
   SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
   SUM(w.weighted_burndown_tokens) AS precomputed_weighted_burndown_tokens,
-  SUM(COALESCE(w.span_cost_usd, 0.0)) AS total_cost_usd
+  IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd
 FROM `agent_eval.v_trace_waterfall` AS w
 WHERE w.model_name IS NOT NULL
   AND w.model_name != 'none'
@@ -324,18 +324,27 @@ active_alloc AS (
   SELECT
     app_id,
     MAX(cost_center) AS cost_center,
-    MAX(runtime_pool_id) AS runtime_pool_id,
+    runtime_pool_id,
+    COALESCE(runtime_pool_id, '__unpooled__') AS pool_key,
     SUM(funded_units) AS funded_gsus
   FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`
   WHERE effective_to IS NULL AND app_id IS NOT NULL
-  GROUP BY app_id
+  GROUP BY app_id, runtime_pool_id
 ),
 app_funding AS (
   SELECT
     a.app_id AS apphub_application_id,
     COALESCE(ca.cost_center, wt.cost_center, 'UNASSIGNED') AS cost_center,
     ca.runtime_pool_id,
-    COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0) AS funded_gsus
+    COALESCE(ca.pool_key, '__unpooled__') AS pool_key,
+    COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0) AS funded_gsus,
+    COALESCE(
+      SAFE_DIVIDE(
+        COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0),
+        NULLIF(SUM(COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0)) OVER (PARTITION BY a.app_id), 0.0)
+      ),
+      SAFE_DIVIDE(1.0, CAST(COUNT(*) OVER (PARTITION BY a.app_id) AS FLOAT64))
+    ) AS app_pool_share
   FROM active_apps AS a
   LEFT JOIN active_alloc AS ca
     ON a.app_id = ca.app_id
@@ -358,8 +367,11 @@ pool_orders AS (
   GROUP BY runtime_pool_id
 ),
 pool_funding AS (
-  SELECT COALESCE(SUM(funded_gsus), 0.0) AS pool_total_funded_gsus
+  SELECT
+    pool_key,
+    COALESCE(SUM(funded_gsus), 0.0) AS pool_total_funded_gsus
   FROM app_funding
+  GROUP BY pool_key
 ),
 lane_hourly AS (
   SELECT
@@ -367,6 +379,7 @@ lane_hourly AS (
     e.apphub_application_id,
     COALESCE(af.cost_center, 'UNASSIGNED') AS cost_center,
     af.runtime_pool_id,
+    COALESCE(af.pool_key, '__unpooled__') AS pool_key,
     COALESCE(af.funded_gsus, 0.0) AS funded_gsus,
     CASE
       WHEN e.finops_traffic_type IN ('production_inference', 'conflict_escalation') THEN 'prod'
@@ -374,26 +387,27 @@ lane_hourly AS (
       WHEN e.finops_traffic_type = 'optimize' THEN 'optimize'
       ELSE 'prod'
     END AS traffic_lane,
-    SUM(IF(UPPER(e.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', e.weighted_burndown_tokens, 0.0)) AS pt_burndown_tokens,
-    SUM(IF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', e.weighted_burndown_tokens, 0.0)) AS paygo_burndown_tokens,
-    SUM(IF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', e.total_cost_usd, 0.0)) AS paygo_spillover_usd,
-    SUM(e.weighted_burndown_tokens) AS total_weighted_burndown_tokens,
-    SUM(e.total_cost_usd) AS list_equivalent_cost_usd
+    SUM(IF(UPPER(e.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', e.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS pt_burndown_tokens,
+    SUM(IF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', e.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS paygo_burndown_tokens,
+    IF(COUNTIF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND e.total_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(IF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(e.total_cost_usd, 0.0), 0.0) * COALESCE(af.app_pool_share, 1.0))) AS paygo_spillover_usd,
+    SUM(e.weighted_burndown_tokens * COALESCE(af.app_pool_share, 1.0)) AS total_weighted_burndown_tokens,
+    IF(COUNTIF(e.total_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(e.total_cost_usd * COALESCE(af.app_pool_share, 1.0))) AS list_equivalent_cost_usd
   FROM `agent_eval.v_capacity_hourly_burndown_export` AS e
   LEFT JOIN app_funding AS af
     ON e.apphub_application_id = af.apphub_application_id
-  GROUP BY 1, 2, 3, 4, 5, 6
+  GROUP BY 1, 2, 3, 4, 5, 6, 7
 ),
 hourly_totals AS (
   SELECT
     lh.*,
-    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.apphub_application_id) AS app_hour_burndown_tokens,
-    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour) AS hour_total_burndown_tokens,
-    pf.pool_total_funded_gsus,
+    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.pool_key, lh.apphub_application_id) AS app_hour_burndown_tokens,
+    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.pool_key) AS hour_total_burndown_tokens,
+    COALESCE(pf.pool_total_funded_gsus, 0.0) AS pool_total_funded_gsus,
     COALESCE(po.fixed_term_order_share, 0.0) AS fixed_term_order_share,
     COALESCE(po.auto_renew_order_share, 0.0) AS auto_renew_order_share
   FROM lane_hourly AS lh
-  CROSS JOIN pool_funding AS pf
+  LEFT JOIN pool_funding AS pf
+    ON lh.pool_key = pf.pool_key
   LEFT JOIN pool_orders AS po
     ON lh.runtime_pool_id = po.runtime_pool_id
 )
@@ -416,6 +430,7 @@ SELECT
   COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) AS funded_gsu_share,
   COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0) AS demand_share,
   CASE
+    WHEN paygo_spillover_usd IS NULL THEN CAST(NULL AS FLOAT64)
     WHEN paygo_spillover_usd <= 0.0 THEN 0.0
     WHEN funded_gsus <= 0.0
       OR COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0)
@@ -424,6 +439,7 @@ SELECT
     ELSE 0.0
   END AS pool3_tenant_burst_spillover_usd,
   CASE
+    WHEN paygo_spillover_usd IS NULL THEN CAST(NULL AS FLOAT64)
     WHEN paygo_spillover_usd <= 0.0 THEN 0.0
     WHEN funded_gsus > 0.0
       AND COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0)
@@ -446,7 +462,7 @@ WITH session_traces AS (
     SUM(input_tokens) AS trace_input_tokens,
     SUM(cached_input_tokens) AS trace_cached_tokens,
     SUM(output_tokens + thinking_tokens) AS trace_output_tokens,
-    SUM(COALESCE(span_cost_usd, 0.0)) AS trace_cost_usd,
+    IF(COUNTIF(span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(span_cost_usd)) AS trace_cost_usd,
     LOGICAL_OR(COALESCE(thought_signature_present, FALSE)) AS thought_signature_present,
     MAX(tool_definitions_sha256) AS tool_definitions_sha256,
     LOGICAL_AND(rule0_pass AND status_code != 'ERROR') AS turn_ok
@@ -485,7 +501,7 @@ SELECT
   TIMESTAMP_DIFF(MAX(trace_end_time), MIN(trace_start_time), MILLISECOND) AS session_duration_ms,
   SUM(trace_input_tokens) AS cumulative_input_tokens,
   SUM(trace_output_tokens) AS cumulative_output_tokens,
-  SUM(trace_cost_usd) AS cumulative_cost_usd,
+  IF(COUNTIF(trace_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(trace_cost_usd)) AS cumulative_cost_usd,
   SAFE_DIVIDE(SUM(trace_cached_tokens), NULLIF(SUM(trace_input_tokens), 0)) AS session_cache_hit_ratio,
   LOGICAL_AND(thought_signature_present) AS all_turns_thought_signature_present,
   COUNTIF(NOT thought_signature_present) AS missing_thought_signature_turns,
@@ -600,7 +616,7 @@ SELECT
   COALESCE(am.zdr_allowed, TRUE) AS zdr_allowed,
   COUNT(*) AS call_count,
   SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
-  SUM(COALESCE(w.span_cost_usd, 0.0)) AS total_cost_usd
+  IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd
 FROM `agent_eval.v_trace_waterfall` AS w
 LEFT JOIN active_apps AS ar
   ON w.apphub_application_id = ar.app_id

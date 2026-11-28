@@ -333,9 +333,20 @@ def stratum_specific_rogan_gladen_calibrate(
 
     raw_weighted = 0.0
     theta_weighted = 0.0
+    center_weighted = 0.0
     var_theta = 0.0
     z2 = z_value * z_value
     for (pop_n, judged_n, passed_n), cm_h in zip(triples, active_cm, strict=True):
+        if judged_n < MIN_CALIBRATED_REF_PER_CLASS:
+            raise ValueError(
+                f"Each active stratum requires judged_n >= {MIN_CALIBRATED_REF_PER_CLASS} (got {judged_n})."
+            )
+        n_pos_h = cm_h.tp + cm_h.fn
+        n_neg_h = cm_h.tn + cm_h.fp
+        if n_pos_h < MIN_CALIBRATED_REF_PER_CLASS or n_neg_h < MIN_CALIBRATED_REF_PER_CLASS:
+            raise ValueError(
+                f"Stratum ConfusionMatrix requires >= {MIN_CALIBRATED_REF_PER_CLASS} pos/neg labels."
+            )
         w_h = pop_n / total_pop
         p_h = passed_n / judged_n
         raw_weighted += w_h * p_h
@@ -348,8 +359,6 @@ def stratum_specific_rogan_gladen_calibrate(
         theta_weighted += w_h * theta_h
 
         p_adj = (passed_n + 0.5 * z2) / (judged_n + z2)
-        n_pos_h = cm_h.tp + cm_h.fn
-        n_neg_h = cm_h.tn + cm_h.fp
         se_adj = (cm_h.tp + 1.0) / (n_pos_h + 2.0)
         sp_adj = (cm_h.tn + 1.0) / (n_neg_h + 2.0)
         j_adj = se_adj + sp_adj - 1.0
@@ -357,16 +366,21 @@ def stratum_specific_rogan_gladen_calibrate(
             raise ValueError(
                 f"Stratum autorater uncalibrated after Wilson adjustment (J'_h = {j_adj:.4f})."
             )
+        var_se_h = (se_adj * (1.0 - se_adj)) / (n_pos_h + 2.0)
+        var_sp_h = (sp_adj * (1.0 - sp_adj)) / (n_neg_h + 2.0)
+        theta_a_h = min(1.0, max(0.0, (p_adj + sp_adj - 1.0) / j_adj))
+        dp_h = 2.0 * z2 * (theta_a_h * var_se_h - (1.0 - theta_a_h) * var_sp_h)
+        center_weighted += w_h * (theta_a_h + dp_h)
         var_h = (
             (p_adj * (1.0 - p_adj)) / (judged_n + z2)
-            + (theta_h**2) * (se_adj * (1.0 - se_adj)) / (n_pos_h + 2.0)
-            + ((1.0 - theta_h) ** 2) * (sp_adj * (1.0 - sp_adj)) / (n_neg_h + 2.0)
+            + (theta_a_h**2) * var_se_h
+            + ((1.0 - theta_a_h) ** 2) * var_sp_h
         ) / (j_adj**2)
         var_theta += (w_h**2) * var_h
 
     se_joint = math.sqrt(var_theta)
-    ci_lower = min(1.0, max(0.0, theta_weighted - z_value * se_joint))
-    ci_upper = min(1.0, max(0.0, theta_weighted + z_value * se_joint))
+    ci_lower = min(1.0, max(0.0, center_weighted - z_value * se_joint))
+    ci_upper = min(1.0, max(0.0, center_weighted + z_value * se_joint))
     return RoganGladenResult(
         raw_pass_rate=raw_weighted,
         calibrated_pass_rate=min(1.0, max(0.0, theta_weighted)),
