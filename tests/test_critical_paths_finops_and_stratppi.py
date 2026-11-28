@@ -334,9 +334,9 @@ def test_stratppi_20_to_1_tail_sampling_sql_python_parity() -> None:
     assert sql_summary.calibrated_ci_95_upper == pytest.approx(py_ss.ci_95_upper, abs=1e-12)
 
     perfect_cm = ConfusionMatrix(tp=50, fn=0, tn=20, fp=0)
-    wilson_lo, wilson_hi = rogan_gladen_wilson_ci(1.0, 20, perfect_cm)
+    wilson_lo, wilson_hi = rogan_gladen_wilson_ci(1.0, 20, perfect_cm, risk_tier="RL-3b")
     assert 0.0 < wilson_lo < wilson_hi <= 1.0
-    default_res = rogan_gladen_calibrate(1.0, 20, perfect_cm)
+    default_res = rogan_gladen_calibrate(1.0, 20, perfect_cm, risk_tier="RL-3b")
     assert default_res.ci_95_lower == pytest.approx(wilson_lo, abs=1e-12)
     assert default_res.ci_95_upper == pytest.approx(wilson_hi, abs=1e-12)
 

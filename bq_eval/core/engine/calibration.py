@@ -38,16 +38,40 @@ class AgreementGateVerdict:
     required_pairs: int
 
 
-def required_ac2_for_risk_tier(risk_tier: str | None) -> float:
-    """Return tiered AC2 agreement threshold (`0.85` RL-1/2, `0.80` RL-3*, `0.75` RL-4/5)."""
+_CANONICAL_RISK_TIERS: dict[str, str] = {
+    "RL-1": "RL-1",
+    "RL1": "RL-1",
+    "RL-2": "RL-2",
+    "RL2": "RL-2",
+    "RL-3": "RL-3",
+    "RL3": "RL-3",
+    "RL-3A": "RL-3a",
+    "RL3A": "RL-3a",
+    "RL-3B": "RL-3b",
+    "RL3B": "RL-3b",
+    "RL-4": "RL-4",
+    "RL4": "RL-4",
+    "RL-5": "RL-5",
+    "RL5": "RL-5",
+}
+
+
+def _normalize_risk_tier(risk_tier: str | None) -> str:
+    """Normalize risk-tier labels and fail closed to strictest `RL-1` when absent or unknown (`ADR-040`)."""
     if risk_tier is None:
-        return 0.80
-    return RISK_TIER_AC2_THRESHOLDS.get(risk_tier.strip(), 0.80)
+        return "RL-1"
+    compact = risk_tier.strip().upper().replace("_", "-")
+    return _CANONICAL_RISK_TIERS.get(compact, "RL-1")
+
+
+def required_ac2_for_risk_tier(risk_tier: str | None) -> float:
+    """Return tiered AC2 agreement threshold (`0.85` RL-1/2 or unknown, `0.80` RL-3*, `0.75` RL-4/5)."""
+    return RISK_TIER_AC2_THRESHOLDS[_normalize_risk_tier(risk_tier)]
 
 
 def required_min_samples_for_risk_tier(risk_tier: str | None) -> int:
-    """Return minimum judged / paired SME label floor (`100` for `RL-1`, `10` otherwise)."""
-    if risk_tier is not None and risk_tier.strip() == "RL-1":
+    """Return minimum judged / paired SME label floor (`100` for `RL-1` or unknown, `10` otherwise)."""
+    if _normalize_risk_tier(risk_tier) == "RL-1":
         return MIN_RL1_CALIBRATED_SAMPLES
     return MIN_CALIBRATED_JUDGED_SAMPLES
 
@@ -140,16 +164,20 @@ def rogan_gladen_wilson_ci(  # noqa: PLR0913
     n_pos = confusion.tp + confusion.fn
     n_neg = confusion.tn + confusion.fp
 
+    cap_n = (
+        min(float(sample_size), max(1.0, kish_eff_n))
+        if kish_eff_n is not None
+        else float(sample_size)
+    )
     if (
         stratified_var_p_obs is not None
         and stratified_var_p_obs > 0.0
         and 0.0 < observed_pass_rate < 1.0
     ):
-        eff_n = max(1.0, (observed_pass_rate * (1.0 - observed_pass_rate)) / stratified_var_p_obs)
-    elif kish_eff_n is not None:
-        eff_n = max(1.0, kish_eff_n)
+        raw_eff_n = (observed_pass_rate * (1.0 - observed_pass_rate)) / stratified_var_p_obs
+        eff_n = min(cap_n, max(1.0, raw_eff_n))
     else:
-        eff_n = float(sample_size)
+        eff_n = cap_n
 
     z2 = z_value * z_value
     n_adj = eff_n + z2
@@ -229,10 +257,15 @@ def rogan_gladen_calibrate(  # noqa: PLR0913
             var_p_obs = stratified_var_p_obs
         else:
             var_p_obs = (observed_pass_rate * (1.0 - observed_pass_rate)) / sample_size
+        if var_p_obs == 0.0:
+            p_lap = (observed_pass_rate * sample_size + 0.5) / (sample_size + 1.0)
+            var_p_obs = (p_lap * (1.0 - p_lap)) / (sample_size + 1.0)
         n_pos = confusion.tp + confusion.fn
         n_neg = confusion.tn + confusion.fp
-        var_tpr = (tpr * (1.0 - tpr)) / n_pos
-        var_tnr = (tnr * (1.0 - tnr)) / n_neg
+        tpr_v = (confusion.tp + 0.5) / (n_pos + 1.0) if tpr in (0.0, 1.0) else tpr
+        tnr_v = (confusion.tn + 0.5) / (n_neg + 1.0) if tnr in (0.0, 1.0) else tnr
+        var_tpr = (tpr_v * (1.0 - tpr_v)) / n_pos
+        var_tnr = (tnr_v * (1.0 - tnr_v)) / n_neg
         se_theta = (
             math.sqrt(var_p_obs + (theta_rg**2) * var_tpr + ((1.0 - theta_rg) ** 2) * var_tnr)
             / j_stat
@@ -293,13 +326,17 @@ def stratified_rogan_gladen_calibrate(
     var_p_obs = 0.0
     kish_denom = 0.0
     for pop_n, judged_n, passed_n in active:
+        if judged_n < MIN_CALIBRATED_REF_PER_CLASS:
+            raise ValueError(
+                f"Each active stratum requires judged_n >= {MIN_CALIBRATED_REF_PER_CLASS} (got {judged_n})."
+            )
         w_s = pop_n / total_pop
         p_s = passed_n / judged_n
         weighted_p_obs += w_s * p_s
         var_p_obs += (w_s**2) * (p_s * (1.0 - p_s)) / judged_n
         kish_denom += (w_s**2) / judged_n
 
-    kish_eff_n = 1.0 / kish_denom
+    kish_eff_n = min(float(total_judged), 1.0 / kish_denom)
     return rogan_gladen_calibrate(
         observed_pass_rate=weighted_p_obs,
         sample_size=total_judged,
@@ -465,7 +502,16 @@ def evaluate_calibration_agreement_gate(  # noqa: PLR0913
             rater_a_ordinal_scores, rater_b_ordinal_scores, categories=categories
         )
 
-    eff_ac2 = irr_threshold if irr_threshold is not None else required_ac2_for_risk_tier(risk_tier)
+    tier_ac2 = required_ac2_for_risk_tier(risk_tier)
+    if irr_threshold is not None:
+        if not math.isfinite(irr_threshold) or irr_threshold > 1.0 or irr_threshold < tier_ac2:
+            raise ValueError(
+                f"irr_threshold ({irr_threshold}) must be finite and within "
+                f"[{tier_ac2:.2f}, 1.0] for risk_tier={_normalize_risk_tier(risk_tier)!r}."
+            )
+        eff_ac2 = irr_threshold
+    else:
+        eff_ac2 = tier_ac2
     min_pairs = required_min_samples_for_risk_tier(risk_tier)
     n_pos = sum(1 for s in human_ordinal_scores if s >= passing_score)
     n_neg = len(human_ordinal_scores) - n_pos
@@ -518,11 +564,15 @@ def build_calibration_result(  # noqa: PLR0913
         human_labels=[score >= passing_score for score in human_ordinal_scores],
         judge_labels=[score >= passing_score for score in judge_ordinal_scores],
     )
-    rg = rogan_gladen_calibrate(
-        observed_pass_rate=observed_pass_rate,
-        sample_size=sample_size,
-        confusion=confusion,
-        risk_tier=risk_tier,
+    rg = (
+        rogan_gladen_calibrate(
+            observed_pass_rate=observed_pass_rate,
+            sample_size=sample_size,
+            confusion=confusion,
+            risk_tier=risk_tier,
+        )
+        if gate.passes_irr_gate
+        else None
     )
     return CalibrationResult(
         gwet_ac2=gate.judge_vs_sme_ac2,

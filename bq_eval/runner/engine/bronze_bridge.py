@@ -17,7 +17,13 @@ from bq_eval.core.contract.otel import (
 from bq_eval.core.contract.results import BqQueryCostRow
 from bq_eval.core.engine.resources import resolve_packaged_data
 from bq_eval.runner.contract.spec import RunnerConfig
+from bq_eval.runner.engine.cache import (
+    compute_sql_tree_fingerprint,
+    load_warehouse_template_disk,
+    save_warehouse_template_disk,
+)
 from bq_eval.runner.engine.loader import OfflineSqlRunner
+from bq_eval.runner.engine.procedures import StoredProcedureDef
 from bq_eval.runner.engine.tvf import TableFunctionDef
 
 SILVER_BOOT_ORDER: tuple[str, ...] = (
@@ -50,6 +56,13 @@ GOLD_BOOT_ORDER: tuple[str, ...] = (
     "core/gold_staging_open.sql",
     "core/gold_staging_restricted.sql",
     "finops/capacity_views.sql",
+)
+
+CI_ONLY_GOLD_BOOT_ORDER: tuple[str, ...] = (
+    "core/ddl.sql",
+    "core/pricing_seed.sql",
+    "core/gold_cost_views.sql",
+    "core/gold_eval_gates.sql",
 )
 
 BRONZE_SPAN_EXTRA_COLS: tuple[str, ...] = (
@@ -88,58 +101,128 @@ SHAPE3_EXTRA_COLS: tuple[str, ...] = ("dt", "hr", "ref_uri", "payload")
 
 @dataclass(frozen=True)
 class _CachedWarehouseTemplate:
+    boot_files: tuple[str, ...]
     conn: sqlite3.Connection
     defs: dict[tuple[str | None, str], TableFunctionDef]
     views: dict[tuple[str | None, str], TableFunctionDef]
+    def_digests: dict[tuple[str | None, str], str]
+    view_digests: dict[tuple[str | None, str], str]
     table_columns: dict[str, tuple[str, ...]]
     ddl_table_columns: dict[str, tuple[str, ...]]
-    version_token: int
+    procedures: dict[str, StoredProcedureDef]
+    registry_fingerprint: str
+    hydrated: list[bool]
 
 
-_WARMUP_QUERIES: tuple[str, ...] = (
-    "SELECT * FROM `agent_eval.v_trace_sql_evaluation`",
-    "SELECT trace_id, apphub_application_id, outcome_id, rule0_pass FROM `agent_eval.v_trace_sql_evaluation`",
-    "SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary` ORDER BY apphub_application_id, rubric_id",
-    "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` ORDER BY timestamp, tenant, model, finops_traffic_type, serving_traffic_type",
-    "SELECT * FROM `agent_eval.v_optimizer_gold_export`",
-)
-_TEMPLATE_CACHE: list[_CachedWarehouseTemplate] = []
+_TEMPLATE_PARAMS: dict[str, str] = {"GOLD_LOOKBACK_HOURS": "87600"}
+_TEMPLATE_CACHE: dict[str, _CachedWarehouseTemplate] = {}
 _TEMPLATE_LOCK = threading.Lock()
 
 
-def _get_warehouse_template() -> _CachedWarehouseTemplate:
-    if _TEMPLATE_CACHE:
-        return _TEMPLATE_CACHE[0]
-    with _TEMPLATE_LOCK:
-        if _TEMPLATE_CACHE:
-            return _TEMPLATE_CACHE[0]
-        sql_dir = resolve_packaged_data("sql")
-        params = {"GOLD_LOOKBACK_HOURS": "87600"}
-        runner = OfflineSqlRunner(RunnerConfig(default_dataset="agent_eval"))
-        runner.load_rows("obs_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-        runner.load_rows("platform_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-        runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
-        runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
-        for rel in (*SILVER_BOOT_ORDER, *GOLD_BOOT_ORDER):
-            runner.register_silver_file(Path(sql_dir) / rel, params=params)
-        for q in _WARMUP_QUERIES:
-            runner.query(q)
-        runner.clear_temp_stages()
-        built = _CachedWarehouseTemplate(
-            conn=runner.conn,
-            defs=dict(runner.registry._defs),
-            views=dict(runner.registry._views),
-            table_columns=dict(runner._table_columns),
-            ddl_table_columns=dict(runner._ddl_table_columns),
-            version_token=runner.registry.version_token,
+def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTemplate:
+    sql_dir = Path(resolve_packaged_data("sql"))
+    template_fp = compute_sql_tree_fingerprint(sql_dir, boot_files, _TEMPLATE_PARAMS)
+    disk_meta = load_warehouse_template_disk(template_fp)
+    if disk_meta is not None:
+        mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
+        disk_conn = sqlite3.connect(f"file:{disk_meta.db_path}?mode=ro", uri=True)
+        try:
+            disk_conn.backup(mem_conn)
+        finally:
+            disk_conn.close()
+        return _CachedWarehouseTemplate(
+            boot_files=boot_files,
+            conn=mem_conn,
+            defs={},
+            views={},
+            def_digests={},
+            view_digests={},
+            table_columns=dict(disk_meta.table_columns),
+            ddl_table_columns=dict(disk_meta.ddl_table_columns),
+            procedures={},
+            registry_fingerprint=disk_meta.registry_fingerprint,
+            hydrated=[False],
         )
-        _TEMPLATE_CACHE.append(built)
-        return built
+
+    runner = OfflineSqlRunner(RunnerConfig(default_dataset="agent_eval"))
+    runner.load_rows("obs_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
+    runner.load_rows("platform_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
+    runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
+    runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
+    for rel in boot_files:
+        runner.register_silver_file(sql_dir / rel, params=_TEMPLATE_PARAMS)
+    runner.clear_temp_stages()
+    reg_fp = runner.registry.content_fingerprint
+    save_warehouse_template_disk(
+        template_fp,
+        runner.conn,
+        runner._table_columns,
+        runner._ddl_table_columns,
+        reg_fp,
+    )
+    return _CachedWarehouseTemplate(
+        boot_files=boot_files,
+        conn=runner.conn,
+        defs=dict(runner.registry._defs),
+        views=dict(runner.registry._views),
+        def_digests=dict(runner.registry._def_digests),
+        view_digests=dict(runner.registry._view_digests),
+        table_columns=dict(runner._table_columns),
+        ddl_table_columns=dict(runner._ddl_table_columns),
+        procedures=dict(runner._procedures),
+        registry_fingerprint=reg_fp,
+        hydrated=[True],
+    )
 
 
-def open_silver_gold_runner(config: RunnerConfig | None = None) -> OfflineSqlRunner:
-    """Create an in-memory `OfflineSqlRunner` pre-populated with all Silver + Gold schemas & views."""
-    tmpl = _get_warehouse_template()
+def _get_warehouse_template(profile: str = "full") -> tuple[_CachedWarehouseTemplate, bool]:
+    hit = _TEMPLATE_CACHE.get(profile)
+    if hit is not None:
+        return hit, True
+    with _TEMPLATE_LOCK:
+        hit = _TEMPLATE_CACHE.get(profile)
+        if hit is not None:
+            return hit, True
+        boot_files = (
+            (*SILVER_BOOT_ORDER, *GOLD_BOOT_ORDER)
+            if profile == "full"
+            else (*SILVER_BOOT_ORDER, *CI_ONLY_GOLD_BOOT_ORDER)
+        )
+        built = _build_warehouse_template(boot_files)
+        _TEMPLATE_CACHE[profile] = built
+        return built, False
+
+
+def _hydrate_runner_from_template(
+    runner: OfflineSqlRunner,
+    tmpl: _CachedWarehouseTemplate,
+) -> None:
+    with _TEMPLATE_LOCK:
+        if not tmpl.hydrated[0]:
+            sql_dir = Path(resolve_packaged_data("sql"))
+            scratch = OfflineSqlRunner(RunnerConfig(default_dataset="agent_eval"))
+            for rel in tmpl.boot_files:
+                scratch.register_silver_file(sql_dir / rel, params=_TEMPLATE_PARAMS)
+            tmpl.defs.update(scratch.registry._defs)
+            tmpl.views.update(scratch.registry._views)
+            tmpl.def_digests.update(scratch.registry._def_digests)
+            tmpl.view_digests.update(scratch.registry._view_digests)
+            tmpl.procedures.update(scratch._procedures)
+            scratch.close()
+            tmpl.hydrated[0] = True
+        runner.registry._defs = dict(tmpl.defs)
+        runner.registry._views = dict(tmpl.views)
+        runner.registry._def_digests = dict(tmpl.def_digests)
+        runner.registry._view_digests = dict(tmpl.view_digests)
+        runner._procedures = dict(tmpl.procedures)
+        runner.registry._precomputed_fp = None
+        runner.registry._content_fp = None
+
+
+def _open_runner_from_template(
+    tmpl: _CachedWarehouseTemplate,
+    config: RunnerConfig | None,
+) -> OfflineSqlRunner:
     cfg = config or RunnerConfig(default_dataset="agent_eval")
     if cfg.default_dataset is None:
         cfg = RunnerConfig(
@@ -151,12 +234,37 @@ def open_silver_gold_runner(config: RunnerConfig | None = None) -> OfflineSqlRun
     runner = OfflineSqlRunner(cfg)
     with _TEMPLATE_LOCK:
         tmpl.conn.backup(runner.conn)
-    runner.registry._defs = dict(tmpl.defs)
-    runner.registry._views = dict(tmpl.views)
-    runner.registry.version_token = tmpl.version_token
+        is_hydrated = tmpl.hydrated[0]
+        if is_hydrated:
+            runner.registry._defs = dict(tmpl.defs)
+            runner.registry._views = dict(tmpl.views)
+            runner.registry._def_digests = dict(tmpl.def_digests)
+            runner.registry._view_digests = dict(tmpl.view_digests)
+            runner._procedures = dict(tmpl.procedures)
+            runner.registry._content_fp = tmpl.registry_fingerprint
+        else:
+            runner.registry.set_precomputed_fingerprint(tmpl.registry_fingerprint)
+            runner._hydrate_registry = lambda: _hydrate_runner_from_template(runner, tmpl)
     runner._table_columns = dict(tmpl.table_columns)
     runner._ddl_table_columns = dict(tmpl.ddl_table_columns)
     return runner
+
+
+def open_silver_gold_runner(config: RunnerConfig | None = None) -> OfflineSqlRunner:
+    """Create an in-memory `OfflineSqlRunner` pre-populated with all Silver + Gold schemas & views."""
+    tmpl, _ = _get_warehouse_template("full")
+    return _open_runner_from_template(tmpl, config)
+
+
+def open_ci_only_runner(
+    config: RunnerConfig | None = None,
+) -> tuple[OfflineSqlRunner, str]:
+    """Open a Silver + Rule-0/Optimizer runner and report whether template state was warm or cold."""
+    if "full" in _TEMPLATE_CACHE:
+        return _open_runner_from_template(_TEMPLATE_CACHE["full"], config), "warm"
+    tmpl, mem_hit = _get_warehouse_template("ci_only")
+    cache_mode = "warm" if mem_hit else ("disk_cached" if not tmpl.hydrated[0] else "cold")
+    return _open_runner_from_template(tmpl, config), cache_mode
 
 
 def _otel_kind_int(raw: str) -> int:

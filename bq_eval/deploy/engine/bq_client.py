@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -129,11 +130,14 @@ def bq_cli_query_runner(
     project_id: str,
     *,
     labels: Mapping[str, str] | None = None,
+    max_rows: int = 100_000,
     which_fn: WhichFn = shutil.which,
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> QueryRunner:
-    """Return a `QueryRunner` that executes GoogleSQL via `bq` with `workload:bq-eval` job labels."""
+    """Return a `QueryRunner` that executes GoogleSQL via `bq` with explicit `--max_rows` fail-closed guard."""
     valid_project = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    if max_rows < 1:
+        raise ValueError(f"max_rows must be >= 1, got {max_rows}")
     label_flags = format_bq_job_labels(labels)
 
     def _run(sql: str) -> Sequence[Mapping[str, object]]:
@@ -148,6 +152,7 @@ def bq_cli_query_runner(
                 f"--project_id={valid_project}",
                 "--use_legacy_sql=false",
                 "--format=json",
+                f"--max_rows={max_rows}",
                 *label_flags,
             ],
             input=sql,
@@ -167,6 +172,11 @@ def bq_cli_query_runner(
         parsed = json.loads(raw)
         if not isinstance(parsed, list):
             raise ValueError("Expected JSON list output from `bq query --format=json`.")
+        if len(parsed) >= max_rows:
+            raise RuntimeError(
+                f"BigQuery query returned {len(parsed)} rows, hitting --max_rows={max_rows} "
+                "(potential silent truncation); narrow the query window or raise max_rows."
+            )
         return parsed
 
     return _run
@@ -340,14 +350,22 @@ def apply_dataset_routine_authorizations(
         if show.returncode != 0:
             detail = (show.stderr or show.stdout).strip()
             return [f"routine-auth show {valid_target} failed: {detail[:240]}"]
-        meta = json.loads(show.stdout)
+        try:
+            meta = json.loads(show.stdout)
+        except json.JSONDecodeError as exc:
+            return [f"routine-auth show {valid_target} returned invalid JSON: {exc}"]
+        if not isinstance(meta, dict):
+            return [f"routine-auth show {valid_target} returned non-object JSON payload."]
         merged_access = _merge_dataset_access_entries(
             list(meta.get("access", [])), validated_routines, validated_views
         )
+        update_payload: dict[str, object] = {"access": merged_access}
+        if isinstance(meta.get("etag"), str) and meta["etag"]:
+            update_payload["etag"] = meta["etag"]
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", encoding="utf-8", delete=False
         ) as tmp:
-            json.dump({"access": merged_access}, tmp)
+            json.dump(update_payload, tmp)
             tmp_path = Path(tmp.name)
         try:
             upd = run_cmd(
@@ -391,6 +409,38 @@ def _apply_empty_shape3_standin(
         detail = (fallback.stdout + "\n" + fallback.stderr).strip()
         return [f"silver/shape3.sql#1 (stand-in): bq apply failed: {detail[:240]}"]
     return []
+
+
+def _handle_batch_failure(  # noqa: PLR0913
+    *,
+    batch_name: str,
+    batch_labels: Sequence[str],
+    detail: str,
+    bq_cmd_base: Sequence[str],
+    valid_project: str,
+    silver_restricted_dataset: str,
+    run_cmd: SubprocessRunner,
+) -> tuple[bool, list[str]]:
+    """Return `(should_continue, errors)` for a failed bootstrap SQL batch."""
+    lower_detail = detail.lower()
+    if batch_name == "silver_shape3" and "without any associated files" in lower_detail:
+        warnings.warn(
+            f"Shape-3 GCS prefix has zero files for `{valid_project}.{silver_restricted_dataset}.shape3_payloads`; "
+            "creating Day-0 native stand-in table (drop it before switching to BigLake external table).",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        standin_errs = _apply_empty_shape3_standin(
+            bq_cmd_base, valid_project, silver_restricted_dataset, run_cmd
+        )
+        return (not standin_errs), standin_errs
+    err_label = format_batch_error_label(batch_name, batch_labels)
+    if batch_name == "silver_shape3" and "not an external table" in lower_detail:
+        return False, [
+            f"{err_label}: native stand-in table blocks BigLake external table; "
+            f"drop `{valid_project}.{silver_restricted_dataset}.shape3_payloads` before re-running ({detail[:180]})"
+        ]
+    return False, [f"{err_label}: bq apply failed: {detail[:240]}"]
 
 
 def apply_bootstrap_statements(  # noqa: PLR0913
@@ -441,31 +491,10 @@ def apply_bootstrap_statements(  # noqa: PLR0913
         "--format=none",
         *format_bq_job_labels(labels),
     ]
-    for batch_name, batch_labels, script_sql in batch_bootstrap_statements(stmts):
-        proc = run_cmd(
-            bq_cmd_base,
-            input=script_sql,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            detail = (proc.stdout + "\n" + proc.stderr).strip()
-            lower_detail = detail.lower()
-            if batch_name == "silver_shape3" and (
-                "without any associated files" in lower_detail
-                or "not an external table" in lower_detail
-            ):
-                standin_errs = _apply_empty_shape3_standin(
-                    bq_cmd_base, valid_project, silver_restricted_dataset, run_cmd
-                )
-                if standin_errs:
-                    return standin_errs
-                continue
-            err_label = format_batch_error_label(batch_name, batch_labels)
-            return [f"{err_label}: bq apply failed: {detail[:240]}"]
 
-    if mode in ("silver", "gold") and apply_silver_routine_auth:
+    def _run_reauth() -> list[str]:
+        if mode not in ("silver", "gold") or not apply_silver_routine_auth:
+            return []
         auth_map = build_silver_routine_authorizations(
             project_id=valid_project,
             silver_internal_dataset=silver_internal_dataset,
@@ -494,4 +523,35 @@ def apply_bootstrap_statements(  # noqa: PLR0913
             which_fn=which_fn,
             run_cmd=run_cmd,
         )
-    return []
+
+    batch_errors: list[str] = []
+    silver_applied = False
+    for batch_name, batch_labels, script_sql in batch_bootstrap_statements(stmts):
+        if batch_name.startswith("silver"):
+            silver_applied = True
+        proc = run_cmd(
+            bq_cmd_base,
+            input=script_sql,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stdout + "\n" + proc.stderr).strip()
+            keep_going, errs = _handle_batch_failure(
+                batch_name=batch_name,
+                batch_labels=batch_labels,
+                detail=detail,
+                bq_cmd_base=bq_cmd_base,
+                valid_project=valid_project,
+                silver_restricted_dataset=silver_restricted_dataset,
+                run_cmd=run_cmd,
+            )
+            if keep_going:
+                continue
+            batch_errors.extend(errs)
+            break
+
+    # `CREATE OR REPLACE TABLE FUNCTION` revokes dataset routine auth in BigQuery, so re-apply on every exit.
+    auth_errors = _run_reauth() if (not batch_errors or silver_applied) else []
+    return [*batch_errors, *auth_errors]

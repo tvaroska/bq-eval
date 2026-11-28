@@ -14,9 +14,16 @@ from datetime import UTC, datetime, timedelta
 import sqlglot
 from sqlglot import exp
 
-from bq_eval.runner.engine.silver_udfs import register_silver_sqlite_udfs, rewrite_silver_bq_expr
-
-SqliteValue = str | int | float | bytes | None
+from bq_eval.runner.engine.aggregates import (
+    SQLiteArrayAtAgg,
+    SQLiteQuantileAgg,
+    SQLiteStringAgg,
+    SqliteValue,
+)
+from bq_eval.runner.engine.silver_udfs import (
+    register_silver_sqlite_udfs,
+    rewrite_silver_bq_expr,
+)
 
 _TZ_SUFFIX_RE = re.compile(r"\s+UTC$", re.IGNORECASE)
 
@@ -431,86 +438,6 @@ def _sqlite_json_set(raw_doc: str | None, *args: object) -> str:
     return json.dumps(doc, sort_keys=True)
 
 
-class _SQLiteQuantileAgg:
-    """Exact BigQuery `APPROX_QUANTILES(val, buckets)[OFFSET(offset)]` aggregate for SQLite."""
-
-    def __init__(self) -> None:
-        self.values: list[float] = []
-        self.buckets = 100
-        self.offset = 95
-
-    def step(self, *args: object) -> None:
-        value, buckets, offset = args
-        if isinstance(value, (int, float)):
-            self.values.append(float(value))
-        elif value is not None:
-            self.values.append(float(str(value)))
-        self.buckets = int(str(buckets)) if buckets is not None else 100
-        self.offset = int(str(offset)) if offset is not None else 95
-
-    def finalize(self) -> float | None:
-        if not self.values:
-            return None
-        ordered = sorted(self.values)
-        n = len(ordered)
-        idx = min(n - 1, max(0, math.ceil((self.offset / self.buckets) * n) - 1))
-        return ordered[idx]
-
-
-class _SQLiteArrayFirstAgg:
-    """SQLite aggregate for `ARRAY_AGG(val [IGNORE NULLS] ORDER BY k1, k2 LIMIT 1)[SAFE_OFFSET(0)]`."""
-
-    def __init__(self) -> None:
-        self.best_key: tuple[str, str] | None = None
-        self.best_val: SqliteValue = None
-        self.has_val = False
-        self.descending = False
-
-    def step(self, *args: object) -> None:
-        val, k1, k2, ignore_nulls, descending = args
-        if ignore_nulls and val is None:
-            return
-        self.descending = bool(descending)
-        key = ("" if k1 is None else str(k1), "" if k2 is None else str(k2))
-        typed_val: SqliteValue = (
-            val if isinstance(val, (str, int, float, bytes)) or val is None else str(val)
-        )
-        if not self.has_val or self.best_key is None:
-            self.best_key = key
-            self.best_val = typed_val
-            self.has_val = True
-        elif (self.descending and key > self.best_key) or (
-            not self.descending and key < self.best_key
-        ):
-            self.best_key = key
-            self.best_val = typed_val
-
-    def finalize(self) -> SqliteValue:
-        return self.best_val if self.has_val else None
-
-
-class _SQLiteStringAggAsc:
-    """SQLite aggregate for `STRING_AGG(val, sep ORDER BY k ASC)`."""
-
-    def __init__(self) -> None:
-        self.items: list[tuple[str, int, str]] = []
-        self.sep = ","
-
-    def step(self, *args: object) -> None:
-        val, sep, order_key = args
-        self.sep = str(sep)
-        if val is not None:
-            self.items.append(
-                ("" if order_key is None else str(order_key), len(self.items), str(val))
-            )
-
-    def finalize(self) -> str | None:
-        if not self.items:
-            return None
-        self.items.sort(key=lambda item: (item[0], item[1]))
-        return self.sep.join(item[2] for item in self.items)
-
-
 def _new_sqlite_bq_conn(
     current_date_utc: str = "2026-11-21",
     current_timestamp_utc: str | None = None,
@@ -562,10 +489,10 @@ def _new_sqlite_bq_conn(
     conn.create_function("BQ_DATE", 1, lambda ts: str(ts)[:10] if ts is not None else None)
     conn.create_function("JSON_FORMAT", 1, lambda v: "null" if v is None else str(v))
     conn.create_function("TO_JSON_STRING", 1, lambda v: "null" if v is None else str(v))
-    # typeshed's sqlite3._AggregateProtocol models only 1-arg step(); these aggregates take 3-5 args.
-    conn.create_aggregate("BQ_APPROX_QUANTILE", 3, _SQLiteQuantileAgg)  # type: ignore[arg-type]
-    conn.create_aggregate("BQ_ARRAY_FIRST", 5, _SQLiteArrayFirstAgg)  # type: ignore[arg-type]
-    conn.create_aggregate("BQ_STRING_AGG_ASC", 3, _SQLiteStringAggAsc)  # type: ignore[arg-type]
+    # typeshed's sqlite3._AggregateProtocol models only 1-arg step(); these aggregates take variadic args.
+    conn.create_aggregate("BQ_APPROX_QUANTILE", 3, SQLiteQuantileAgg)  # type: ignore[arg-type]
+    conn.create_aggregate("BQ_ARRAY_AT", -1, SQLiteArrayAtAgg)  # type: ignore[arg-type]
+    conn.create_aggregate("BQ_STRING_AGG", -1, SQLiteStringAgg)  # type: ignore[arg-type]
     register_silver_sqlite_udfs(
         conn,
         parse_tokens=_parse_json_path_tokens,
@@ -581,17 +508,41 @@ _SQLITE_AGG_MAP: dict[str, type[exp.Expr]] = {
 }
 
 
-def _extract_bracket_offset(node: exp.Bracket, default: int) -> int:
+def _extract_bracket_offset(node: exp.Bracket, default: int | None = None) -> tuple[int, bool]:
     if not node.expressions:
-        return default
+        if default is not None:
+            return default, True
+        raise NotImplementedError(f"Unsupported empty array bracket: {node.sql('bigquery')}")
     expr = node.expressions[0]
     if isinstance(expr, exp.Literal) and expr.is_int:
-        return int(expr.this)
+        base = int(node.args.get("offset") or 0)
+        idx = int(expr.this) - base
+        if idx < 0:
+            raise NotImplementedError(f"Unsupported negative array offset: {expr.this}")
+        return idx, bool(node.args.get("safe"))
     if isinstance(expr, (exp.Anonymous, exp.Func)):
+        fn_name = expr.name.upper() if isinstance(expr, exp.Anonymous) else expr.sql_name().upper()
+        is_safe = fn_name.startswith("SAFE_") or bool(node.args.get("safe"))
+        is_ordinal = "ORDINAL" in fn_name
         inner = expr.expressions[0] if expr.expressions else expr.this
         if isinstance(inner, exp.Literal) and inner.is_int:
-            return int(inner.this)
-    return default
+            raw_idx = int(inner.this)
+            idx = raw_idx - 1 if is_ordinal else raw_idx
+            if idx < 0:
+                raise NotImplementedError(f"Unsupported negative array offset: {raw_idx}")
+            return idx, is_safe
+    if default is not None:
+        return default, True
+    raise NotImplementedError(f"Unsupported dynamic array bracket offset: {node.sql('bigquery')}")
+
+
+def _order_key_dir_exprs(order_node: exp.Order | None) -> list[exp.Expr]:
+    pairs: list[exp.Expr] = []
+    if order_node is not None:
+        for ord_expr in order_node.expressions:
+            pairs.append(ord_expr.this.copy())
+            pairs.append(exp.Literal.number(1 if bool(ord_expr.args.get("desc")) else 0))
+    return pairs
 
 
 def _rewrite_bq_bracket(node: exp.Bracket) -> exp.Expr:
@@ -600,7 +551,7 @@ def _rewrite_bq_bracket(node: exp.Bracket) -> exp.Expr:
         buckets = (
             target.expression.copy() if target.expression is not None else exp.Literal.number(100)
         )
-        offset = _extract_bracket_offset(node, default=95)
+        offset, _ = _extract_bracket_offset(node, default=95)
         return exp.Anonymous(
             this="BQ_APPROX_QUANTILE",
             expressions=[target.this.copy(), buckets, exp.Literal.number(offset)],
@@ -610,6 +561,7 @@ def _rewrite_bq_bracket(node: exp.Bracket) -> exp.Expr:
         ignore_nulls = True
         target = target.this
     if isinstance(target, exp.ArrayAgg):
+        offset, is_safe = _extract_bracket_offset(node)
         inner = target.this.copy()
         order_node: exp.Order | None = None
         while isinstance(inner, (exp.Limit, exp.Order, exp.IgnoreNulls)):
@@ -618,23 +570,14 @@ def _rewrite_bq_bracket(node: exp.Bracket) -> exp.Expr:
             elif isinstance(inner, exp.Order):
                 order_node = inner
             inner = inner.this
-        k1: exp.Expr = exp.Null()
-        k2: exp.Expr = exp.Null()
-        descending = False
-        if order_node is not None and order_node.expressions:
-            first_ord = order_node.expressions[0]
-            k1 = first_ord.this.copy()
-            descending = bool(first_ord.args.get("desc"))
-            if len(order_node.expressions) >= 2:
-                k2 = order_node.expressions[1].this.copy()
         return exp.Anonymous(
-            this="BQ_ARRAY_FIRST",
+            this="BQ_ARRAY_AT",
             expressions=[
                 inner,
-                k1,
-                k2,
                 exp.Literal.number(1 if ignore_nulls else 0),
-                exp.Literal.number(1 if descending else 0),
+                exp.Literal.number(offset),
+                exp.Literal.number(1 if is_safe else 0),
+                *_order_key_dir_exprs(order_node),
             ],
         )
     return node
@@ -862,8 +805,8 @@ def _rewrite_bq_string_and_agg(node: exp.Expr) -> exp.Expr | None:
         sep = node.args.get("separator") or exp.Literal.string(",")
         if isinstance(inner, exp.Order) and inner.expressions:
             rewritten = exp.Anonymous(
-                this="BQ_STRING_AGG_ASC",
-                expressions=[inner.this.copy(), sep.copy(), inner.expressions[0].this.copy()],
+                this="BQ_STRING_AGG",
+                expressions=[inner.this.copy(), sep.copy(), *_order_key_dir_exprs(inner)],
             )
     elif isinstance(node, exp.ArraySize):
         rewritten = exp.Anonymous(this="BQ_ARRAY_LENGTH", expressions=[node.this.copy()])

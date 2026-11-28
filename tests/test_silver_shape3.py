@@ -16,6 +16,7 @@ from bq_eval.upload.contract.hook import ReferenceUploadConfig
 from bq_eval.upload.engine.hook import (
     AsyncReferenceUploadHook,
     AuditEnqueueError,
+    AuditWriteError,
     LocalDirectoryStorageWriter,
     build_completion_hook_from_env,
     compute_execution_args_sha256,
@@ -243,3 +244,96 @@ def test_shape3_rows(tmp_path: Path) -> None:
     assert checked_vectors == len(vectors)
     assert compute_execution_args_sha256("big", {"s": "a" * 66_000}) is None
     assert compute_execution_args_sha256("surr", r'{"a":"\ud800"}') is None
+
+
+def test_regulated_write_error_surfaces(tmp_path: Path) -> None:
+    """`A-27`: Regulated WORM retries writes, invokes error callback, runs non-daemon, fails `flush`/`close`, and allows identical retry."""
+    seen_errors: list[tuple[str, str]] = []
+
+    class _FlakyWriter:
+        def __init__(self, fail_times: int) -> None:
+            self.fail_times = fail_times
+            self.calls = 0
+
+        def write_record(self, ref_uri: str, serialized_line: str) -> None:
+            _ = (ref_uri, serialized_line)
+            self.calls += 1
+            if self.calls <= self.fail_times:
+                raise OSError("transient storage fault")
+
+    # Transient failure recovers within max_write_retries=2 -> flush/close succeed.
+    transient = _FlakyWriter(fail_times=1)
+    ok_hook = AsyncReferenceUploadHook(
+        ReferenceUploadConfig(
+            base_path="gs://audit-worm-bucket/shape3",
+            payload_profile="regulated_worm",
+            max_write_retries=2,
+            retry_backoff_sec=0.0,
+        ),
+        writer=transient,
+    )
+    assert ok_hook._worker is not None and ok_hook._worker.daemon is False
+    ok_hook.enqueue(
+        "rec-ok-retry",
+        {"role": "user", "content": "hi"},
+        timestamp_utc=datetime(2026, 11, 26, 10, 0, tzinfo=UTC),
+    )
+    assert ok_hook.flush(timeout_sec=5.0) is True
+    stats = ok_hook.close()
+    assert stats.written == 1 and stats.write_errors == 0 and transient.calls == 2
+
+    # Persistent failure exhausts retries, invokes callback, and fails closed on flush() and close().
+    broken = _FlakyWriter(fail_times=10)
+    bad_hook = AsyncReferenceUploadHook(
+        ReferenceUploadConfig(
+            base_path="gs://audit-worm-bucket/shape3",
+            payload_profile="regulated_worm",
+            max_write_retries=1,
+            retry_backoff_sec=0.0,
+        ),
+        writer=broken,
+        on_write_error=lambda uri, exc: seen_errors.append((uri, str(exc))),
+    )
+    bad_hook.enqueue(
+        "rec-fail-worm",
+        {"role": "user", "content": "must-not-lose"},
+        timestamp_utc=datetime(2026, 11, 26, 10, 0, tzinfo=UTC),
+    )
+    with pytest.raises(AuditWriteError, match="transient storage fault"):
+        bad_hook.flush(timeout_sec=5.0)
+    with pytest.raises(AuditWriteError, match="transient storage fault"):
+        bad_hook.close()
+    assert len(seen_errors) == 1 and broken.calls == 2
+
+    # Per-call regulated_worm override on an ephemeral_sample hook also fails closed on flush/close.
+    override_hook = AsyncReferenceUploadHook(
+        ReferenceUploadConfig(
+            base_path="gs://audit-worm-bucket/shape3",
+            payload_profile="ephemeral_sample",
+            max_write_retries=0,
+            retry_backoff_sec=0.0,
+        ),
+        writer=_FlakyWriter(fail_times=5),
+    )
+    override_hook.enqueue(
+        "rec-override-worm",
+        {"role": "user", "content": "regulated-item"},
+        timestamp_utc=datetime(2026, 11, 26, 10, 0, tzinfo=UTC),
+        payload_profile="regulated_worm",
+    )
+    with pytest.raises(AuditWriteError, match="transient storage fault"):
+        override_hook.flush(timeout_sec=5.0)
+    with pytest.raises(AuditWriteError, match="transient storage fault"):
+        override_hook.close()
+
+    # LocalDirectoryStorageWriter is idempotent on identical content, rejects conflicting duplicate and path escape (`T-20`).
+    local_writer = LocalDirectoryStorageWriter(
+        tmp_path / "worm_out", base_path="gs://audit-worm-bucket"
+    )
+    uri = "gs://audit-worm-bucket/dt=2026-11-26/hr=10/dup.jsonl"
+    local_writer.write_record(uri, '{"a":1}')
+    local_writer.write_record(uri, '{"a":1}')
+    with pytest.raises(FileExistsError):
+        local_writer.write_record(uri, '{"a":2}')
+    with pytest.raises(ValueError, match="Escaping target path"):
+        local_writer.write_record("gs://audit-worm-bucket/../../escape.jsonl", "{}")

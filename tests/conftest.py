@@ -438,14 +438,24 @@ def normalize_ai_tvf_sql(sql: str) -> str:
 
 def parse_bigquery_sql(sql_text: str, label: str = "sql") -> list[exp.Expr]:
     """Parse BigQuery SQL text into `sqlglot` AST nodes after substituting bootstrap placeholders."""
+    from bq_eval.runner.engine.procedures import extract_procedure_sql_statements
+
     qualified = normalize_ai_tvf_sql(qualify_project_datasets(sql_text, "showcase-project"))
     out: list[exp.Expr] = []
     for idx, stmt in enumerate(split_sql_statements(qualified), start=1):
         upper = stmt.upper()
+        if upper.startswith(("CREATE OR REPLACE PROCEDURE", "CREATE PROCEDURE")):
+            inner_stmts = extract_procedure_sql_statements(stmt)
+            assert inner_stmts, f"{label}#{idx} procedure extracted 0 inner SQL statements"
+            for sub_idx, inner in enumerate(inner_stmts, start=1):
+                parsed_sub = sqlglot.parse_one(inner, read="bigquery")
+                assert parsed_sub is not None and not isinstance(parsed_sub, exp.Command), (
+                    f"{label}#{idx}.proc#{sub_idx} fell back to Command AST: {inner[:120]!r}"
+                )
+                out.append(parsed_sub)
+            continue
         if upper.startswith(
             (
-                "CREATE OR REPLACE PROCEDURE",
-                "CREATE PROCEDURE",
                 "CREATE MODEL",
                 "CREATE EXTERNAL TABLE",
                 "CREATE OR REPLACE EXTERNAL TABLE",

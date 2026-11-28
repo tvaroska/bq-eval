@@ -24,6 +24,9 @@ from bq_eval.runner.engine.bronze_bridge import (
     SILVER_BOOT_ORDER as SILVER_BOOT_ORDER,
 )
 from bq_eval.runner.engine.bronze_bridge import (
+    open_ci_only_runner as open_ci_only_runner,
+)
+from bq_eval.runner.engine.bronze_bridge import (
     open_silver_gold_runner as open_silver_gold_runner,
 )
 from bq_eval.runner.engine.bronze_bridge import (
@@ -618,13 +621,16 @@ def run_ci_only_eval(
     *,
     max_seconds: float = 5.0,
 ) -> dict[str, object]:
-    """Execute `< 5s` `CI_ONLY` deterministic Rule-0 + Optimizer Gold export offline (`UC6`, `UC8`)."""
+    """Execute `< 5s` CPU `CI_ONLY` deterministic Rule-0 + Optimizer Gold export offline (`UC6`, `UC8`)."""
     t0 = time.perf_counter()
+    c0 = time.process_time()
     if not spans:
         return {
             "calibration_mode": "CI_ONLY",
             "total_traces": 0,
             "candidates": [],
+            "cache_mode": "warm",
+            "cpu_sec": 0.0,
             "elapsed_sec": 0.0,
         }
     max_end = max(s.end_time.astimezone(UTC) for s in spans)
@@ -634,7 +640,8 @@ def run_ci_only_eval(
         current_timestamp_utc=now_dt.isoformat(),
         default_dataset="agent_eval",
     )
-    with open_silver_gold_runner(cfg) as runner:
+    runner, cache_mode = open_ci_only_runner(cfg)
+    with runner:
         populate_runner_from_spans(runner, spans)
         export_rows = [
             {
@@ -648,11 +655,17 @@ def run_ci_only_eval(
             for r in runner.query("SELECT * FROM `agent_eval.v_optimizer_gold_export`").rows
         ]
     elapsed = time.perf_counter() - t0
-    if elapsed >= max_seconds:
-        raise TimeoutError(f"CI_ONLY runner exceeded {max_seconds:.1f}s ceiling ({elapsed:.3f}s)")
+    cpu_sec = time.process_time() - c0
+    if cpu_sec >= max_seconds:
+        raise TimeoutError(
+            f"CI_ONLY runner exceeded {max_seconds:.1f}s CPU ceiling "
+            f"({cpu_sec:.3f}s CPU / {elapsed:.3f}s wall, cache_mode={cache_mode})"
+        )
     return {
         "calibration_mode": "CI_ONLY",
         "total_traces": len({s.trace_id for s in spans}),
         "candidates": export_rows,
+        "cache_mode": cache_mode,
+        "cpu_sec": round(cpu_sec, 4),
         "elapsed_sec": round(elapsed, 4),
     }

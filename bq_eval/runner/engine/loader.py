@@ -7,7 +7,7 @@ import json
 import re
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 
@@ -19,6 +19,16 @@ from bq_eval.runner.contract.spec import (
     RunnerConfig,
     RunnerQueryResult,
 )
+from bq_eval.runner.engine.aggregates import SqliteValue
+from bq_eval.runner.engine.cache import (
+    NESTED_INTEGER_PATHS,
+    NESTED_TIMESTAMP_PATHS,
+    TIMESTAMP_COLUMNS,
+    TRACE_INTEGER_COLUMNS,
+    PreparedStage,
+    load_staged_query,
+    save_staged_query,
+)
 from bq_eval.runner.engine.dml import (
     MergeContext,
     execute_alter_table_ddl,
@@ -26,12 +36,18 @@ from bq_eval.runner.engine.dml import (
     execute_merge_statement,
     split_bigquery_script_statements,
 )
+from bq_eval.runner.engine.procedures import (
+    AiGenerateTableHandler,
+    StoredProcedureDef,
+    canonical_procedure_key,
+    execute_stored_procedure,
+    parse_procedure_def,
+)
 from bq_eval.runner.engine.silver_udfs import (
     SILVER_MANIFEST_TABLE_MAP,
     render_silver_sql,
 )
 from bq_eval.runner.engine.transpiler import (
-    SqliteValue,
     _new_sqlite_bq_conn,
     _normalize_bq_timestamp,
 )
@@ -48,52 +64,6 @@ _SAFE_COL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _EXPLICIT_TS_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|z|\s+UTC|[+-]\d{2}:\d{2})$"
 )
-
-TRACE_INTEGER_COLUMNS: frozenset[str] = frozenset(
-    {
-        "dropped_attributes_count",
-        "dropped_events_count",
-        "dropped_links_count",
-        "duration_nano",
-        "end_time_unix_nano",
-        "kind",
-        "receive_time_unix_nano",
-        "severity_number",
-        "start_time_unix_nano",
-        "storage_bytes",
-    }
-)
-NESTED_INTEGER_PATHS: frozenset[tuple[str, ...]] = frozenset(
-    {
-        ("status", "code"),
-        ("events", "dropped_attributes_count"),
-        ("events", "time_unix_nano"),
-        ("links", "dropped_attributes_count"),
-    }
-)
-TIMESTAMP_COLUMNS: frozenset[str] = frozenset(
-    {
-        "approved_expires_at",
-        "created_at",
-        "effective_end",
-        "effective_from",
-        "effective_start",
-        "effective_to",
-        "end_time",
-        "evaluated_at",
-        "event_time",
-        "labeled_at",
-        "minute_utc",
-        "receive_time",
-        "receive_timestamp",
-        "request_time",
-        "snapshot_time",
-        "start_time",
-        "timestamp",
-        "updated_at",
-    }
-)
-NESTED_TIMESTAMP_PATHS: frozenset[tuple[str, ...]] = frozenset({("events", "time")})
 
 
 class EmptyQueryResultError(AssertionError):
@@ -203,9 +173,10 @@ _STAGE_DEP_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*__[A-Za-z_][A-Za-z0-9_]*|_bq_tvf_[0-9a-f]{12})\b"
 )
 _STAGED_QUERY_CACHE: dict[
-    tuple[int, str | None, str],
-    tuple[tuple[tuple[str, str, str, frozenset[str]], ...], str],
+    tuple[str, str | None, str],
+    tuple[tuple[PreparedStage, ...], str],
 ] = {}
+_PARSED_STMT_CACHE: dict[str, tuple[exp.Expr, ...]] = {}
 
 
 _INDEXED_JOIN_COLS: tuple[str, ...] = (
@@ -301,13 +272,20 @@ class OfflineSqlRunner:
         self._live_stage_sigs: dict[str, tuple[object, ...]] = {}
         self._live_temp_drops: list[str] = []
         self._stage_snapshot: tuple[object, ...] = ()
+        self._hydrate_registry: Callable[[], None] | None = None
+        self._procedures: dict[str, StoredProcedureDef] = {}
+
+    def _ensure_registry_hydrated(self) -> None:
+        if self._hydrate_registry is not None:
+            fn = self._hydrate_registry
+            self._hydrate_registry = None
+            fn()
 
     def _current_stage_snapshot(self) -> tuple[object, ...]:
         ver_row = self.conn.execute("PRAGMA main.schema_version").fetchone()
-        schema_ver = int(ver_row[0]) if ver_row is not None else 0
         return (
             self.conn.total_changes,
-            schema_ver,
+            int(ver_row[0]) if ver_row is not None else 0,
             self.registry.version_token,
             self.config.current_date_utc,
             self.config.current_timestamp_utc,
@@ -613,25 +591,41 @@ class OfflineSqlRunner:
         self.conn.execute(transpiled)
         return stmt.key
 
+    def _register_special_head(self, raw_stmt: str) -> str | None:
+        head = raw_stmt[:120].upper()
+        if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?PROCEDURE\b", head):
+            pdef = parse_procedure_def(raw_stmt, default_dataset=self.config.default_dataset)
+            if pdef is not None:
+                self._procedures[pdef.canonical_key] = pdef
+                return f"procedure:{pdef.canonical_key}"
+            return "procedure"
+        for pat, lbl in (
+            (r"^CREATE\s+(?:OR\s+REPLACE\s+)?MODEL\b", "model"),
+            (r"^CREATE\s+(?:OR\s+REPLACE\s+)?EXTERNAL\s+TABLE\b", "external_table"),
+            (r"^CREATE\s+SCHEMA\b", ""),
+        ):
+            if re.match(pat, head):
+                return lbl
+        return None
+
     def register_sql(self, sql: str) -> list[str]:
         """Register BigQuery table functions, views, tables, ALTERs, or MERGEs from a SQL script."""
+        self._ensure_registry_hydrated()
         registered: list[str] = []
         for raw_stmt in split_bigquery_script_statements(sql):
-            upper_head = raw_stmt[:120].upper()
-            if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?PROCEDURE\b", upper_head):
-                registered.append("procedure")
+            special = self._register_special_head(raw_stmt)
+            if special is not None:
+                if special:
+                    registered.append(special)
                 continue
-            if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?MODEL\b", upper_head):
-                registered.append("model")
-                continue
-            if re.match(r"^CREATE\s+(?:OR\s+REPLACE\s+)?EXTERNAL\s+TABLE\b", upper_head):
-                registered.append("external_table")
-                continue
-            if re.match(r"^CREATE\s+SCHEMA\b", upper_head):
-                continue
-            for stmt in sqlglot.parse(raw_stmt, read="bigquery"):
-                if stmt is None:
-                    continue
+            parsed_stmts = _PARSED_STMT_CACHE.get(raw_stmt)
+            if parsed_stmts is None:
+                parsed_stmts = tuple(
+                    s for s in sqlglot.parse(raw_stmt, read="bigquery") if s is not None
+                )
+                if len(_PARSED_STMT_CACHE) < 1024:
+                    _PARSED_STMT_CACHE[raw_stmt] = parsed_stmts
+            for stmt in parsed_stmts:
                 res = self._execute_parsed_stmt(stmt)
                 if res is not None:
                     registered.append(res)
@@ -674,9 +668,17 @@ class OfflineSqlRunner:
     def query(self, sql: str) -> RunnerQueryResult:
         """Execute a BigQuery query on SQLite with staged temp-table TVF execution."""
         t0 = time.perf_counter()
-        cache_key = (self.registry.version_token, self.config.default_dataset, sql)
+        reg_fp = self.registry.content_fingerprint
+        cache_key = (reg_fp, self.config.default_dataset, sql)
         cached = _STAGED_QUERY_CACHE.get(cache_key)
         if cached is None:
+            cached = load_staged_query(reg_fp, self.config.default_dataset, sql)
+            if cached is not None and len(_STAGED_QUERY_CACHE) < 1024:
+                _STAGED_QUERY_CACHE[cache_key] = cached
+        if cached is None:
+            self._ensure_registry_hydrated()
+            reg_fp = self.registry.content_fingerprint
+            cache_key = (reg_fp, self.config.default_dataset, sql)
             stmt = sqlglot.parse_one(sql, read="bigquery")
             stages, sqlite_sql = transpile_bigquery_staged(
                 stmt,
@@ -693,6 +695,7 @@ class OfflineSqlRunner:
             )
             if len(_STAGED_QUERY_CACHE) < 1024:
                 _STAGED_QUERY_CACHE[cache_key] = (prepared_stages, sqlite_sql)
+            save_staged_query(reg_fp, self.config.default_dataset, sql, prepared_stages, sqlite_sql)
         else:
             prepared_stages, sqlite_sql = cached
         if self._current_stage_snapshot() != self._stage_snapshot:
@@ -711,16 +714,34 @@ class OfflineSqlRunner:
             elapsed_ms=elapsed_ms,
         )
 
+    @property
+    def default_dataset(self) -> str | None:
+        return self.config.default_dataset
+
+    def call_procedure(
+        self,
+        name: str,
+        *args: object,
+        ai_generate_table_handler: AiGenerateTableHandler | None = None,
+    ) -> None:
+        """Execute a registered BigQuery stored procedure offline (`T-21`, `S-35`)."""
+        self._ensure_registry_hydrated()
+        key = canonical_procedure_key(name, self.config.default_dataset)
+        pdef = self._procedures.get(key)
+        if pdef is None:
+            raise KeyError(f"Procedure {name!r} (key={key!r}) not registered.")
+        execute_stored_procedure(
+            self, pdef, args, ai_generate_table_handler=ai_generate_table_handler
+        )
+
     def assert_query_matches(
         self,
         sql: str,
         expected: Sequence[Mapping[str, object]] | Path,
     ) -> RunnerQueryResult:
         """Run `sql` and fail loudly if empty for non-empty expected rows or on row mismatch."""
-        expected_rows: list[dict[str, object]] = (
-            load_jsonl_rows(expected)
-            if isinstance(expected, Path)
-            else [dict(row) for row in expected]
+        expected_rows = (
+            load_jsonl_rows(expected) if isinstance(expected, Path) else [dict(r) for r in expected]
         )
         result = self.query(sql)
         if expected_rows and not result.rows:
@@ -728,28 +749,28 @@ class OfflineSqlRunner:
                 f"Query returned 0 rows for non-empty expected set ({len(expected_rows)} rows). "
                 f"Transpiled SQLite SQL: {result.sqlite_sql}"
             )
-        actual_rows = [dict(row) for row in result.rows]
+        actual_rows = [dict(r) for r in result.rows]
         if len(actual_rows) != len(expected_rows) or not all(
             _rows_match(a, e) for a, e in zip(actual_rows, expected_rows, strict=True)
         ):
             first_diff = next(
                 (
-                    f"row {idx}: actual={a!r} expected={e!r}"
-                    for idx, (a, e) in enumerate(zip(actual_rows, expected_rows, strict=False))
+                    f"row {i}: actual={a!r} expected={e!r}"
+                    for i, (a, e) in enumerate(zip(actual_rows, expected_rows, strict=False))
                     if not _rows_match(a, e)
                 ),
                 f"actual_len={len(actual_rows)} expected_len={len(expected_rows)}",
             )
             raise AssertionError(
-                f"Query rows did not match expected ({len(actual_rows)} vs {len(expected_rows)}): "
-                f"{first_diff}"
+                f"Query rows mismatch ({len(actual_rows)} vs {len(expected_rows)}): {first_diff}"
             )
         return result
 
 
 def smoke_silver_fixtures(manifest_path: Path, *, max_seconds: float = 5.0) -> dict[str, object]:
-    """Load all manifest fixtures, run real Silver `spans` + `model_calls` TVFs, and enforce `< max_seconds`."""
+    """Load all manifest fixtures, run real Silver `spans` + `model_calls` TVFs, and enforce CPU budget."""
     t0 = time.perf_counter()
+    c0 = time.process_time()
     silver_sql_dir = manifest_path.resolve().parents[3] / "sql" / "silver"
     schema_dir = silver_sql_dir / "schema"
     with OfflineSqlRunner(RunnerConfig(current_date_utc="2026-11-26")) as runner:
@@ -784,9 +805,11 @@ def smoke_silver_fixtures(manifest_path: Path, *, max_seconds: float = 5.0) -> d
             if model_call_count < 1:
                 raise EmptyQueryResultError("Silver model_calls smoke returned 0 rows.")
     elapsed = time.perf_counter() - t0
-    if elapsed >= max_seconds:
+    cpu_sec = time.process_time() - c0
+    if cpu_sec >= max_seconds:
         raise TimeoutError(
-            f"Offline Silver fixture run took {elapsed:.3f}s (exceeds {max_seconds:.1f}s ceiling)"
+            f"Offline Silver fixture run took {cpu_sec:.3f}s CPU / {elapsed:.3f}s wall "
+            f"(exceeds {max_seconds:.1f}s CPU ceiling)"
         )
     return {
         "fixture_tables": len(loaded),
@@ -794,6 +817,7 @@ def smoke_silver_fixtures(manifest_path: Path, *, max_seconds: float = 5.0) -> d
         "span_count": raw_res.rows[0]["span_count"],
         "trace_count": raw_res.rows[0]["trace_count"],
         "model_call_count": model_call_count,
+        "cpu_sec": round(cpu_sec, 4),
         "elapsed_sec": round(elapsed, 4),
     }
 

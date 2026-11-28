@@ -135,14 +135,23 @@ def _optional_bool(val: object) -> bool | None:
 
 
 def parse_required_int(val: object, default: int = 0) -> int:
-    """Parse an integer column with an explicit fallback when optional columns are omitted."""
+    """Parse an integer column with exact 64-bit string handling and explicit fallback."""
     if val is None or val == "":
         return default
     if isinstance(val, bool):
         raise ValueError(f"Expected integer value, got bool {val!r}.")
     if isinstance(val, int):
         return val
-    return int(float(str(val)))
+    raw = str(val).strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        as_float = float(raw)
+        if not math.isfinite(as_float) or not as_float.is_integer():
+            raise ValueError(f"Expected integer value, got {val!r}.") from None
+        return int(as_float)
 
 
 def parse_required_float(val: object, default: float = 0.0) -> float:

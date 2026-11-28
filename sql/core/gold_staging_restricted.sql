@@ -1,8 +1,6 @@
 -- Gold Split-SA Restricted Staging (`ADR-044`, `ADR-048`, `ADR-049`):
--- Hidden trace/outcome-grain tables in `${GOLD_INTERNAL_DATASET}` carrying `(business_unit, tenant_id)`
--- plus 4 text-free payload booleans (zero raw text, zero `JSON` columns), populated by the Restricted SA
--- from `silver_restricted` (zero `getData` grant on `silver_internal`), and read ONLY through 2-hop
--- Authorized Views in `agent_eval` filtering `(business_unit, tenant_id)` BEFORE summary aggregation.
+-- Hidden trace/outcome-grain tables in `${GOLD_INTERNAL_DATASET}` carrying `(business_unit, tenant_id)` and 4 payload booleans,
+-- populated by Restricted SA from `silver_restricted` and read via 2-hop Authorized Views in `agent_eval`.
 
 CREATE SCHEMA IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}`
 OPTIONS (
@@ -10,73 +8,31 @@ OPTIONS (
 );
 
 CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` (
-  trace_id STRING NOT NULL,
-  apphub_application_id STRING NOT NULL,
-  business_unit STRING,
-  tenant_id STRING,
-  effective_risk_tier STRING,
-  risk_tier STRING,
-  outcome_id STRING,
-  outcome_owner STRING,
-  conversation_id STRING,
-  previous_interaction_id STRING,
-  trace_start_time TIMESTAMP NOT NULL,
-  trace_end_time TIMESTAMP,
-  trace_latency_ms FLOAT64,
-  span_count INT64,
-  model_call_count INT64,
-  tool_call_count INT64,
-  tool_error_count INT64,
-  http_429_count INT64,
-  content_missing_call_count INT64,
-  platform_guardrail_blocks INT64,
-  rule0_pass BOOL,
-  is_loop_or_error_tail BOOL,
-  is_healthy_slow_tail BOOL,
-  primary_traffic_type STRING,
-  weighted_burndown_tokens FLOAT64,
-  production_inference_usd FLOAT64,
-  conflict_escalation_usd FLOAT64,
-  agent_gym_eval_usd FLOAT64,
-  span_autorater_judge_usd FLOAT64,
-  optimize_usd FLOAT64,
-  unclassified_usd FLOAT64,
-  unpriced_spans INT64,
-  trace_span_cost_usd FLOAT64,
-  sampling_mode STRING,
-  sampling_probability FLOAT64,
-  scaled_trace_weight FLOAT64,
-  cache_hit_ratio FLOAT64,
-  has_trace_payload BOOL NOT NULL,
-  empty_prior_history BOOL NOT NULL,
-  payload_read_incomplete BOOL NOT NULL,
-  prior_turn_matched BOOL NOT NULL,
-  staged_at TIMESTAMP NOT NULL
+  trace_id STRING NOT NULL, apphub_application_id STRING NOT NULL, business_unit STRING, tenant_id STRING,
+  effective_risk_tier STRING, risk_tier STRING, outcome_id STRING, outcome_owner STRING,
+  conversation_id STRING, previous_interaction_id STRING, trace_start_time TIMESTAMP NOT NULL,
+  trace_end_time TIMESTAMP, trace_latency_ms FLOAT64, span_count INT64, model_call_count INT64,
+  tool_call_count INT64, tool_error_count INT64, http_429_count INT64, content_missing_call_count INT64,
+  platform_guardrail_blocks INT64, rule0_pass BOOL, is_loop_or_error_tail BOOL, is_healthy_slow_tail BOOL,
+  primary_traffic_type STRING, weighted_burndown_tokens FLOAT64, production_inference_usd FLOAT64,
+  conflict_escalation_usd FLOAT64, agent_gym_eval_usd FLOAT64, span_autorater_judge_usd FLOAT64,
+  optimize_usd FLOAT64, unclassified_usd FLOAT64, unpriced_spans INT64, trace_span_cost_usd FLOAT64,
+  sampling_mode STRING, sampling_probability FLOAT64, scaled_trace_weight FLOAT64, cache_hit_ratio FLOAT64,
+  has_trace_payload BOOL NOT NULL, empty_prior_history BOOL NOT NULL, payload_read_incomplete BOOL NOT NULL,
+  prior_turn_matched BOOL NOT NULL, staged_at TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(trace_start_time)
 CLUSTER BY business_unit, tenant_id, apphub_application_id, trace_id
-OPTIONS (
-  description = 'Restricted-SA trace-grain Gold evaluation staging carrying (business_unit, tenant_id) and 4 text-free payload booleans.'
-);
+OPTIONS (description = 'Restricted-SA trace-grain Gold evaluation staging carrying (business_unit, tenant_id) and 4 text-free payload booleans.');
 
 CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes` (
-  outcome_id STRING NOT NULL,
-  apphub_application_id STRING NOT NULL,
-  business_unit STRING,
-  tenant_id STRING,
-  outcome_status STRING,
-  is_verified BOOL NOT NULL,
-  activity_time TIMESTAMP NOT NULL,
-  unpriced_spans INT64,
-  ai_cost_usd FLOAT64,
-  infra_cost_usd FLOAT64,
-  staged_at TIMESTAMP NOT NULL
+  outcome_id STRING NOT NULL, apphub_application_id STRING NOT NULL, business_unit STRING, tenant_id STRING,
+  outcome_status STRING, is_verified BOOL NOT NULL, activity_time TIMESTAMP NOT NULL, unpriced_spans INT64,
+  ai_cost_usd FLOAT64, infra_cost_usd FLOAT64, staged_at TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(activity_time)
 CLUSTER BY business_unit, tenant_id, apphub_application_id, outcome_id
-OPTIONS (
-  description = 'Restricted-SA outcome-grain Gold staging carrying (business_unit, tenant_id) for tenant-safe CPVO.'
-);
+OPTIONS (description = 'Restricted-SA outcome-grain Gold staging carrying (business_unit, tenant_id) for tenant-safe CPVO.');
 
 CREATE OR REPLACE PROCEDURE `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.refresh_gold_restricted_staging`(
   IN p_from_time TIMESTAMP,
@@ -86,15 +42,15 @@ BEGIN
   DECLARE v_now TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
 
   -- Read restricted Silver TVFs once into session TEMP TABLEs so downstream writes never re-scan Bronze.
-  CREATE TEMP TABLE _tmp_te AS
+  CREATE OR REPLACE TEMP TABLE _tmp_te AS
   SELECT *
   FROM `agent_eval.gold_trace_sql_evaluation`(p_from_time, p_to_time);
 
-  CREATE TEMP TABLE _tmp_tr_tenant AS
+  CREATE OR REPLACE TEMP TABLE _tmp_tr_tenant AS
   SELECT trace_id, business_unit AS raw_business_unit, tenant_id
   FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(p_from_time, p_to_time);
 
-  CREATE TEMP TABLE _tmp_tp AS
+  CREATE OR REPLACE TEMP TABLE _tmp_tp AS
   SELECT
     trace_id,
     previous_interaction_id,
@@ -108,7 +64,7 @@ BEGIN
     ) AS payload_read_incomplete
   FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.trace_payloads`(p_from_time, p_to_time);
 
-  CREATE TEMP TABLE _tmp_prior_tp AS
+  CREATE OR REPLACE TEMP TABLE _tmp_prior_tp AS
   SELECT te.trace_id, te.conversation_id, te.trace_start_time
   FROM _tmp_te AS te
   INNER JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
@@ -119,181 +75,99 @@ BEGIN
     AND trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
     AND trace_start_time < p_to_time;
 
-  DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
-  WHERE trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-    AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-    AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_te);
+  BEGIN TRANSACTION;
+    DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
+    WHERE trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+      AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+      AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_te);
 
-  INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
-  SELECT
-    te.trace_id,
-    te.apphub_application_id,
-    tt.raw_business_unit AS business_unit,
-    tt.tenant_id,
-    te.effective_risk_tier,
-    te.risk_tier,
-    te.outcome_id,
-    te.outcome_owner,
-    te.conversation_id,
-    COALESCE(tp.previous_interaction_id, te.previous_interaction_id) AS previous_interaction_id,
-    te.trace_start_time,
-    te.trace_end_time,
-    te.trace_latency_ms,
-    te.span_count,
-    te.model_call_count,
-    te.tool_call_count,
-    te.tool_error_count,
-    te.http_429_count,
-    te.content_missing_call_count,
-    te.platform_guardrail_blocks,
-    te.rule0_pass,
-    te.is_loop_or_error_tail,
-    te.is_healthy_slow_tail,
-    te.primary_traffic_type,
-    te.weighted_burndown_tokens,
-    te.production_inference_usd,
-    te.conflict_escalation_usd,
-    te.agent_gym_eval_usd,
-    te.span_autorater_judge_usd,
-    te.optimize_usd,
-    te.unclassified_usd,
-    te.unpriced_spans,
-    te.trace_span_cost_usd,
-    te.sampling_mode,
-    te.sampling_probability,
-    te.scaled_trace_weight,
-    te.cache_hit_ratio,
-    (tp.trace_id IS NOT NULL) AS has_trace_payload,
-    COALESCE(tp.empty_prior_history, TRUE) AS empty_prior_history,
-    COALESCE(tp.payload_read_incomplete, FALSE) AS payload_read_incomplete,
-    COALESCE(
-      (ptp.trace_id IS NOT NULL)
-      OR (
-        te.conversation_id IS NOT NULL
-        AND pconv.min_payload_ts < te.trace_start_time
-      ),
-      FALSE
-    ) AS prior_turn_matched,
-    v_now AS staged_at
-  FROM _tmp_te AS te
-  LEFT JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
-  LEFT JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
-  LEFT JOIN (SELECT DISTINCT trace_id FROM _tmp_prior_tp) AS ptp
-    ON tp.previous_interaction_id IS NOT NULL
-    AND tp.previous_interaction_id != te.trace_id
-    AND ptp.trace_id = tp.previous_interaction_id
-  LEFT JOIN (
-    SELECT conversation_id, MIN(trace_start_time) AS min_payload_ts
-    FROM _tmp_prior_tp
-    WHERE conversation_id IS NOT NULL
-    GROUP BY conversation_id
-  ) AS pconv
-    ON te.conversation_id = pconv.conversation_id;
-
-  CREATE TEMP TABLE _tmp_outcomes AS
-  SELECT
-    o.outcome_id,
-    COALESCE(o.outcome_owner, te_agg.apphub_application_id, 'unregistered_app') AS apphub_application_id,
-    o.business_unit,
-    CASE
-      WHEN COALESCE(te_agg.tenant_cnt, 0) > 1 OR COALESCE(ev_agg.tenant_cnt, 0) > 1 THEN CAST(NULL AS STRING)
-      WHEN te_agg.single_tenant IS NOT NULL AND ev_agg.single_tenant IS NOT NULL AND te_agg.single_tenant != ev_agg.single_tenant THEN CAST(NULL AS STRING)
-      ELSE COALESCE(te_agg.single_tenant, ev_agg.single_tenant)
-    END AS tenant_id,
-    COALESCE(o.outcome_status, IF(o.is_closed, 'unknown', 'open')) AS outcome_status,
-    COALESCE(
-      o.is_closed
-      AND COALESCE(o.outcome_status, 'unknown') = 'succeeded'
-      AND COALESCE(o.trace_count, 0) > 0
-      AND o.root_error_trace_count = 0
-      AND o.failed_trace_count = 0
-      AND o.rootless_trace_count = 0
-      AND COALESCE(te_agg.all_r0, FALSE)
-      AND COALESCE(ev_agg.ev_ok, TRUE)
-      AND COALESCE(s2_out.s2_ok, TRUE)
-      AND COALESCE(te_agg.all_trace_s2_ok, TRUE),
-      FALSE
-    ) AS is_verified,
-    COALESCE(o.close_time, o.open_time, te_agg.first_trace_time, p_from_time) AS activity_time,
-    COALESCE(te_agg.unpriced_spans, 0) AS unpriced_spans,
-    te_agg.ai_cost_usd,
-    0.0 AS infra_cost_usd,
-    v_now AS staged_at
-  FROM (
-    SELECT *
-    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.outcomes`(p_from_time, p_to_time)
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY outcome_id ORDER BY is_closed DESC, close_time DESC) = 1
-  ) AS o
-  LEFT JOIN (
+    INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` (
+      trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
+      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
+      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
+      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
+    )
     SELECT
-      st.outcome_id,
-      MAX(st.apphub_application_id) AS apphub_application_id,
-      COUNT(DISTINCT st.tenant_id) AS tenant_cnt,
-      MIN(st.tenant_id) AS single_tenant,
-      MIN(st.trace_start_time) AS first_trace_time,
-      LOGICAL_AND(COALESCE(st.rule0_pass, FALSE)) AS all_r0,
-      COALESCE(LOGICAL_AND(s2t.s2_ok), TRUE) AS all_trace_s2_ok,
-      SUM(COALESCE(st.unpriced_spans, 0)) AS unpriced_spans,
-      IF(COUNTIF(st.trace_span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(st.trace_span_cost_usd)) AS ai_cost_usd
+      te.trace_id, te.apphub_application_id, tt.raw_business_unit AS business_unit, tt.tenant_id,
+      te.effective_risk_tier, te.risk_tier, te.outcome_id, te.outcome_owner, te.conversation_id,
+      COALESCE(tp.previous_interaction_id, te.previous_interaction_id) AS previous_interaction_id,
+      te.trace_start_time, te.trace_end_time, te.trace_latency_ms, te.span_count, te.model_call_count,
+      te.tool_call_count, te.tool_error_count, te.http_429_count, te.content_missing_call_count,
+      te.platform_guardrail_blocks, te.rule0_pass, te.is_loop_or_error_tail, te.is_healthy_slow_tail,
+      te.primary_traffic_type, te.weighted_burndown_tokens, te.production_inference_usd,
+      te.conflict_escalation_usd, te.agent_gym_eval_usd, te.span_autorater_judge_usd, te.optimize_usd,
+      te.unclassified_usd, te.unpriced_spans, te.trace_span_cost_usd, te.sampling_mode,
+      te.sampling_probability, te.scaled_trace_weight, te.cache_hit_ratio,
+      (tp.trace_id IS NOT NULL) AS has_trace_payload,
+      COALESCE(tp.empty_prior_history, TRUE) AS empty_prior_history,
+      COALESCE(tp.payload_read_incomplete, FALSE) AS payload_read_incomplete,
+      COALESCE((ptp.trace_id IS NOT NULL) OR (te.conversation_id IS NOT NULL AND pconv.min_payload_ts < te.trace_start_time), FALSE) AS prior_turn_matched,
+      v_now AS staged_at
+    FROM _tmp_te AS te
+    LEFT JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
+    LEFT JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
+    LEFT JOIN (SELECT DISTINCT trace_id FROM _tmp_prior_tp) AS ptp
+      ON tp.previous_interaction_id IS NOT NULL AND tp.previous_interaction_id != te.trace_id AND ptp.trace_id = tp.previous_interaction_id
+    LEFT JOIN (SELECT conversation_id, MIN(trace_start_time) AS min_payload_ts FROM _tmp_prior_tp WHERE conversation_id IS NOT NULL GROUP BY conversation_id) AS pconv
+      ON te.conversation_id = pconv.conversation_id;
+  COMMIT TRANSACTION;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_outcomes AS
+  SELECT
+    o.outcome_id, COALESCE(o.outcome_owner, te_agg.apphub_application_id, 'unregistered_app') AS apphub_application_id, o.business_unit,
+    CASE WHEN COALESCE(te_agg.tenant_cnt, 0) > 1 OR COALESCE(ev_agg.tenant_cnt, 0) > 1 THEN CAST(NULL AS STRING) WHEN te_agg.single_tenant IS NOT NULL AND ev_agg.single_tenant IS NOT NULL AND te_agg.single_tenant != ev_agg.single_tenant THEN CAST(NULL AS STRING) ELSE COALESCE(te_agg.single_tenant, ev_agg.single_tenant) END AS tenant_id,
+    COALESCE(o.outcome_status, IF(o.is_closed, 'unknown', 'open')) AS outcome_status,
+    COALESCE(o.is_closed AND COALESCE(o.outcome_status, 'unknown') = 'succeeded' AND COALESCE(o.trace_count, 0) > 0 AND o.root_error_trace_count = 0 AND o.failed_trace_count = 0 AND o.rootless_trace_count = 0 AND COALESCE(te_agg.all_r0, FALSE) AND COALESCE(ev_agg.ev_ok, TRUE) AND COALESCE(s2_out.s2_ok, TRUE) AND COALESCE(te_agg.all_trace_s2_ok, TRUE), FALSE) AS is_verified,
+    COALESCE(o.close_time, o.open_time, te_agg.first_trace_time, p_from_time) AS activity_time,
+    COALESCE(te_agg.unpriced_spans, 0) AS unpriced_spans, te_agg.ai_cost_usd, 0.0 AS infra_cost_usd, v_now AS staged_at
+  FROM (SELECT * FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.outcomes`(p_from_time, p_to_time) QUALIFY ROW_NUMBER() OVER (PARTITION BY outcome_id ORDER BY is_closed DESC, close_time DESC) = 1) AS o
+  LEFT JOIN (
+    SELECT st.outcome_id, MAX(st.apphub_application_id) AS apphub_application_id, COUNT(DISTINCT st.tenant_id) AS tenant_cnt, MIN(st.tenant_id) AS single_tenant, MIN(st.trace_start_time) AS first_trace_time,
+      LOGICAL_AND(COALESCE(st.rule0_pass, FALSE)) AS all_r0, COALESCE(LOGICAL_AND(s2t.s2_ok), TRUE) AS all_trace_s2_ok,
+      SUM(COALESCE(st.unpriced_spans, 0)) AS unpriced_spans, IF(COUNTIF(st.trace_span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(st.trace_span_cost_usd)) AS ai_cost_usd
     FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` AS st
     LEFT JOIN (
-      SELECT trace_id, LOGICAL_AND(binary_pass) AS s2_ok
-      FROM (
-        SELECT trace_id, rubric_id, binary_pass
-        FROM `agent_eval.eval_results`
-        WHERE NOT COALESCE(is_synthetic, FALSE) AND outcome_id IS NULL
-          AND COALESCE(judge_status, 'SCORED') = 'SCORED' AND binary_pass IS NOT NULL
-          AND (ordinal_score IS NULL OR ordinal_score BETWEEN 1 AND 4)
+      SELECT trace_id, LOGICAL_AND(binary_pass) AS s2_ok FROM (
+        SELECT trace_id, rubric_id, binary_pass FROM `agent_eval.eval_results`
+        WHERE NOT COALESCE(is_synthetic, FALSE) AND outcome_id IS NULL AND COALESCE(judge_status, 'SCORED') = 'SCORED' AND binary_pass IS NOT NULL AND (ordinal_score IS NULL OR ordinal_score BETWEEN 1 AND 4)
         QUALIFY ROW_NUMBER() OVER (PARTITION BY trace_id, rubric_id ORDER BY evaluated_at DESC) = 1
-      )
-      GROUP BY trace_id
+      ) GROUP BY trace_id
     ) AS s2t ON st.trace_id = s2t.trace_id
-    WHERE st.outcome_id IS NOT NULL
-      AND st.trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY)
-      AND st.trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+    WHERE st.outcome_id IS NOT NULL AND st.trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY) AND st.trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
     GROUP BY st.outcome_id
-  ) AS te_agg
-    ON o.outcome_id = te_agg.outcome_id
+  ) AS te_agg ON o.outcome_id = te_agg.outcome_id
   LEFT JOIN (
-    SELECT
-      outcome_id,
-      COUNT(DISTINCT tenant_id) AS tenant_cnt,
-      MIN(tenant_id) AS single_tenant,
-      LOGICAL_AND(
-        CASE
-          WHEN event_type IN ('outcome.closed', 'gen_ai.evaluation.result')
-            AND JSON_VALUE(labels, '$.evaluation_score_label') IS NOT NULL
-            AND LOWER(JSON_VALUE(labels, '$.evaluation_score_label')) NOT IN ('true', 'verified', 'pass') THEN FALSE
-          ELSE TRUE
-        END
-      ) AS ev_ok
-    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(p_from_time, p_to_time)
-    WHERE outcome_id IS NOT NULL
-    GROUP BY outcome_id
-  ) AS ev_agg
-    ON o.outcome_id = ev_agg.outcome_id
+    SELECT outcome_id, COUNT(DISTINCT tenant_id) AS tenant_cnt, MIN(tenant_id) AS single_tenant,
+      LOGICAL_AND(CASE WHEN event_type IN ('outcome.closed', 'gen_ai.evaluation.result') AND JSON_VALUE(labels, '$.evaluation_score_label') IS NOT NULL AND LOWER(JSON_VALUE(labels, '$.evaluation_score_label')) NOT IN ('true', 'verified', 'pass') THEN FALSE ELSE TRUE END) AS ev_ok
+    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(p_from_time, p_to_time) WHERE outcome_id IS NOT NULL GROUP BY outcome_id
+  ) AS ev_agg ON o.outcome_id = ev_agg.outcome_id
   LEFT JOIN (
-    SELECT outcome_id, LOGICAL_AND(binary_pass) AS s2_ok
-    FROM (
-      SELECT outcome_id, trace_id, rubric_id, binary_pass
-      FROM `agent_eval.eval_results`
-      WHERE NOT COALESCE(is_synthetic, FALSE) AND outcome_id IS NOT NULL
-        AND COALESCE(judge_status, 'SCORED') = 'SCORED' AND binary_pass IS NOT NULL
-        AND (ordinal_score IS NULL OR ordinal_score BETWEEN 1 AND 4)
+    SELECT outcome_id, LOGICAL_AND(binary_pass) AS s2_ok FROM (
+      SELECT outcome_id, trace_id, rubric_id, binary_pass FROM `agent_eval.eval_results`
+      WHERE NOT COALESCE(is_synthetic, FALSE) AND outcome_id IS NOT NULL AND COALESCE(judge_status, 'SCORED') = 'SCORED' AND binary_pass IS NOT NULL AND (ordinal_score IS NULL OR ordinal_score BETWEEN 1 AND 4)
       QUALIFY ROW_NUMBER() OVER (PARTITION BY outcome_id, trace_id, rubric_id ORDER BY evaluated_at DESC) = 1
-    )
-    GROUP BY outcome_id
-  ) AS s2_out
-    ON o.outcome_id = s2_out.outcome_id
-  LEFT JOIN `agent_eval.workload_thresholds` AS wt
-    ON COALESCE(o.outcome_owner, te_agg.apphub_application_id, 'unregistered_app') = wt.apphub_application_id
+    ) GROUP BY outcome_id
+  ) AS s2_out ON o.outcome_id = s2_out.outcome_id
+  LEFT JOIN `agent_eval.workload_thresholds` AS wt ON COALESCE(o.outcome_owner, te_agg.apphub_application_id, 'unregistered_app') = wt.apphub_application_id
   WHERE NOT COALESCE(wt.is_external_counterparty, FALSE);
 
-  DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes`
-  WHERE outcome_id IN (SELECT outcome_id FROM _tmp_outcomes);
+  BEGIN TRANSACTION;
+    DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes`
+    WHERE outcome_id IN (SELECT outcome_id FROM _tmp_outcomes);
 
-  INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes`
-  SELECT * FROM _tmp_outcomes;
+    INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes` (
+      outcome_id, apphub_application_id, business_unit, tenant_id, outcome_status,
+      is_verified, activity_time, unpriced_spans, ai_cost_usd, infra_cost_usd, staged_at
+    )
+    SELECT
+      outcome_id, apphub_application_id, business_unit, tenant_id, outcome_status,
+      is_verified, activity_time, unpriced_spans, ai_cost_usd, infra_cost_usd, staged_at
+    FROM _tmp_outcomes;
+  COMMIT TRANSACTION;
 END;
 
 -- 2-hop Authorized View filtering `(business_unit, tenant_id)` BEFORE exposing trace rows.

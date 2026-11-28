@@ -142,14 +142,22 @@ def format_cpvo_usd(cpvo_usd: float | None) -> str:
 def format_irr_gate_verdict(
     gwet_ac2: float | None,
     passes_irr_gate: bool | None = None,
+    *,
+    required_ac2: float | None = None,
 ) -> tuple[str, str, BadgeTone]:
-    """Derive IRR value, gate caption, and badge tone strictly from data."""
+    """Derive IRR value, gate caption, and badge tone strictly from summary verdicts."""
     if gwet_ac2 is None:
         return ("NULL (Unjudged)", "UNJUDGED — no rater pairs evaluated (fail-closed)", "warn")
-    passed = passes_irr_gate if passes_irr_gate is not None else (gwet_ac2 >= 0.80)
-    if passed:
-        return (f"{gwet_ac2:.4f}", "PASS (>= 0.8000 calibration gate)", "ok")
-    return (f"{gwet_ac2:.4f}", "FAIL (< 0.8000 calibration gate — fail-closed)", "err")
+    gate_label = f">= {required_ac2:.4f} tier gate" if required_ac2 is not None else "tier IRR gate"
+    if passes_irr_gate is True:
+        return (f"{gwet_ac2:.4f}", f"PASS ({gate_label})", "ok")
+    if passes_irr_gate is None:
+        return (
+            f"{gwet_ac2:.4f}",
+            "FAIL (no calibrated app / gate unverified — fail-closed)",
+            "err",
+        )
+    return (f"{gwet_ac2:.4f}", f"FAIL ({gate_label} not met — fail-closed)", "err")
 
 
 def _status_badge_tone(status: str) -> BadgeTone:
@@ -469,9 +477,13 @@ def build_showcase_page_view(
         cal_cap = "No calibrated application in corpus (fail-closed)"
         cal_badge = BadgeView(label="FAIL-CLOSED", tone="warn")
 
-    primary_passes_gate = (
-        calibrated_primary.passes_irr_gate if calibrated_primary is not None else None
-    )
+    primary_passes_gate: bool | None
+    if calibrated_primary is not None:
+        primary_passes_gate = calibrated_primary.passes_irr_gate
+    elif any(s.passes_irr_gate is False for s in artifacts.summaries.values()):
+        primary_passes_gate = False
+    else:
+        primary_passes_gate = None
     irr_val, irr_cap, irr_tone = format_irr_gate_verdict(artifacts.gwet_ac2, primary_passes_gate)
 
     roi = artifacts.eval_roi

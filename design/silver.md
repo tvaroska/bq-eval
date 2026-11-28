@@ -78,4 +78,4 @@ Values Silver or a Gold add-on formula/gate computes, joins, or filters on stay 
 
 ## One implementation & Local/CI Eval Runner Port
 
-BigQuery SQL is the single Silver implementation. The offline translator serves both repo verification proofs and the first-class **`< 5s` Local/CI Eval Runner Port** (`CI_ONLY`) running Silver SQL + deterministic Gold `Rule 0` over local OTLP traces for PR gates (`UC8`) and optimizer sweeps (`UC6`). When the translator and BigQuery disagree, BigQuery is right.
+BigQuery SQL is the single Silver implementation. The offline translator serves both repo verification proofs and the first-class **`< 5s` CPU Local/CI Eval Runner Port** (`CI_ONLY`, warm and content-addressed disk-cached cold subprocess via `BQ_EVAL_RUNNER_CACHE_DIR`; `ADR-051`) running Silver SQL + deterministic Gold `Rule 0` over local OTLP traces for PR gates (`UC8`) and optimizer sweeps (`UC6`). When the translator and BigQuery disagree, BigQuery is right.

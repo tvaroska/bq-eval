@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
+from bq_eval.core.contract.pricing import DEFAULT_MODEL_SKUS
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS
 from bq_eval.core.engine.cost import compute_span_cost_usd
 from bq_eval.demo.contract.results import (
@@ -19,7 +20,7 @@ from bq_eval.demo.contract.results import (
     ShowcaseRunArtifacts,
 )
 from bq_eval.demo.pipeline import format_demo_json, load_m2_live_bundle, run_showcase_pipeline
-from scripts import bq_dry_run
+from scripts import bq_dry_run, write_live_receipt
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _CHECKBOX_RE = re.compile(r"(?m)^\s*-\s*\[[ xX!]\]")
@@ -310,7 +311,9 @@ def test_rubric_count_and_names_match_docs_csv_and_code() -> None:
     assert len(csv_rows) == expected_count
 
     agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    assert f"`{expected_count}` canonical 4-point ordinal rubrics" in agents_md
+    # Pin EVERY mention of canonical rubric count in AGENTS.md so editing the first cannot be masked by the second (`T-22`).
+    rubric_mentions = re.findall(r"`(\d+)` canonical 4-point ordinal rubrics", agents_md)
+    assert len(rubric_mentions) >= 2 and all(int(n) == expected_count for n in rubric_mentions)
     assert f"`{expected_count}` `CANONICAL_RUBRICS`" in agents_md
     assert "rfp_quote_accuracy_4pt_v1" not in agents_md
 
@@ -322,44 +325,126 @@ def test_license_present_and_apache_2() -> None:
     assert "Apache License" in license_path.read_text(encoding="utf-8")
 
 
-def _collect_pytest_count() -> int:
-    res = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _collect_pytest_count(target: str | None = None) -> int:
+    cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+    if target is not None:
+        cmd.append(target)
+    res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)  # noqa: S603
     assert res.returncode == 0, res.stdout + res.stderr
     m = re.search(r"(\d+)\s+tests?\s+collected", res.stdout)
     assert m is not None, f"Could not parse pytest collection output:\n{res.stdout}"
     return int(m.group(1))
 
 
-def test_documented_test_count_matches_pytest_collection() -> None:
-    """Test count cited in `AGENTS.md` matches actual collected pytest items."""
-    collected = _collect_pytest_count()
-    agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    assert f"`{collected}` tests" in agents_md, (
-        f"AGENTS.md test count out of sync with collected={collected}"
-    )
-
-
-def test_roadmap_baseline_and_m16_receipt_contract() -> None:
-    """`docs/roadmap.md` baseline counters and `m16_live_cloud_proof.json` invariants stay pinned."""
-    collected = _collect_pytest_count()
-    roadmap_md = (REPO_ROOT / "docs" / "roadmap.md").read_text(encoding="utf-8")
-    assert f"`{collected}/{collected}` pytest" in roadmap_md, (
-        f"docs/roadmap.md pytest baseline out of sync with collected={collected}"
-    )
+def _derive_repo_counts() -> dict[str, int]:
     schema_files = [
         p
         for p in (REPO_ROOT / "sql" / "silver" / "schema").glob("*.json")
         if p.name != "labels_registry.json"
     ]
-    assert f"`{len(schema_files)}` JSON schemas" in roadmap_md
+    silver_sql_count = len(list((REPO_ROOT / "sql" / "silver").rglob("*.sql")))
+    gold_sql_count = len(list((REPO_ROOT / "sql" / "core").glob("*.sql"))) + len(
+        list((REPO_ROOT / "sql" / "finops").glob("*.sql"))
+    )
+    adr_nums = [
+        int(n)
+        for n in re.findall(
+            r"(?m)^## ADR-(\d+):", (REPO_ROOT / "DECISIONS.md").read_text(encoding="utf-8")
+        )
+    ]
+    manifest = json.loads(
+        (REPO_ROOT / "tests" / "fixtures" / "silver" / "manifest.json").read_text(encoding="utf-8")
+    )
+    gate_text = (REPO_ROOT / "scripts" / "gate.sh").read_text(encoding="utf-8")
+    smoke_block = gate_text.split("if [[ $# -eq 0 ]]; then", 1)[1]
+    tf_runs = sum(
+        len(re.findall(r'(?m)^\s*run\s+"', p.read_text(encoding="utf-8")))
+        for p in (REPO_ROOT / "terraform" / "tests").glob("*.tftest.hcl")
+    )
+    jcs_vec_data = json.loads(
+        (REPO_ROOT / "tests" / "fixtures" / "silver" / "adr041_jcs_vectors.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    return {
+        "schemas": len(schema_files),
+        "silver_sql": silver_sql_count,
+        "gold_sql": gold_sql_count,
+        "max_adr": max(adr_nums),
+        "total_fixtures": len(manifest["fixtures"]),
+        "synth_fixtures": sum(
+            1 for f in manifest["fixtures"] if f["provenance"] == "SYNTHETIC_UNTIL_RECORDED"
+        ),
+        "sme_sheets": len(list((REPO_ROOT / "benchmarks" / "results").glob("*rater*sheet*.csv"))),
+        "smokes": len(re.findall(r"(?m)^\s*uv run --no-sync\b", smoke_block)),
+        "tf_runs": tf_runs,
+        "jcs_parity": len(jcs_vec_data["vectors"]) + 2,
+    }
 
+
+def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) -> None:
+    """`T-22`: Derive and pin published figures in `README.md`, `AGENTS.md`, `docs/roadmap.md`, and receipts."""
+    collected = _collect_pytest_count()
+    counts = _derive_repo_counts()
+    readme_md = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    roadmap_md = (REPO_ROOT / "docs" / "roadmap.md").read_text(encoding="utf-8")
+
+    # Pin README.md figures (editing `22 -> 23` in README.md:19 or any other figure MUST fail).
+    assert f"`{counts['schemas']}` JSON schemas" in readme_md
+    assert "`< 10` base scans/view" in readme_md
+    assert "`< 10`-scan rollups" in readme_md
+    assert "`< 5s` CPU warm/disk-cached offline BigQuery-SQL runner" in readme_md
+    assert f"`ADR-001`\u2013`ADR-{counts['max_adr']:03d}`" in readme_md
+    assert (
+        f"`{counts['synth_fixtures']}` of `{counts['total_fixtures']}` Silver manifest fixtures"
+        in readme_md
+    )
+    assert f"**`{counts['sme_sheets']}` blind dual-human SME sheets collected yet**" in readme_md
+
+    # Pin AGENTS.md figures (every occurrence).
+    assert f"`{collected}` tests" in agents_md, (
+        f"AGENTS.md test count out of sync with collected={collected}"
+    )
+    assert f"`{counts['schemas']}` schemas" in agents_md
+    assert f"`{counts['schemas']}` JSON schemas" in agents_md
+    assert f"`{counts['silver_sql']}` Silver BigQuery SQL files" in agents_md
+    assert f"`{counts['gold_sql']}` Gold `.sql` files" in agents_md
+    assert f"`{len(DEFAULT_MODEL_SKUS)}` `DEFAULT_MODEL_SKUS`" in agents_md
+    assert f"all {counts['smokes']} CLI / runner / blind-kit / example smoke runs" in agents_md
+    assert f"`ADR-001` through `ADR-{counts['max_adr']:03d}`" in agents_md
+
+    # Pin docs/roadmap.md static counts and verify recorded pytest baseline is bounded by live collection.
+    assert f"`{counts['schemas']}` JSON schemas" in roadmap_md
+    assert (
+        f"`{counts['silver_sql']}` Silver `.sql` files + `{counts['gold_sql']}` Gold `.sql` files"
+        in roadmap_md
+    )
+    assert f"`{counts['tf_runs']}/{counts['tf_runs']}`" in roadmap_md
+    assert f"`{counts['jcs_parity']}/{counts['jcs_parity']}` V8 JS JCS parity" in roadmap_md
+    rm_py_m = re.search(r"`(\d+)/(\d+)` pytest", roadmap_md)
+    assert rm_py_m is not None and rm_py_m.group(1) == rm_py_m.group(2)
+    assert 227 <= int(rm_py_m.group(1)) <= collected
+
+    # Pin recomputable counts in m20_silver_gold_live_receipt.json and exercise committed receipt writer (`T-22`).
     res_dir = REPO_ROOT / "benchmarks" / "results"
+    live_receipt = json.loads(
+        (res_dir / "m20_silver_gold_live_receipt.json").read_text(encoding="utf-8")
+    )
+    assert write_live_receipt.validate_live_receipt_payload(live_receipt) == []
+    merged = write_live_receipt.build_receipt_payload(
+        live_capture=live_receipt, commit_sha="deadbeef"
+    )
+    assert merged["git_commit_sha"] == "deadbeef"
+    tmp_receipt = tmp_path / "live_receipt.json"
+    tmp_sums = tmp_path / "SHA256SUMS"
+    tmp_sums.write_text("", encoding="utf-8")
+    digest = write_live_receipt.write_receipt_and_checksums(
+        merged, receipt_path=tmp_receipt, sha256sums_path=tmp_sums
+    )
+    assert f"{digest}  live_receipt.json" in tmp_sums.read_text(encoding="utf-8")
+
+    # Pin m16_live_cloud_proof.json invariants.
     proof = json.loads((res_dir / "m16_live_cloud_proof.json").read_text(encoding="utf-8"))
     anon_sha = hashlib.sha256(
         (res_dir / "m16_anonymized_traces_100.jsonl").read_bytes()

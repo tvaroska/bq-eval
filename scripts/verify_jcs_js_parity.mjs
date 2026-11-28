@@ -79,9 +79,13 @@ assert.equal(jcsToolArgsCanonicalize("d", "[".repeat(63) + "1" + "]".repeat(63))
 assert.equal(jcsToolArgsCanonicalize("d", "[".repeat(64) + "1" + "]".repeat(64)), null);
 
 assert.equal(jcsCanonicalize('{"bad":"\\ud800"}'), null);
+assert.equal(jcsCanonicalize('{"bad_lo_under":"\\ud800a"}'), null);
+assert.equal(jcsCanonicalize('{"bad_lo_over":"\\ud800\\ue000"}'), null);
 assert.equal(jcsCanonicalize('{"\\udc00":1}'), null);
 assert.equal(jcsCanonicalize('{"ok":"😀"}'), '{"ok":"😀"}');
 assert.equal(jcsToolArgsCanonicalize("bad\ud800tool", "{}"), null);
+assert.equal(jcsToolArgsCanonicalize("bad\ud800\ue000tool", "{}"), null);
+assert.equal(jcsToolArgsCanonicalize("bad\ud800atool", "{}"), null);
 assert.equal(jcsCanonicalize('{"__proto__":{"x":1},"a":1}'), '{"__proto__":{"x":1},"a":1}');
 assert.equal(jcsCanonicalize('{"x":1e400}'), null);
 assert.equal(jcsCanonicalize('{"z":-0.0}'), '{"z":0}');

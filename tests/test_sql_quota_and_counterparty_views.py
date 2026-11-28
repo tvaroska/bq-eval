@@ -12,6 +12,7 @@ from tests.conftest import (
     SQL_DIR,
     eval_all_rubrics,
     eval_traces,
+    make_eval_result_row,
     make_span,
     open_runner_for_spans,
     parse_bigquery_sql,
@@ -766,19 +767,13 @@ def _assert_quota_views_and_procedure_sql_guards() -> None:
             "agent_eval.eval_results",
             [
                 {
-                    "eval_id": "e-q3",
-                    "eval_run_id": "r1",
-                    "trace_id": "t-q3",
-                    "apphub_application_id": "app-other",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "judge_model": "gemini-3.8-flash",
+                    **make_eval_result_row(
+                        "e-q3", "r1", "t-q3", "app-other", evaluated_at="2026-11-21T09:05:00+00:00"
+                    ),
                     "sampling_stratum": "CANARY_5PCT",
-                    "rule0_pass": True,
-                    "judge_status": "SCORED",
                     "judge_input_tokens": 1,
                     "judge_output_tokens": 0,
                     "judge_thinking_tokens": 0,
-                    "evaluated_at": "2026-11-21T09:05:00+00:00",
                 }
             ],
             append=True,
@@ -793,3 +788,57 @@ def _assert_quota_views_and_procedure_sql_guards() -> None:
         runner.load_rows("agent_eval.eval_daily_quota_reservations", (), append=False)
         selected = runner.query(_extract_selected_candidates_query(quota_text)).rows
         assert [str(r["trace_id"]) for r in selected] == ["tr-p-a1", "tr-p-a2", "tr-p-b1"]
+
+
+def test_nfr_gate_needs_all_cases() -> None:
+    """`S-33`: Missing or `REJECTED` candidate cases fail `passes_nfr_gate`, and pairing stays app-scoped."""
+    base = datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
+    spans = [make_span("tr-s33-base", "sp-s33-1", app_id="app-nfr", base_time=base)]
+    with open_runner_for_spans(spans, current_date_utc="2026-11-21") as runner:
+
+        def _row(
+            eid: str, run: str, cid: str, app: str = "app-nfr", *, rejected: bool = False
+        ) -> dict[str, object]:
+            return {
+                **make_eval_result_row(
+                    eid, run, f"t-{eid}", app, evaluated_at="2026-11-21T11:10:00+00:00"
+                ),
+                "case_id": cid,
+                "ordinal_score": None if rejected else 4,
+                "binary_pass": None if rejected else True,
+                "judge_status": "REJECTED" if rejected else "SCORED",
+            }
+
+        runner.load_rows(
+            "agent_eval.eval_results",
+            [
+                _row("b1", "run-base", "case-1"),
+                _row("b2", "run-base", "case-2"),
+                _row("b3", "run-base", "case-3"),
+                _row("c1", "run-cand", "case-1"),
+                _row("c2", "run-cand", "case-2", rejected=True),
+                _row("x3", "run-cand", "case-3", app="app-other"),
+            ],
+            append=False,
+        )
+        nfr = runner.query(
+            "SELECT * FROM `agent_eval.v_step3_policy_nfr_gate` WHERE apphub_application_id = 'app-nfr'"
+        ).rows[0]
+        assert int(str(nfr["paired_traces"])) == 1
+        assert int(str(nfr["missing_or_unscored_candidates"])) == 2
+        assert int(str(nfr["passes_nfr_gate"])) == 0
+        # Supplying scored passes at a later evaluated_at for case-2 and case-3 flips the gate to PASS.
+        runner.load_rows(
+            "agent_eval.eval_results",
+            [
+                {**_row("c2ok", "run-cand", "case-2"), "evaluated_at": "2026-11-21T11:15:00+00:00"},
+                {**_row("c3ok", "run-cand", "case-3"), "evaluated_at": "2026-11-21T11:15:00+00:00"},
+            ],
+            append=True,
+        )
+        nfr_ok = runner.query(
+            "SELECT * FROM `agent_eval.v_step3_policy_nfr_gate` WHERE apphub_application_id = 'app-nfr'"
+        ).rows[0]
+        assert int(str(nfr_ok["paired_traces"])) == 3
+        assert int(str(nfr_ok["missing_or_unscored_candidates"])) == 0
+        assert int(str(nfr_ok["passes_nfr_gate"])) == 1

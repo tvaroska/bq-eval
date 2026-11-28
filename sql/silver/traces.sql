@@ -107,7 +107,7 @@ WITH span_rollup AS (
       (sp.source_class IS NOT NULL AND ROW_NUMBER() OVER (PARTITION BY sp.trace_id ORDER BY IF(sp.source_class IS NOT NULL, 0, 1), sp.start_time ASC, sp.span_id ASC) = 1) AS is_r,
       (sp.is_model_call IS TRUE AND sp.model_confidence IS NOT NULL AND ROW_NUMBER() OVER (PARTITION BY sp.trace_id ORDER BY IF(sp.is_model_call IS TRUE AND sp.model_confidence IS NOT NULL, 0, 1), sp.end_time DESC, sp.span_id DESC) = 1) AS is_c,
       ROW_NUMBER() OVER (PARTITION BY sp.trace_id ORDER BY sp.start_time ASC, sp.span_id ASC) AS e_rn,
-      FIRST_VALUE(IF(sp.source_class IS NOT NULL, sp.user_id, NULL)) OVER (PARTITION BY sp.trace_id ORDER BY IF(sp.source_class IS NOT NULL, 0, 1), sp.start_time ASC, sp.span_id ASC) AS tr_uid,
+      FIRST_VALUE(IF(sp.source_class IS NOT NULL, sp.user_id, NULL)) OVER (PARTITION BY sp.trace_id ORDER BY IF(sp.source_class IS NOT NULL AND sp.user_id IS NOT NULL, 0, 1), sp.start_time ASC, sp.span_id ASC) AS tr_uid,
       STRING_AGG(sp.span_id, '|') OVER (PARTITION BY sp.trace_id) AS all_sids
     FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.spans`(from_time, to_time) AS sp
   ) GROUP BY trace_id

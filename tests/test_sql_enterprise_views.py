@@ -173,7 +173,12 @@ def test_shipped_enterprise_views_value_parity_dedup_and_latest_verdict() -> Non
             "WHERE apphub_application_id = 'cal-app'"
         ).rows[0]
 
-    py_rg = rogan_gladen_calibrate(observed_pass_rate=0.90, sample_size=20, confusion=cm)
+    py_rg = rogan_gladen_calibrate(
+        observed_pass_rate=0.90,
+        sample_size=20,
+        confusion=cm,
+        risk_tier="RL-3b",
+    )
     backend_summary = eval_traces(
         spans=py_spans,
         judge_outcomes=py_outcomes,
@@ -438,7 +443,8 @@ def test_calibrated_rate_uses_production_strata() -> None:
         [
             (15, 15, 12, cm_healthy),
             (5, 5, 1, cm_tail),
-        ]
+        ],
+        risk_tier="RL-3b",
     )
     assert int(str(row["total_traces"])) == 60
     assert int(str(row["production_traces"])) == 20

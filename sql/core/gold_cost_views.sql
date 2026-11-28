@@ -198,7 +198,7 @@ raw_spans AS (
     c.model_name, c.provider, c.lifecycle_track,
     CAST(NULL AS STRING) AS tool_name, CAST(NULL AS STRING) AS tool_call_status,
     CASE WHEN c.error_type IS NOT NULL OR COALESCE(c.http_status_code, 200) >= 400 THEN 'ERROR' ELSE 'OK' END AS status_code,
-    (c.error_type IS NULL AND COALESCE(c.http_status_code, 200) < 400) AS call_ok,
+    (COALESCE(c.http_status_code, 0) = 429 OR (c.error_type IS NULL AND COALESCE(c.http_status_code, 200) < 400)) AS call_ok,
     c.finops_traffic_type AS raw_finops_traffic_type, c.serving_traffic_type, c.request_type_header, c.http_status_code,
     c.outcome_id AS raw_outcome_id, JSON_VALUE(c.labels, '$.source_mode') AS raw_source_mode,
     c.skill_name AS raw_skill_id, c.skill_version, c.start_time, c.end_time,
@@ -208,7 +208,7 @@ raw_spans AS (
     c.weighted_burndown_tokens, c.span_cost_usd, 0.0 AS sandbox_cpu_sec, 0.0 AS sandbox_mem_gb_sec,
     c.caller_retry_count, c.gateway_failover_attempts, c.pool_id, c.runtime_pool_id, c.tier_source,
     c.thought_signature_present, c.tool_definitions_sha256,
-    CAST(NULL AS STRING) AS t_bu, CAST(NULL AS INT64) AS t_app_failed, CAST(NULL AS STRING) AS t_traffic_type,
+    CAST(NULL AS STRING) AS t_bu, CAST(NULL AS INT64) AS t_app_failed, CAST(NULL AS INT64) AS t_root_err, CAST(NULL AS STRING) AS t_traffic_type,
     CAST(NULL AS STRING) AS t_outcome_id, CAST(NULL AS STRING) AS t_service_name, CAST(NULL AS STRING) AS t_workflow_name,
     CAST(NULL AS STRING) AS t_skill_name, CAST(NULL AS STRING) AS t_session_id, CAST(NULL AS TIMESTAMP) AS t_receive_time
   FROM `agent_eval.gold_call_costs`(from_time, to_time) AS c
@@ -224,7 +224,7 @@ raw_spans AS (
     tc.tool_name,
     IF(tc.span_status = 'ERROR', COALESCE(JSON_VALUE(tc.labels, '$.tool_error_type'), 'ERROR'), 'SUCCESS') AS tool_call_status,
     IF(tc.span_status = 'ERROR', 'ERROR', 'OK') AS status_code,
-    (tc.span_status != 'ERROR') AS call_ok,
+    (COALESCE(tc.span_status, 'OK') != 'ERROR') AS call_ok,
     CAST(NULL AS STRING) AS raw_finops_traffic_type, 'STANDARD' AS serving_traffic_type, CAST(NULL AS STRING) AS request_type_header,
     SAFE_CAST(JSON_VALUE(tc.labels, '$.tool_http_status_code') AS INT64) AS http_status_code,
     tc.outcome_id AS raw_outcome_id, CAST(NULL AS STRING) AS raw_source_mode,
@@ -236,7 +236,7 @@ raw_spans AS (
     COALESCE(tc.sandbox_cpu_sec, 0.0) AS sandbox_cpu_sec, COALESCE(tc.sandbox_mem_gb_sec, 0.0) AS sandbox_mem_gb_sec,
     0 AS caller_retry_count, 0 AS gateway_failover_attempts, CAST(NULL AS STRING) AS pool_id, CAST(NULL AS STRING) AS runtime_pool_id,
     'span' AS tier_source, CAST(NULL AS BOOL) AS thought_signature_present, CAST(NULL AS STRING) AS tool_definitions_sha256,
-    CAST(NULL AS STRING) AS t_bu, CAST(NULL AS INT64) AS t_app_failed, CAST(NULL AS STRING) AS t_traffic_type,
+    CAST(NULL AS STRING) AS t_bu, CAST(NULL AS INT64) AS t_app_failed, CAST(NULL AS INT64) AS t_root_err, CAST(NULL AS STRING) AS t_traffic_type,
     CAST(NULL AS STRING) AS t_outcome_id, CAST(NULL AS STRING) AS t_service_name, CAST(NULL AS STRING) AS t_workflow_name,
     CAST(NULL AS STRING) AS t_skill_name, CAST(NULL AS STRING) AS t_session_id, CAST(NULL AS TIMESTAMP) AS t_receive_time
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(from_time, to_time) AS tc
@@ -247,8 +247,8 @@ raw_spans AS (
     JSON_VALUE(t.labels, '$.service_name') AS call_service_name, 'primary-agent' AS agent_name,
     'SERVER' AS otel_span_kind, 'invoke_agent' AS span_kind, 'none' AS model_name, 'google' AS provider, 'long_term_ga' AS lifecycle_track,
     CAST(NULL AS STRING) AS tool_name, CAST(NULL AS STRING) AS tool_call_status,
-    IF(t.root_status = 'ERROR' OR t.error_count > 0, 'ERROR', 'OK') AS status_code,
-    (COALESCE(t.root_status, 'OK') != 'ERROR' AND t.error_count = 0) AS call_ok,
+    IF(COALESCE(t.root_status, 'OK') = 'ERROR' OR COALESCE(t.app_failed, FALSE), 'ERROR', 'OK') AS status_code,
+    (COALESCE(t.root_status, 'OK') != 'ERROR' AND NOT COALESCE(t.app_failed, FALSE)) AS call_ok,
     COALESCE(t.traffic_type, 'production_inference') AS raw_finops_traffic_type, 'STANDARD' AS serving_traffic_type, CAST(NULL AS STRING) AS request_type_header,
     IF(t.throttle_count > 0, 429, CAST(NULL AS INT64)) AS http_status_code,
     t.outcome_id AS raw_outcome_id, JSON_VALUE(t.labels, '$.workflow_name') AS raw_source_mode,
@@ -259,7 +259,7 @@ raw_spans AS (
     0.0 AS weighted_burndown_tokens, 0.0 AS span_cost_usd, 0.0 AS sandbox_cpu_sec, 0.0 AS sandbox_mem_gb_sec,
     0 AS caller_retry_count, 0 AS gateway_failover_attempts, CAST(NULL AS STRING) AS pool_id, CAST(NULL AS STRING) AS runtime_pool_id,
     'span' AS tier_source, CAST(NULL AS BOOL) AS thought_signature_present, t.tool_definitions_sha256,
-    t.business_unit AS t_bu, IF(t.app_failed, 1, 0) AS t_app_failed, t.traffic_type AS t_traffic_type,
+    t.business_unit AS t_bu, IF(t.app_failed, 1, 0) AS t_app_failed, IF(COALESCE(t.root_status, 'OK') = 'ERROR', 1, 0) AS t_root_err, t.traffic_type AS t_traffic_type,
     t.outcome_id AS t_outcome_id, JSON_VALUE(t.labels, '$.service_name') AS t_service_name,
     JSON_VALUE(t.labels, '$.workflow_name') AS t_workflow_name, t.skill_name AS t_skill_name,
     t.conversation_id AS t_session_id, t.last_span_arrival_time AS t_receive_time
@@ -280,6 +280,7 @@ deduped_spans AS (
     r.thought_signature_present, r.tool_definitions_sha256,
     MAX(r.t_bu) OVER (PARTITION BY r.trace_id) AS tr_bu,
     MAX(r.t_app_failed) OVER (PARTITION BY r.trace_id) AS tr_app_failed,
+    MAX(r.t_root_err) OVER (PARTITION BY r.trace_id) AS tr_root_err,
     MAX(r.t_traffic_type) OVER (PARTITION BY r.trace_id) AS tr_traffic_type,
     MAX(r.t_outcome_id) OVER (PARTITION BY r.trace_id) AS tr_outcome_id,
     MAX(r.t_service_name) OVER (PARTITION BY r.trace_id) AS tr_service_name,
@@ -303,7 +304,7 @@ SELECT
   COALESCE(u.call_service_name, u.tr_service_name, 'agent-service') AS service_name,
   u.agent_name, u.otel_span_kind, u.span_kind, u.model_name, u.provider, u.lifecycle_track,
   u.tool_name, u.tool_call_status, u.status_code,
-  (u.call_ok AND COALESCE(u.tr_app_failed, 0) = 0) AS rule0_pass,
+  (u.call_ok AND COALESCE(u.tr_app_failed, 0) = 0 AND COALESCE(u.tr_root_err, 0) = 0) AS rule0_pass,
   COALESCE(u.raw_finops_traffic_type, u.tr_traffic_type, 'production_inference') AS finops_traffic_type,
   u.serving_traffic_type, u.request_type_header, u.http_status_code,
   COALESCE(u.raw_outcome_id, u.tr_outcome_id) AS outcome_id,
@@ -327,80 +328,67 @@ WHERE u.span_rn = 1
 
 CREATE OR REPLACE VIEW `agent_eval.v_trace_waterfall` AS
 SELECT
-  trace_id, span_id, parent_span_id, span_name, apphub_application_id,
-  business_unit, cost_center, service_name, agent_name, otel_span_kind,
-  span_kind, model_name, provider, lifecycle_track, tool_name,
-  tool_call_status, status_code, rule0_pass, finops_traffic_type,
-  serving_traffic_type, request_type_header, http_status_code,
-  outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-  session_id, turn_index, start_time, end_time, receive_time,
-  latency_ms, ingestion_lag_ms, input_tokens, cached_input_tokens,
-  cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
-  output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor,
-  is_long_context_cliff, weighted_burndown_tokens, span_cost_usd,
-  sandbox_cpu_sec, sandbox_mem_gb_sec, caller_retry_count,
-  gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
+  trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center, service_name,
+  agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track, tool_name, tool_call_status,
+  status_code, rule0_pass, finops_traffic_type, serving_traffic_type, request_type_header, http_status_code,
+  outcome_id, outcome_owner, source_mode, skill_id, skill_version, session_id, turn_index, start_time, end_time,
+  receive_time, latency_ms, ingestion_lag_ms, input_tokens, cached_input_tokens, cache_write_5m_tokens,
+  cache_write_1h_tokens, uncached_input_tokens, output_tokens, thinking_tokens, min_cache_tokens,
+  meets_min_cache_floor, is_long_context_cliff, weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec,
+  sandbox_mem_gb_sec, caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
   thought_signature_present, tool_definitions_sha256
-FROM `agent_eval.gold_trace_waterfall`(
-  TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-  CURRENT_TIMESTAMP()
-);
+FROM `agent_eval.gold_trace_waterfall`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP());
 
 CREATE OR REPLACE VIEW `agent_eval.v_bq_query_cost_attribution` AS
-WITH reconciled_jobs AS (
+WITH rj AS (
   SELECT apphub_application_id, job_id, total_bytes_billed, total_slot_ms,
     COALESCE(NULLIF(query_cost_usd, 0.0), IF(pricing_mode = 'capacity_slot', (total_slot_ms / 3600000.0) * 0.04, (total_bytes_billed / 1099511627776.0) * 6.25)) AS job_cost_usd,
-    FALSE AS is_unlinked_tool_fallback
+    FALSE AS is_uf
   FROM `agent_eval.bq_query_jobs`
 ),
-unlinked_tool_queries AS (
+ut AS (
   SELECT COALESCE(tc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
     COALESCE(tc.job_id, CONCAT('unlinked:', tc.trace_id, ':', tc.span_id)) AS job_id,
     COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) AS total_bytes_billed, COALESCE(tc.slot_ms, 0) AS total_slot_ms,
     IF(COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0, (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) / 1099511627776.0) * 6.25, (COALESCE(tc.slot_ms, 0) / 3600000.0) * 0.04) AS job_cost_usd,
-    TRUE AS is_unlinked_tool_fallback
+    TRUE AS is_uf
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) AS tc
   LEFT JOIN `agent_eval.bq_query_jobs` AS j ON tc.job_id IS NOT NULL AND tc.job_id = j.job_id
   WHERE j.job_id IS NULL AND (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0 OR COALESCE(tc.slot_ms, 0) > 0)
-),
-combined AS (SELECT * FROM reconciled_jobs UNION ALL SELECT * FROM unlinked_tool_queries)
-SELECT apphub_application_id, COUNT(*) AS query_job_count, COUNTIF(is_unlinked_tool_fallback) AS unlinked_tool_query_count,
+)
+SELECT apphub_application_id, COUNT(*) AS query_job_count, COUNTIF(is_uf) AS unlinked_tool_query_count,
   SUM(total_bytes_billed) AS total_bytes_billed, SUM(total_slot_ms) AS total_slot_ms, SUM(job_cost_usd) AS bq_query_cost_usd
-FROM combined GROUP BY apphub_application_id;
+FROM (SELECT * FROM rj UNION ALL SELECT * FROM ut) GROUP BY apphub_application_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_infra_cost_estimate` AS
-WITH normalized_waterfall AS (
-  SELECT
-    w.outcome_id, w.trace_id, w.span_id, w.parent_span_id,
-    COALESCE(w.service_name, 'agent-service') AS service_name,
-    COALESCE(w.outcome_owner, w.apphub_application_id) AS apphub_application_id,
-    w.start_time, w.latency_ms,
-    COALESCE(w.sandbox_cpu_sec, 0.0) AS sandbox_cpu_sec, COALESCE(w.sandbox_mem_gb_sec, 0.0) AS sandbox_mem_gb_sec,
-    CASE WHEN UPPER(TRIM(COALESCE(w.otel_span_kind, 'INTERNAL'))) IN ('1', 'INTERNAL', 'SPAN_KIND_INTERNAL') THEN 'INTERNAL' WHEN UPPER(TRIM(COALESCE(w.otel_span_kind, 'INTERNAL'))) IN ('2', 'SERVER', 'SPAN_KIND_SERVER') THEN 'SERVER' ELSE 'OTHER' END AS norm_otel_kind,
-    wt.storage_usd_per_outcome, COALESCE(wt.is_external_counterparty, FALSE) AS is_external_counterparty
+WITH nw AS (
+  SELECT w.outcome_id, w.trace_id, w.span_id, w.parent_span_id, COALESCE(w.service_name, 'agent-service') AS svc,
+    COALESCE(w.outcome_owner, w.apphub_application_id) AS app_id, w.start_time, w.latency_ms,
+    COALESCE(w.sandbox_cpu_sec, 0.0) AS scpu, COALESCE(w.sandbox_mem_gb_sec, 0.0) AS smem,
+    CASE WHEN UPPER(TRIM(COALESCE(w.otel_span_kind, 'INTERNAL'))) IN ('1', 'INTERNAL', 'SPAN_KIND_INTERNAL') THEN 'INTERNAL' WHEN UPPER(TRIM(COALESCE(w.otel_span_kind, 'INTERNAL'))) IN ('2', 'SERVER', 'SPAN_KIND_SERVER') THEN 'SERVER' ELSE 'OTHER' END AS nok,
+    wt.storage_usd_per_outcome AS stg, COALESCE(wt.is_external_counterparty, FALSE) AS icp
   FROM `agent_eval.v_trace_waterfall` AS w
   LEFT JOIN `agent_eval.workload_thresholds` AS wt ON COALESCE(w.outcome_owner, w.apphub_application_id) = wt.apphub_application_id
   WHERE w.outcome_id IS NOT NULL
 ),
-ranked_entry_spans AS (
-  SELECT nw.*,
-    ROW_NUMBER() OVER (PARTITION BY nw.trace_id, nw.service_name ORDER BY CASE WHEN nw.norm_otel_kind = 'SERVER' THEN 0 WHEN nw.norm_otel_kind = 'INTERNAL' THEN 1 ELSE 2 END, IF(nw.parent_span_id IS NULL, 0, 1), nw.start_time ASC, nw.span_id ASC) AS svc_entry_rn
-  FROM normalized_waterfall AS nw WHERE NOT nw.is_external_counterparty
+rk AS (
+  SELECT nw.*, ROW_NUMBER() OVER (PARTITION BY nw.trace_id, nw.svc ORDER BY CASE WHEN nw.nok = 'SERVER' THEN 0 WHEN nw.nok = 'INTERNAL' THEN 1 ELSE 2 END, IF(nw.parent_span_id IS NULL, 0, 1), nw.start_time ASC, nw.span_id ASC) AS srn
+  FROM nw WHERE NOT nw.icp
 ),
-outcome_infra AS (
+oi AS (
   SELECT w.outcome_id,
-    ANY_VALUE(CASE WHEN w.norm_otel_kind IN ('SERVER', 'INTERNAL') AND w.svc_entry_rn = 1 THEN w.apphub_application_id END) AS apphub_application_id,
-    SUM(CASE WHEN w.norm_otel_kind IN ('SERVER', 'INTERNAL') AND w.svc_entry_rn = 1 THEN w.latency_ms / 1000.0 ELSE 0.0 END) AS total_server_seconds,
-    SUM(CASE WHEN w.norm_otel_kind IN ('SERVER', 'INTERNAL') AND w.svc_entry_rn = 1 THEN (w.latency_ms / 1000.0) * 0.000053 ELSE 0.0 END)
-      + SUM((GREATEST(0.0, w.sandbox_cpu_sec) * 0.000024) + (GREATEST(0.0, w.sandbox_mem_gb_sec) * 0.0000025)) AS estimated_compute_usd,
-    MAX(CASE WHEN w.norm_otel_kind IN ('SERVER', 'INTERNAL') AND w.svc_entry_rn = 1 AND w.storage_usd_per_outcome >= 0.0 THEN w.storage_usd_per_outcome END) AS explicit_storage_usd,
-    COALESCE(MAX(CASE WHEN w.norm_otel_kind IN ('SERVER', 'INTERNAL') AND w.svc_entry_rn = 1 AND w.storage_usd_per_outcome >= 0.0 THEN w.storage_usd_per_outcome END), 0.000020) AS estimated_storage_usd
-  FROM ranked_entry_spans AS w GROUP BY w.outcome_id
-  HAVING COUNTIF(w.norm_otel_kind IN ('SERVER', 'INTERNAL') AND w.svc_entry_rn = 1) > 0
+    ANY_VALUE(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 THEN w.app_id END) AS apphub_application_id,
+    SUM(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 THEN w.latency_ms / 1000.0 ELSE 0.0 END) AS total_server_seconds,
+    SUM(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 THEN (w.latency_ms / 1000.0) * 0.000053 ELSE 0.0 END)
+      + SUM((GREATEST(0.0, w.scpu) * 0.000024) + (GREATEST(0.0, w.smem) * 0.0000025)) AS estimated_compute_usd,
+    MAX(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 AND w.stg >= 0.0 THEN w.stg END) AS explicit_storage_usd,
+    COALESCE(MAX(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 AND w.stg >= 0.0 THEN w.stg END), 0.000020) AS estimated_storage_usd
+  FROM rk AS w GROUP BY w.outcome_id
+  HAVING COUNTIF(w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1) > 0
 )
 SELECT outcome_id, apphub_application_id, total_server_seconds, estimated_compute_usd,
   explicit_storage_usd, estimated_storage_usd, estimated_compute_usd + estimated_storage_usd AS estimated_infra_cost_usd
-FROM outcome_infra;
+FROM oi;
 
 CREATE OR REPLACE VIEW `agent_eval.v_attribution_coverage` AS
 SELECT

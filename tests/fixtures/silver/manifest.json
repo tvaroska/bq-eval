@@ -130,8 +130,8 @@
       "file": "synthetic_allowed_models.jsonl",
       "provenance": "SYNTHETIC_UNTIL_RECORDED",
       "target_table": "allowed_models",
-      "row_count": 4,
-      "sha256": "f0c0b7801ef7d919756b69b35589c1c5aab8c988636351adfcbb7af86ae82320",
+      "row_count": 6,
+      "sha256": "f134b9dd02113c3451c27eddd2b065f55f73619afb3f04b1b05d90766be08d81",
       "covers": "SCD-2 model governance registry covering zdr_allowed, invokable_status, lifecycle_tier, eol_date, and min_cache_tokens"
     },
     {

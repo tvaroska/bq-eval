@@ -627,7 +627,7 @@ def import_blind_sme_annotations(  # noqa: PLR0913
     export_manifest_path: Path | None = None,
     population_pass_rate: float | None = None,
     population_sample_size: int | None = None,
-    risk_tier: str = "RL-3b",
+    risk_tier: str = "RL-1",
 ) -> dict[str, Any]:
     """Validate dual-human blind CSVs against the sealed judge key and emit receipts + SQL."""
     clean_a = validate_human_rater_id(rater_a_id)
@@ -796,7 +796,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     imp.add_argument("--export-manifest", type=Path, default=None)
     imp.add_argument("--population-pass-rate", type=float, default=None)
     imp.add_argument("--population-sample-size", type=int, default=None)
-    imp.add_argument("--risk-tier", default="RL-3b")
+    imp.add_argument("--risk-tier", default="RL-1")
 
     args = parser.parse_args(argv)
     try:

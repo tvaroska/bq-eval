@@ -108,11 +108,17 @@ def test_caller_filter_rows() -> None:
             for r in tc.rows
         )
         ev = runner.query(
-            "SELECT event_id FROM `showcase-project.silver_restricted.events`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
+            "SELECT event_id, trace_owner_app_id FROM `showcase-project.silver_restricted.events`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
         )
         assert len(ev.rows) >= 5
+        # Retail caller must see zero wealth-BU or unowned events (kills `events.sql:416` BU mutant).
+        assert all(
+            r["trace_owner_app_id"] in {"payments-agent", "meridian-loan-consolidation", None}
+            for r in ev.rows
+        )
+        assert not any(r["trace_owner_app_id"] == "wealth-advisor-uc9" for r in ev.rows)
 
-    # UC9 tenant-scoped analyst sees ONLY wealth + tenant-acme-01 (blocks other wealth tenants).
+    # UC9 tenant-scoped analyst sees ONLY wealth + tenant-acme-01 across all 5 restricted TVFs.
     with _setup_caller_runner("analyst-tenant-a@example.invalid") as runner:
         runner.load_rows(
             "obs_traces._AllSpans",
@@ -130,11 +136,47 @@ def test_caller_filter_rows() -> None:
                     "trace_state": "",
                     "instrumentation_scope": {"name": "bq_eval.test", "version": "1.0"},
                     "events": [],
-                    "attributes": '{"gen_ai.operation.name":"invoke_agent","bq_eval.tenant_id":"tenant-other-99"}',
+                    "attributes": '{"gen_ai.operation.name":"invoke_agent","bq_eval.tenant_id":"tenant-other-99","outcome.id":"out-other-99"}',
                     "resource": {
                         "attributes": '{"apphub.application.id":"wealth-advisor-uc9","service.name":"wealth-advisor-svc","deployment.environment.name":"prod"}'
                     },
-                }
+                },
+                {
+                    "trace_id": "ffff0000000000000000000000000009",
+                    "span_id": "f900000000000003",
+                    "parent_span_id": "f900000000000001",
+                    "name": "generate_content",
+                    "kind": "1",
+                    "start_time": "2026-11-25 10:30:00.200 UTC",
+                    "end_time": "2026-11-25 10:30:00.500 UTC",
+                    "receive_time": "2026-11-25 10:30:02 UTC",
+                    "status": {"code": "1", "message": ""},
+                    "trace_state": "",
+                    "instrumentation_scope": {"name": "bq_eval.test", "version": "1.0"},
+                    "events": [],
+                    "attributes": '{"gen_ai.operation.name":"generate_content","gen_ai.request.model":"gemini-3.8-flash","gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":5,"gen_ai.input.messages":[{"role":"user","text":"secret other tenant"}],"gen_ai.output.messages":[{"role":"assistant","text":"secret reply"}]}',
+                    "resource": {
+                        "attributes": '{"apphub.application.id":"wealth-advisor-uc9","service.name":"wealth-advisor-svc","deployment.environment.name":"prod"}'
+                    },
+                },
+                {
+                    "trace_id": "ffff0000000000000000000000000009",
+                    "span_id": "f900000000000004",
+                    "parent_span_id": "f900000000000001",
+                    "name": "execute_tool",
+                    "kind": "1",
+                    "start_time": "2026-11-25 10:30:00.600 UTC",
+                    "end_time": "2026-11-25 10:30:00.800 UTC",
+                    "receive_time": "2026-11-25 10:30:02 UTC",
+                    "status": {"code": "1", "message": ""},
+                    "trace_state": "",
+                    "instrumentation_scope": {"name": "bq_eval.test", "version": "1.0"},
+                    "events": [],
+                    "attributes": '{"gen_ai.operation.name":"execute_tool","gen_ai.tool.name":"get_portfolio","gen_ai.tool.call.arguments":"{\\"acct\\":\\"99\\"}","gen_ai.tool.call.result":"{\\"bal\\":999}"}',
+                    "resource": {
+                        "attributes": '{"apphub.application.id":"wealth-advisor-uc9","service.name":"wealth-advisor-svc","deployment.environment.name":"prod"}'
+                    },
+                },
             ],
             append=True,
         )
@@ -151,7 +193,13 @@ def test_caller_filter_rows() -> None:
             "aaaa0000000000000000000000000001",
             "aaaa0000000000000000000000000002",
         }
-        # Untrusted child span spoofing `tenant-acme-01` inside a `tenant-other-99` trace cannot leak events.
+        tc_uc9 = runner.query(
+            "SELECT trace_id, tenant_id FROM `showcase-project.silver_restricted.tool_calls`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
+        )
+        assert tc_uc9.rows and not any(
+            r["trace_id"] == "ffff0000000000000000000000000009" for r in tc_uc9.rows
+        )
+        # Untrusted child span spoofing `tenant-acme-01` inside a `tenant-other-99` trace cannot leak events or outcomes.
         runner.load_rows(
             "obs_traces._AllSpans",
             [
@@ -180,6 +228,10 @@ def test_caller_filter_rows() -> None:
             "SELECT trace_id, event_id, tenant_id FROM `showcase-project.silver_restricted.events`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
         )
         assert not any(r["trace_id"] == "ffff0000000000000000000000000009" for r in ev_uc9.rows)
+        out_uc9 = runner.query(
+            "SELECT outcome_id FROM `showcase-project.silver_restricted.outcomes`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
+        )
+        assert not any(r["outcome_id"] == "out-other-99" for r in out_uc9.rows)
 
     # `__unowned__` admin/audit SA sees ONLY traces/events with NULL business_unit (`ADR-044`/`ADR-047`).
     with _setup_caller_runner(

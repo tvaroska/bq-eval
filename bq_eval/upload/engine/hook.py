@@ -10,7 +10,7 @@ import queue
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +30,10 @@ _SAFE_RECORD_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 class AuditEnqueueError(RuntimeError):
     """Raised when `regulated_worm` enqueue fails closed because the bounded queue is full."""
+
+
+class AuditWriteError(RuntimeError):
+    """Raised when `regulated_worm` storage delivery fails or leaves unwritten audit records."""
 
 
 class StorageWriter(Protocol):
@@ -56,8 +60,14 @@ class LocalDirectoryStorageWriter:
         if not target.is_relative_to(root_resolved):
             raise ValueError(f"Escaping target path: {rel!r}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("x", encoding="utf-8") as fh:
-            fh.write(serialized_line + "\n")
+        payload_text = serialized_line + "\n"
+        try:
+            with target.open("x", encoding="utf-8") as fh:
+                fh.write(payload_text)
+        except FileExistsError:
+            if target.is_file() and target.read_text(encoding="utf-8") == payload_text:
+                return
+            raise
         self.written_paths.append(target)
 
 
@@ -186,6 +196,7 @@ def hive_partition_uri(
 class _QueuedItem:
     ref_uri: str
     serialized_line: str
+    is_regulated: bool = False
 
 
 class AsyncReferenceUploadHook:
@@ -197,6 +208,7 @@ class AsyncReferenceUploadHook:
         writer: StorageWriter,
         *,
         start_worker: bool = True,
+        on_write_error: Callable[[str, Exception], None] | None = None,
     ) -> None:
         if config.upload_format == "parquet" and not getattr(writer, "supports_parquet", False):
             raise ValueError(
@@ -205,6 +217,7 @@ class AsyncReferenceUploadHook:
             )
         self.config = config
         self._writer = writer
+        self._on_write_error = on_write_error
         self._queue: queue.Queue[_QueuedItem] = queue.Queue(maxsize=config.max_queue_size)
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -215,15 +228,48 @@ class AsyncReferenceUploadHook:
         self._dropped_queue_full = 0
         self._write_errors = 0
         self._fail_closed_rejections = 0
+        self._regulated_enqueued = 0
+        self._regulated_written = 0
+        self._regulated_pending = 0
+        self._regulated_write_errors = 0
+        self._last_write_error: tuple[str, Exception] | None = None
         self._closed = False
         self._worker: threading.Thread | None = None
         if start_worker:
             self._worker = threading.Thread(
                 target=self._run_worker,
                 name="bq-eval-shape3-uploader",
-                daemon=True,
+                daemon=(config.payload_profile != "regulated_worm"),
             )
             self._worker.start()
+
+    def _deliver_item(self, item: _QueuedItem) -> None:
+        max_attempts = self.config.max_write_retries + 1
+        backoff = self.config.retry_backoff_sec
+        last_exc: Exception | None = None
+        for attempt in range(max_attempts):
+            try:
+                self._writer.write_record(item.ref_uri, item.serialized_line)
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt + 1 < max_attempts and backoff > 0.0:
+                    time.sleep(backoff)
+        if last_exc is not None:
+            with self._lock:
+                self._write_errors += 1
+                self._regulated_write_errors += int(item.is_regulated)
+                self._last_write_error = (item.ref_uri, last_exc)
+            if self._on_write_error is not None:
+                try:
+                    self._on_write_error(item.ref_uri, last_exc)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+        else:
+            with self._lock:
+                self._written += 1
+                self._regulated_written += int(item.is_regulated)
 
     def _run_worker(self) -> None:
         while not self._stop_event.is_set() or not self._queue.empty():
@@ -232,17 +278,13 @@ class AsyncReferenceUploadHook:
             except queue.Empty:
                 continue
             try:
-                try:
-                    self._writer.write_record(item.ref_uri, item.serialized_line)
-                except Exception:  # noqa: BLE001
-                    with self._lock:
-                        self._write_errors += 1
-                else:
-                    with self._lock:
-                        self._written += 1
+                self._deliver_item(item)
             finally:
                 with self._cond:
                     self._pending = max(0, self._pending - 1)
+                    self._regulated_pending = max(
+                        0, self._regulated_pending - int(item.is_regulated)
+                    )
                     if self._pending == 0:
                         self._cond.notify_all()
                 self._queue.task_done()
@@ -266,10 +308,11 @@ class AsyncReferenceUploadHook:
         row_obj = {"ref_uri": ref_uri, "payload": payload}
         serialized = json.dumps(row_obj, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
         effective_profile = payload_profile or self.config.payload_profile
-        item = _QueuedItem(ref_uri=ref_uri, serialized_line=serialized)
+        is_regulated = effective_profile == "regulated_worm"
+        item = _QueuedItem(ref_uri=ref_uri, serialized_line=serialized, is_regulated=is_regulated)
         with self._lock:
             if self._closed or self._worker is None:
-                if effective_profile == "regulated_worm":
+                if is_regulated:
                     self._fail_closed_rejections += 1
                     raise AuditEnqueueError(
                         f"Shape-3 regulated_worm uploader unavailable (closed={self._closed}) "
@@ -281,7 +324,7 @@ class AsyncReferenceUploadHook:
             try:
                 self._queue.put_nowait(item)
             except queue.Full as exc:
-                if effective_profile == "regulated_worm":
+                if is_regulated:
                     self._fail_closed_rejections += 1
                     raise AuditEnqueueError(
                         f"Shape-3 regulated_worm audit queue full ({self.config.max_queue_size}) "
@@ -291,17 +334,42 @@ class AsyncReferenceUploadHook:
                 return ref_uri
             self._enqueued += 1
             self._pending += 1
+            if is_regulated:
+                self._regulated_enqueued += 1
+                self._regulated_pending += 1
         return ref_uri
 
     def flush(self, *, timeout_sec: float = 5.0) -> bool:
-        """Wait for queued writes to drain (returns False if timeout expires)."""
+        """Wait for queued writes to drain; fails closed in `regulated_worm` on write errors or timeout."""
         deadline = time.monotonic() + max(0.0, timeout_sec)
         with self._cond:
             while self._pending > 0:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
+                    if (
+                        self.config.payload_profile == "regulated_worm"
+                        or self._regulated_pending > 0
+                    ):
+                        raise AuditWriteError(
+                            f"Shape-3 regulated_worm flush timed out with {self._pending} pending items."
+                        )
                     return False
                 self._cond.wait(timeout=remaining)
+            if self._write_errors > 0:
+                if (
+                    self.config.payload_profile == "regulated_worm"
+                    or self._regulated_write_errors > 0
+                ):
+                    detail = (
+                        f"{self._last_write_error[0]}: {self._last_write_error[1]}"
+                        if self._last_write_error is not None
+                        else "storage write error"
+                    )
+                    raise AuditWriteError(
+                        f"Shape-3 regulated_worm delivery failed ({self._write_errors} write error(s); "
+                        f"last={detail})."
+                    )
+                return False
             return True
 
     def metrics(self) -> UploadMetrics:
@@ -316,7 +384,7 @@ class AsyncReferenceUploadHook:
             )
 
     def close(self, *, timeout_sec: float = 5.0) -> UploadMetrics:
-        """Drain pending items, stop the background worker without deadlocking, and return final metrics."""
+        """Drain pending items, stop the background worker without deadlocking, and enforce WORM delivery."""
         worker: threading.Thread | None
         with self._lock:
             if self._closed:
@@ -329,11 +397,32 @@ class AsyncReferenceUploadHook:
                 )
             self._closed = True
             worker = self._worker
+        flush_exc: AuditWriteError | None = None
         if worker is not None:
-            self.flush(timeout_sec=timeout_sec)
-            self._stop_event.set()
-            worker.join(timeout=timeout_sec)
-        return self.metrics()
+            try:
+                self.flush(timeout_sec=timeout_sec)
+            except AuditWriteError as exc:
+                flush_exc = exc
+            finally:
+                self._stop_event.set()
+                worker.join(timeout=timeout_sec)
+        if flush_exc is not None:
+            raise flush_exc
+        snap = self.metrics()
+        with self._lock:
+            reg_incomplete = (
+                self._regulated_write_errors > 0
+                or self._regulated_written < self._regulated_enqueued
+            )
+        if (
+            self.config.payload_profile == "regulated_worm"
+            and (snap.write_errors > 0 or snap.written < snap.enqueued)
+        ) or reg_incomplete:
+            raise AuditWriteError(
+                f"Shape-3 regulated_worm close incomplete "
+                f"(enqueued={snap.enqueued}, written={snap.written}, write_errors={snap.write_errors})."
+            )
+        return snap
 
 
 def build_completion_hook_from_env(

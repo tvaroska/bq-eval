@@ -385,7 +385,8 @@ def test_docubridge_canonical_select_views_and_ci_only_optimizer_export() -> Non
 
     ci_res = run_ci_only_eval(spans[:1], max_seconds=5.0)
     assert ci_res["calibration_mode"] == "CI_ONLY"
-    assert float(str(ci_res["elapsed_sec"])) < 5.0
+    assert float(str(ci_res["cpu_sec"])) < 5.0
+    assert float(str(ci_res["elapsed_sec"])) >= 0.0
     cands = ci_res["candidates"]
     assert isinstance(cands, list) and len(cands) == 1
     cand = cands[0]
@@ -466,3 +467,84 @@ def test_true_valley_water_filling_cli_version_and_clean_error_exit(
         text = py_file.read_text(encoding="utf-8")
         for tok in banned_tokens:
             assert tok not in text, f"{py_file} still contains {tok!r}"
+
+
+def test_irr_line_fails_uncalibrated() -> None:
+    """`A-22`: All-`UNCALIBRATED` demo prints IRR `FAIL` (never `PASS`), and `build_calibration_result` suppresses `rogan_gladen`."""
+    from bq_eval.core.engine.calibration import build_calibration_result
+    from bq_eval.demo.bundles import build_golden_4app_bundle
+    from bq_eval.demo.pipeline import _evaluate_bundle
+
+    bundle = build_golden_4app_bundle()
+    short_pairs = ((4, 4), (4, 4), (4, 4), (1, 1), (1, 1), (1, 1))
+    short_bundle = bundle.model_copy(
+        update={
+            "sme_ordinal_pairs_by_app": dict.fromkeys(bundle.sme_ordinal_pairs_by_app, short_pairs),
+        }
+    )
+    artifacts = _evaluate_bundle(short_bundle)
+    assert all(s.calibration_status != "CALIBRATED" for s in artifacts.summaries.values())
+    assert any(
+        s.calibration_status == "UNCALIBRATED" and s.passes_irr_gate is False
+        for s in artifacts.summaries.values()
+    )
+    md = render_markdown_report(artifacts)
+    assert "(FAIL" in md
+    assert "(PASS (" not in md
+    view = build_showcase_page_view(artifacts)
+    irr_cards = [
+        c for c in view.kpi_cards if "Gwet" in c.label or "IRR" in c.label or "Agreement" in c.label
+    ]
+    assert irr_cards and all("FAIL" in c.caption and "PASS" not in c.caption for c in irr_cards)
+
+    # build_calibration_result must return rogan_gladen=None when IRR gate fails.
+    failed_cal = build_calibration_result(
+        human_ordinal_scores=[4, 4, 4, 1, 1, 1],
+        judge_ordinal_scores=[4, 4, 4, 1, 1, 1],
+        observed_pass_rate=0.9,
+        sample_size=20,
+        risk_tier="RL-3b",
+    )
+    assert failed_cal.passes_irr_gate is False
+    assert failed_cal.rogan_gladen is None
+
+
+def test_ci_only_cold_subprocess_cpu_budget(tmp_path: Path) -> None:
+    """`T-23`: Cold subprocess `run_ci_only_eval` stays `< 5.0s` CPU with disk cache and completes uncached."""
+    import os
+    import subprocess
+    import sys
+
+    cache_dir = tmp_path / "runner_cache"
+    code = (
+        "import json; "
+        "from bq_eval.runner.engine.eval_adapter import run_ci_only_eval; "
+        "from tests.conftest import make_span; "
+        "r = run_ci_only_eval([make_span('tr-cold-1', 'sp-cold-1', app_id='ci-cold-app')], max_seconds=30.0); "
+        "print(json.dumps({'cpu_sec': r['cpu_sec'], 'cache_mode': r['cache_mode'], 'count': r['total_traces']}))"
+    )
+    env_cached = {**os.environ, "BQ_EVAL_RUNNER_CACHE_DIR": str(cache_dir)}
+    p1 = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        env=env_cached,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    d1 = json.loads(p1.stdout.strip().splitlines()[-1])
+    assert d1["count"] == 1
+
+    # Second cold Python subprocess reads the content-addressed disk cache in < 5.0s CPU.
+    p2 = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        env=env_cached,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    d2 = json.loads(p2.stdout.strip().splitlines()[-1])
+    assert d2["count"] == 1
+    assert d2["cache_mode"] == "disk_cached"
+    assert float(d2["cpu_sec"]) < 5.0

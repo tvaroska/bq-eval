@@ -112,7 +112,7 @@ BEGIN
   DECLARE v_hour_end TIMESTAMP DEFAULT TIMESTAMP_ADD(TIMESTAMP_TRUNC(v_window_end, HOUR), INTERVAL 1 HOUR);
 
   -- Evaluate parameterized open waterfall once into a session TEMP TABLE before populating both staged tables.
-  CREATE TEMP TABLE _tmp_open_waterfall AS
+  CREATE OR REPLACE TEMP TABLE _tmp_open_waterfall AS
   SELECT
     trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
     service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
@@ -126,60 +126,91 @@ BEGIN
     thought_signature_present, tool_definitions_sha256
   FROM `agent_eval.gold_trace_waterfall`(p_from_time, p_to_time);
 
-  -- Scope deletion to traces emitted by this window across the read margin so straddling child spans never duplicate or drop.
-  DELETE FROM `agent_eval.gold_staged_open_waterfall`
-  WHERE start_time >= p_from_time
-    AND start_time < v_window_end
-    AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_open_waterfall);
+  BEGIN TRANSACTION;
+    -- Scope deletion to traces emitted by this window across the read margin so straddling child spans never duplicate or drop.
+    DELETE FROM `agent_eval.gold_staged_open_waterfall`
+    WHERE start_time >= p_from_time
+      AND start_time < v_window_end
+      AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_open_waterfall);
 
-  INSERT INTO `agent_eval.gold_staged_open_waterfall`
-  SELECT *, v_now AS staged_at
-  FROM _tmp_open_waterfall;
+    INSERT INTO `agent_eval.gold_staged_open_waterfall` (
+      trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
+      service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
+      tool_name, tool_call_status, status_code, rule0_pass, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
+      session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
+      output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
+      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
+      thought_signature_present, tool_definitions_sha256, staged_at
+    )
+    SELECT
+      trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
+      service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
+      tool_name, tool_call_status, status_code, rule0_pass, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
+      session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
+      output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
+      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
+      thought_signature_present, tool_definitions_sha256, v_now AS staged_at
+    FROM _tmp_open_waterfall;
 
-  DELETE FROM `agent_eval.gold_staged_open_kpi`
-  WHERE usage_hour >= v_hour_start AND usage_hour < v_hour_end;
+    DELETE FROM `agent_eval.gold_staged_open_kpi`
+    WHERE usage_hour >= v_hour_start AND usage_hour < v_hour_end;
 
-  INSERT INTO `agent_eval.gold_staged_open_kpi`
-  SELECT
-    TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
-    FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', TIMESTAMP_TRUNC(w.start_time, HOUR)) AS timestamp,
-    w.apphub_application_id,
-    w.apphub_application_id AS tenant,
-    w.model_name,
-    w.model_name AS model,
-    w.finops_traffic_type,
-    w.serving_traffic_type,
-    COUNT(DISTINCT w.trace_id) AS distinct_traces,
-    COUNT(*) AS span_count,
-    COUNTIF(w.status_code = 'OK') AS ok_span_count,
-    COUNTIF(w.status_code = 'ERROR') AS error_span_count,
-    COUNTIF(w.http_status_code = 429) AS http_429_count,
-    COUNTIF(UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN ('PRIORITY', 'STANDARD', 'FLEX')) AS spillover_span_count,
-    SUM(w.input_tokens) AS input_tokens,
-    SUM(w.cached_input_tokens) AS cached_input_tokens,
-    SUM(w.cached_input_tokens) AS cached_tokens,
-    SUM(w.cache_write_5m_tokens) AS cache_write_5m_tokens,
-    SUM(w.cache_write_1h_tokens) AS cache_write_1h_tokens,
-    SUM(w.uncached_input_tokens) AS uncached_input_tokens,
-    SUM(w.output_tokens) AS output_tokens,
-    SUM(w.thinking_tokens) AS thinking_tokens,
-    SUM(w.thinking_tokens) AS thoughts_tokens,
-    COUNTIF(w.is_long_context_cliff) AS long_context_cliff_spans,
-    SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
-    SUM(w.weighted_burndown_tokens) AS precomputed_weighted_burndown_tokens,
-    IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd,
-    v_now AS staged_at
-  FROM `agent_eval.gold_staged_open_waterfall` AS w
-  WHERE w.start_time >= v_hour_start AND w.start_time < v_hour_end
-    AND w.model_name IS NOT NULL
-    AND w.model_name != 'none'
-  GROUP BY
-    usage_hour,
-    timestamp,
-    w.apphub_application_id,
-    w.model_name,
-    w.finops_traffic_type,
-    w.serving_traffic_type;
+    INSERT INTO `agent_eval.gold_staged_open_kpi` (
+      usage_hour, timestamp, apphub_application_id, tenant, model_name, model,
+      finops_traffic_type, serving_traffic_type, distinct_traces, span_count,
+      ok_span_count, error_span_count, http_429_count, spillover_span_count,
+      input_tokens, cached_input_tokens, cached_tokens, cache_write_5m_tokens,
+      cache_write_1h_tokens, uncached_input_tokens, output_tokens, thinking_tokens,
+      thoughts_tokens, long_context_cliff_spans, weighted_burndown_tokens,
+      precomputed_weighted_burndown_tokens, total_cost_usd, staged_at
+    )
+    SELECT
+      TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
+      FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', TIMESTAMP_TRUNC(w.start_time, HOUR)) AS timestamp,
+      w.apphub_application_id,
+      w.apphub_application_id AS tenant,
+      w.model_name,
+      w.model_name AS model,
+      w.finops_traffic_type,
+      w.serving_traffic_type,
+      COUNT(DISTINCT w.trace_id) AS distinct_traces,
+      COUNT(*) AS span_count,
+      COUNTIF(w.status_code = 'OK') AS ok_span_count,
+      COUNTIF(w.status_code = 'ERROR') AS error_span_count,
+      COUNTIF(w.http_status_code = 429) AS http_429_count,
+      COUNTIF(UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN ('PRIORITY', 'STANDARD', 'FLEX')) AS spillover_span_count,
+      SUM(w.input_tokens) AS input_tokens,
+      SUM(w.cached_input_tokens) AS cached_input_tokens,
+      SUM(w.cached_input_tokens) AS cached_tokens,
+      SUM(w.cache_write_5m_tokens) AS cache_write_5m_tokens,
+      SUM(w.cache_write_1h_tokens) AS cache_write_1h_tokens,
+      SUM(w.uncached_input_tokens) AS uncached_input_tokens,
+      SUM(w.output_tokens) AS output_tokens,
+      SUM(w.thinking_tokens) AS thinking_tokens,
+      SUM(w.thinking_tokens) AS thoughts_tokens,
+      COUNTIF(w.is_long_context_cliff) AS long_context_cliff_spans,
+      SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
+      SUM(w.weighted_burndown_tokens) AS precomputed_weighted_burndown_tokens,
+      IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd,
+      v_now AS staged_at
+    FROM `agent_eval.gold_staged_open_waterfall` AS w
+    WHERE w.start_time >= v_hour_start AND w.start_time < v_hour_end
+      AND w.model_name IS NOT NULL
+      AND w.model_name != 'none'
+    GROUP BY
+      usage_hour,
+      timestamp,
+      w.apphub_application_id,
+      w.model_name,
+      w.finops_traffic_type,
+      w.serving_traffic_type;
+  COMMIT TRANSACTION;
 END;
 
 CREATE OR REPLACE VIEW `agent_eval.v_staged_capacity_hourly_burndown_export` AS

@@ -75,7 +75,7 @@ class CalibrationResult(BaseModel):
     binary_cutpoint_agreement: UnitFloat | None = None
     passes_irr_gate: bool
     confusion_matrix: ConfusionMatrix
-    rogan_gladen: RoganGladenResult
+    rogan_gladen: RoganGladenResult | None = None
 
 
 class SQLTraceEvalSummary(BaseModel):
@@ -128,9 +128,9 @@ class SQLTraceEvalSummary(BaseModel):
                 raise ValueError(
                     "CALIBRATED summary requires non-null raw_judge_pass_rate, calibrated_pass_rate, and 95% CI bounds."
                 )
-            if self.passes_irr_gate is False:
+            if self.passes_irr_gate is not True:
                 raise ValueError(
-                    "CALIBRATED summary cannot have passes_irr_gate=False (ADR-049 fail-closed agreement gate)."
+                    "CALIBRATED summary requires passes_irr_gate=True (ADR-049 fail-closed agreement gate)."
                 )
         else:
             if (

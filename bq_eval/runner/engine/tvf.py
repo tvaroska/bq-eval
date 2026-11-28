@@ -391,8 +391,36 @@ class TableFunctionRegistry:
     def __init__(self, *, default_dataset: str | None = None) -> None:
         self._defs: dict[tuple[str | None, str], TableFunctionDef] = {}
         self._views: dict[tuple[str | None, str], TableFunctionDef] = {}
+        self._def_digests: dict[tuple[str | None, str], str] = {}
+        self._view_digests: dict[tuple[str | None, str], str] = {}
+        self._content_fp: str | None = None
+        self._precomputed_fp: str | None = None
         self._default_dataset = default_dataset
         self.version_token: int = next(_REGISTRY_VERSION_SEQ)
+
+    @property
+    def content_fingerprint(self) -> str:
+        """Return a deterministic SHA-256 over all registered TVF and view definitions."""
+        if self._precomputed_fp is not None:
+            return self._precomputed_fp
+        if self._content_fp is not None:
+            return self._content_fp
+        h = hashlib.sha256()
+        for (ds, name), dig in sorted(
+            self._def_digests.items(), key=lambda kv: (kv[0][0] or "", kv[0][1])
+        ):
+            h.update(f"tvf:{ds or ''}.{name}={dig}\n".encode())
+        for (ds, name), dig in sorted(
+            self._view_digests.items(), key=lambda kv: (kv[0][0] or "", kv[0][1])
+        ):
+            h.update(f"view:{ds or ''}.{name}={dig}\n".encode())
+        self._content_fp = h.hexdigest()[:24]
+        return self._content_fp
+
+    def set_precomputed_fingerprint(self, fp: str) -> None:
+        """Pin a known content fingerprint before lazy AST hydration."""
+        self._precomputed_fp = fp
+        self._content_fp = fp
 
     def register_view_ast(self, stmt: exp.Create) -> str:
         """Register a parsed `CREATE [OR REPLACE] VIEW` statement for staged AST inlining."""
@@ -407,7 +435,13 @@ class TableFunctionRegistry:
         if isinstance(body, exp.Subquery) and body.this is not None:
             body = body.this
         defn = TableFunctionDef(dataset=dataset, name=name, params=(), body=body.copy())
-        self._views[canonical_key(dataset, name)] = defn
+        key = canonical_key(dataset, name)
+        self._views[key] = defn
+        self._view_digests[key] = hashlib.sha256(body.sql("bigquery").encode("utf-8")).hexdigest()[
+            :16
+        ]
+        self._content_fp = None
+        self._precomputed_fp = None
         self.version_token = next(_REGISTRY_VERSION_SEQ)
         return f"{dataset}__{name}" if dataset else name
 
@@ -442,7 +476,12 @@ class TableFunctionRegistry:
             params=tuple(params),
             body=body.copy(),
         )
-        self._defs[canonical_key(dataset, name)] = defn
+        key = canonical_key(dataset, name)
+        self._defs[key] = defn
+        sig = f"{','.join(params)}|{body.sql('bigquery')}"
+        self._def_digests[key] = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:16]
+        self._content_fp = None
+        self._precomputed_fp = None
         self.version_token = next(_REGISTRY_VERSION_SEQ)
         return defn
 

@@ -304,8 +304,17 @@ def _evaluate_bundle(
             f"Scenario bundle {bundle.corpus_id!r} produced zero application summaries."
         )
 
-    ac2: float | None = None
-    if bundle.sme_ordinal_pairs_by_app:
+    ac2: float | None = next(
+        (
+            s.gwet_ac2
+            for s in summaries.values()
+            if s.calibration_status == "CALIBRATED" and s.gwet_ac2 is not None
+        ),
+        None,
+    )
+    if ac2 is None:
+        ac2 = next((s.gwet_ac2 for s in summaries.values() if s.gwet_ac2 is not None), None)
+    if ac2 is None and bundle.sme_ordinal_pairs_by_app:
         first_pairs = next(iter(bundle.sme_ordinal_pairs_by_app.values()))
         ac2 = compute_gwet_ac2(
             [h for h, _ in first_pairs],
@@ -581,9 +590,16 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
         ),
         None,
     )
+    primary_gate: bool | None
+    if primary_cal is not None:
+        primary_gate = primary_cal.passes_irr_gate
+    elif any(s.passes_irr_gate is False for s in artifacts.summaries.values()):
+        primary_gate = False
+    else:
+        primary_gate = None
     irr_val, irr_caption, _ = format_irr_gate_verdict(
         artifacts.gwet_ac2,
-        primary_cal.passes_irr_gate if primary_cal is not None else None,
+        primary_gate,
     )
 
     roi = artifacts.eval_roi

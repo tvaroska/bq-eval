@@ -42,36 +42,11 @@ GROUP BY
   w.serving_traffic_type;
 
 CREATE OR REPLACE VIEW `agent_eval.v_inference_request_reconciliation` AS
-WITH otel_hourly AS (
+WITH req_raw AS (
   SELECT
-    TIMESTAMP_TRUNC(start_time, HOUR) AS usage_hour,
-    apphub_application_id,
-    IF(
-      STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(model_name), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
-      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(model_name), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
-      REGEXP_REPLACE(
-        REGEXP_REPLACE(REGEXP_REPLACE(TRIM(model_name), r'@.*$', ''), r'^.*/', ''),
-        r'-(?:\d{3}|ga|rc|qcd|preview)$',
-        ''
-      )
-    ) AS model_name,
-    COUNT(*) AS otel_span_count,
-    COUNTIF(http_status_code = 429) AS otel_429_count,
-    SUM(caller_retry_count) AS caller_retry_count,
-    SUM(gateway_failover_attempts) AS gateway_failover_attempts,
-    SUM(input_tokens + output_tokens + thinking_tokens) AS otel_total_tokens,
-    COUNTIF(
-      UPPER(COALESCE(serving_traffic_type, 'STANDARD')) != 'PROVISIONED_THROUGHPUT'
-      AND LOWER(COALESCE(request_type_header, '')) != 'shared'
-    ) AS otel_pt_eligible_spillover_count,
-    COUNTIF(LOWER(COALESCE(request_type_header, '')) = 'shared') AS otel_shared_bypass_count
-  FROM `agent_eval.v_trace_waterfall`
-  WHERE model_name IS NOT NULL AND model_name != 'none'
-  GROUP BY 1, 2, 3
-),
-server_hourly AS (
-  SELECT
-    TIMESTAMP_TRUNC(request_time, HOUR) AS usage_hour,
+    client_request_id,
+    span_id,
+    request_time,
     COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
     IF(
       STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
@@ -82,61 +57,152 @@ server_hourly AS (
         ''
       )
     ) AS model_name,
-    COUNT(*) AS server_request_count,
-    COUNTIF(attempt_index > 1) AS server_failover_attempts,
-    COUNTIF(http_status_code = 429) AS server_429_count,
-    COUNTIF(tier_source = 'inferred_ambiguous') AS inferred_ambiguous_count,
-    SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) + COALESCE(reasoning_tokens, 0)) AS server_total_tokens,
-    COUNTIF(
-      UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT'
-      AND LOWER(COALESCE(JSON_VALUE(labels, '$.request_type_header'), '')) != 'shared'
-    ) AS pt_eligible_involuntary_spillover_count,
-    COUNTIF(LOWER(COALESCE(JSON_VALUE(labels, '$.request_type_header'), '')) = 'shared') AS intentional_shared_bypass_count
+    attempt_index,
+    http_status_code,
+    tier_source,
+    serving_tier,
+    JSON_VALUE(labels, '$.request_type_header') AS request_type_header,
+    GREATEST(
+      COALESCE(input_tokens, 0),
+      COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_5m_tokens, 0) + COALESCE(cache_write_1h_tokens, 0)
+    ) + COALESCE(output_tokens, 0) + COALESCE(reasoning_tokens, 0) AS req_total_tokens
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`(
     TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
     CURRENT_TIMESTAMP()
   )
+  WHERE COALESCE(response_model, request_model) IS NOT NULL
+    AND COALESCE(response_model, request_model) != 'none'
+),
+req_clock AS (
+  SELECT
+    client_request_id,
+    span_id,
+    MIN(TIMESTAMP_TRUNC(request_time, HOUR)) AS req_hour,
+    GREATEST(0, COUNT(*) - 1) AS gw_failover_attempts,
+    MAX(request_type_header) AS req_type_header
+  FROM req_raw
+  WHERE client_request_id IS NOT NULL
+  GROUP BY 1, 2
+),
+otel_hourly AS (
+  SELECT
+    COALESCE(rc.req_hour, TIMESTAMP_TRUNC(mc.start_time, HOUR)) AS usage_hour,
+    COALESCE(mc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
+    IF(
+      STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
+      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
+      REGEXP_REPLACE(
+        REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''),
+        r'-(?:\d{3}|ga|rc|qcd|preview)$',
+        ''
+      )
+    ) AS model_name,
+    COUNT(*) AS otel_span_count,
+    COUNTIF(mc.http_status_code = 429) AS otel_429_count,
+    SUM(COALESCE(mc.caller_retry_count, 0)) AS caller_retry_count,
+    SUM(COALESCE(rc.gw_failover_attempts, 0)) AS gateway_failover_attempts,
+    SUM(
+      COALESCE(mc.input_tokens, 0)
+      + COALESCE(mc.cache_read_tokens, 0)
+      + COALESCE(mc.cache_write_tokens, 0)
+      + COALESCE(mc.output_tokens, 0)
+      + COALESCE(mc.reasoning_tokens, 0)
+    ) AS otel_total_tokens,
+    COUNTIF(
+      UPPER(COALESCE(mc.serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT'
+      AND LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) != 'shared'
+    ) AS otel_pt_eligible_spillover_count,
+    COUNTIF(LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) = 'shared') AS otel_shared_bypass_count
+  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(
+    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
+    CURRENT_TIMESTAMP()
+  ) AS mc
+  LEFT JOIN req_clock AS rc
+    ON mc.client_request_id IS NOT NULL
+    AND mc.client_request_id = rc.client_request_id
+    AND mc.span_id = rc.span_id
+  WHERE COALESCE(mc.response_model, mc.request_model) IS NOT NULL
+    AND COALESCE(mc.response_model, mc.request_model) != 'none'
   GROUP BY 1, 2, 3
+),
+server_hourly AS (
+  SELECT
+    TIMESTAMP_TRUNC(request_time, HOUR) AS usage_hour,
+    apphub_application_id,
+    model_name,
+    COUNT(*) AS server_request_count,
+    COUNTIF(attempt_index > 1) AS server_failover_attempts,
+    COUNTIF(http_status_code = 429) AS server_429_count,
+    COUNTIF(tier_source = 'inferred_ambiguous') AS inferred_ambiguous_count,
+    SUM(req_total_tokens) AS server_total_tokens,
+    COUNTIF(
+      UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT'
+      AND LOWER(COALESCE(request_type_header, '')) != 'shared'
+    ) AS pt_eligible_involuntary_spillover_count,
+    COUNTIF(LOWER(COALESCE(request_type_header, '')) = 'shared') AS intentional_shared_bypass_count
+  FROM req_raw
+  GROUP BY 1, 2, 3
+),
+joined_rec AS (
+  SELECT
+    COALESCE(o.usage_hour, s.usage_hour) AS usage_hour,
+    COALESCE(o.apphub_application_id, s.apphub_application_id) AS apphub_application_id,
+    COALESCE(o.model_name, s.model_name) AS model_name,
+    COALESCE(o.otel_span_count, 0) AS otel_span_count,
+    COALESCE(s.server_request_count, 0) AS server_request_count,
+    COALESCE(o.caller_retry_count, 0) AS caller_retry_count,
+    COALESCE(s.server_failover_attempts, o.gateway_failover_attempts, 0) AS gateway_failover_attempts,
+    COALESCE(s.inferred_ambiguous_count, 0) AS inferred_ambiguous_count,
+    COALESCE(o.otel_429_count, 0) AS otel_429_count,
+    COALESCE(s.server_429_count, 0) AS server_429_count,
+    COALESCE(o.otel_total_tokens, 0) AS otel_total_tokens,
+    COALESCE(s.server_total_tokens, 0) AS server_total_tokens,
+    (s.server_request_count IS NOT NULL) AS has_server_rows,
+    COALESCE(s.pt_eligible_involuntary_spillover_count, o.otel_pt_eligible_spillover_count, 0) AS pt_eligible_involuntary_spillover_count,
+    COALESCE(s.intentional_shared_bypass_count, o.otel_shared_bypass_count, 0) AS intentional_shared_bypass_count
+  FROM otel_hourly AS o
+  FULL OUTER JOIN server_hourly AS s
+    ON o.usage_hour = s.usage_hour
+    AND o.apphub_application_id = s.apphub_application_id
+    AND o.model_name = s.model_name
 )
 SELECT
-  COALESCE(o.usage_hour, s.usage_hour) AS usage_hour,
-  COALESCE(o.apphub_application_id, s.apphub_application_id) AS apphub_application_id,
-  COALESCE(o.model_name, s.model_name) AS model_name,
-  COALESCE(o.otel_span_count, 0) AS otel_span_count,
-  COALESCE(s.server_request_count, 0) AS server_request_count,
-  COALESCE(o.caller_retry_count, 0) AS caller_retry_count,
-  COALESCE(s.server_failover_attempts, o.gateway_failover_attempts, 0) AS gateway_failover_attempts,
-  COALESCE(s.inferred_ambiguous_count, 0) AS inferred_ambiguous_count,
-  COALESCE(o.otel_429_count, 0) AS otel_429_count,
-  COALESCE(s.server_429_count, 0) AS server_429_count,
-  COALESCE(o.otel_total_tokens, 0) AS otel_total_tokens,
-  COALESCE(s.server_total_tokens, 0) AS server_total_tokens,
-  100.0 * COALESCE(
-    SAFE_DIVIDE(
-      CAST(COALESCE(o.otel_total_tokens, 0) - COALESCE(s.server_total_tokens, 0) AS FLOAT64),
-      NULLIF(CAST(COALESCE(s.server_total_tokens, o.otel_total_tokens) AS FLOAT64), 0.0)
-    ),
-    0.0
-  ) AS token_drift_pct,
-  COALESCE(s.pt_eligible_involuntary_spillover_count, o.otel_pt_eligible_spillover_count, 0) AS pt_eligible_involuntary_spillover_count,
-  COALESCE(s.intentional_shared_bypass_count, o.otel_shared_bypass_count, 0) AS intentional_shared_bypass_count,
+  usage_hour,
+  apphub_application_id,
+  model_name,
+  otel_span_count,
+  server_request_count,
+  caller_retry_count,
+  gateway_failover_attempts,
+  inferred_ambiguous_count,
+  otel_429_count,
+  server_429_count,
+  otel_total_tokens,
+  server_total_tokens,
   CASE
+    WHEN NOT has_server_rows THEN 0.0
+    WHEN otel_total_tokens = 0 AND server_total_tokens = 0 THEN 0.0
+    WHEN server_total_tokens = 0 THEN 100.0
+    ELSE 100.0 * SAFE_DIVIDE(
+      CAST(otel_total_tokens - server_total_tokens AS FLOAT64),
+      CAST(server_total_tokens AS FLOAT64)
+    )
+  END AS token_drift_pct,
+  pt_eligible_involuntary_spillover_count,
+  intentional_shared_bypass_count,
+  CASE
+    WHEN NOT has_server_rows THEN 'RECONCILED'
+    WHEN otel_total_tokens = 0 AND server_total_tokens = 0 THEN 'RECONCILED'
+    WHEN server_total_tokens = 0 THEN 'DRIFT_ALERT'
     WHEN ABS(
-      100.0 * COALESCE(
-        SAFE_DIVIDE(
-          CAST(COALESCE(o.otel_total_tokens, 0) - COALESCE(s.server_total_tokens, 0) AS FLOAT64),
-          NULLIF(CAST(COALESCE(s.server_total_tokens, o.otel_total_tokens) AS FLOAT64), 0.0)
-        ),
-        0.0
+      100.0 * SAFE_DIVIDE(
+        CAST(otel_total_tokens - server_total_tokens AS FLOAT64),
+        CAST(server_total_tokens AS FLOAT64)
       )
     ) <= 2.0 THEN 'RECONCILED'
     ELSE 'DRIFT_ALERT'
   END AS reconciliation_status
-FROM otel_hourly AS o
-FULL OUTER JOIN server_hourly AS s
-  ON o.usage_hour = s.usage_hour
-  AND o.apphub_application_id = s.apphub_application_id
-  AND o.model_name = s.model_name;
+FROM joined_rec;
 
 CREATE OR REPLACE VIEW `agent_eval.v_app_risk_governance` AS
 WITH active_apps AS (

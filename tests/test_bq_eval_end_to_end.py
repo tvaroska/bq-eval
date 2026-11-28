@@ -263,6 +263,7 @@ def test_rogan_gladen_and_runner_exact_parity_and_fail_closed_guard() -> None:
         observed_pass_rate=0.90,
         sample_size=20,
         confusion=confusion,
+        risk_tier="RL-3b",
     )
 
     assert cal_summary.calibration_status == "CALIBRATED"
@@ -414,7 +415,8 @@ def test_cli_demo_judge_sql_and_retail_2app_pins(tmp_path: Path) -> None:
         strata=[
             (35, 20, 18, ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)),
             (5, 5, 4, ConfusionMatrix(tp=20, fn=5, tn=15, fp=2)),
-        ]
+        ],
+        risk_tier="RL-3b",
     )
     assert (
         0.0 < expected_ss.ci_95_lower <= expected_ss.calibrated_pass_rate <= expected_ss.ci_95_upper

@@ -108,9 +108,11 @@ def test_silver_gold_rogan_gladen_and_gwet_ac2_exact_parity() -> None:
         judge_ordinal_scores=judge_scores,
         observed_pass_rate=22 / 25,
         sample_size=25,
+        risk_tier="RL-3b",
     )
 
     assert summary.calibration_status == "CALIBRATED"
+    assert py_cal.rogan_gladen is not None
     assert summary.calibrated_pass_rate == pytest.approx(
         py_cal.rogan_gladen.calibrated_pass_rate, abs=1e-12
     )
@@ -131,7 +133,12 @@ def test_uncalibrated_youden_j_guard_in_python_and_sql() -> None:
     """When Youden's J <= 1e-6, Python raises ValueError and Gold SQL fails closed to UNCALIBRATED."""
     uncalibrated_cm = ConfusionMatrix(tp=5, fn=5, tn=5, fp=5)
     with pytest.raises(ValueError, match="uncalibrated"):
-        rogan_gladen_calibrate(observed_pass_rate=0.80, sample_size=20, confusion=uncalibrated_cm)
+        rogan_gladen_calibrate(
+            observed_pass_rate=0.80,
+            sample_size=20,
+            confusion=uncalibrated_cm,
+            risk_tier="RL-3b",
+        )
 
     spans = [make_span(f"tr-unc-{i}", f"sp-unc-{i}", offset_s=i) for i in range(12)]
     outcomes = {f"tr-unc-{i}": True for i in range(12)}
@@ -373,14 +380,14 @@ def test_agreement_gate_minimum_pairs_and_status() -> None:
 
 
 def test_python_calibration_enforces_minimum_samples() -> None:
-    """`A-16`: `rogan_gladen_calibrate` enforces `MIN_CALIBRATED_*` and `RL-1 >= 100` sample floors."""
+    """`A-16` / `A-25`: `rogan_gladen_calibrate` enforces `MIN_CALIBRATED_*` and `RL-1 >= 100` fail-closed default."""
     cm_valid = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     with pytest.raises(ValueError, match="sample_size"):
-        rogan_gladen_calibrate(0.9, 9, cm_valid)
+        rogan_gladen_calibrate(0.9, 9, cm_valid, risk_tier="RL-3b")
     with pytest.raises(ValueError, match="positive and 5 negative"):
-        rogan_gladen_calibrate(0.9, 15, ConfusionMatrix(tp=4, fn=0, tn=10, fp=0))
+        rogan_gladen_calibrate(0.9, 15, ConfusionMatrix(tp=4, fn=0, tn=10, fp=0), risk_tier="RL-3b")
     with pytest.raises(ValueError, match="positive and 5 negative"):
-        rogan_gladen_calibrate(0.9, 15, ConfusionMatrix(tp=10, fn=0, tn=4, fp=0))
+        rogan_gladen_calibrate(0.9, 15, ConfusionMatrix(tp=10, fn=0, tn=4, fp=0), risk_tier="RL-3b")
     with pytest.raises(ValueError, match=">= 100"):
         rogan_gladen_calibrate(0.9, 50, cm_valid, risk_tier="RL-1")
     with pytest.raises(ValueError, match=">= 100 paired labels"):
@@ -398,7 +405,7 @@ def test_boundary_interval_not_degenerate() -> None:
         judge_outcomes={s.trace_id: True for s in spans_15},
         sme_confusion=cm_std,
     )["b15-app"]
-    py_15 = rogan_gladen_calibrate(1.0, 15, cm_std)
+    py_15 = rogan_gladen_calibrate(1.0, 15, cm_std, risk_tier="RL-3b")
     assert sq_15.calibration_status == "CALIBRATED"
     assert sq_15.calibrated_ci_95_lower == pytest.approx(py_15.ci_95_lower, abs=1e-12)
     assert sq_15.calibrated_ci_95_lower is not None and sq_15.calibrated_ci_95_lower < 0.70
@@ -410,7 +417,7 @@ def test_boundary_interval_not_degenerate() -> None:
         judge_outcomes={s.trace_id: True for s in spans_236},
         sme_confusion=cm_perf,
     )["b236-app"]
-    py_236 = rogan_gladen_calibrate(1.0, 236, cm_perf)
+    py_236 = rogan_gladen_calibrate(1.0, 236, cm_perf, risk_tier="RL-3b")
     assert sq_236.calibrated_ci_95_lower == pytest.approx(py_236.ci_95_lower, abs=1e-12)
     assert sq_236.calibrated_ci_95_upper == pytest.approx(1.0, abs=1e-12)
 
@@ -420,7 +427,7 @@ def test_boundary_interval_not_degenerate() -> None:
         judge_outcomes=dict.fromkeys((s.trace_id for s in spans_20), False),
         sme_confusion=cm_perf,
     )["z20-app"]
-    py_0 = rogan_gladen_calibrate(0.0, 20, cm_perf)
+    py_0 = rogan_gladen_calibrate(0.0, 20, cm_perf, risk_tier="RL-3b")
     assert sq_0.calibrated_ci_95_upper == pytest.approx(py_0.ci_95_upper, abs=1e-12)
     assert sq_0.calibrated_ci_95_upper is not None and 0.05 < sq_0.calibrated_ci_95_upper < 0.50
 
@@ -475,7 +482,7 @@ def test_negative_youden_j_stays_null() -> None:
     assert sq_neg_imb.calibrated_pass_rate is None
 
     with pytest.raises(ValueError, match="uncalibrated after Wilson adjustment"):
-        rogan_gladen_wilson_ci(0.75, 20, cm_neg)
+        rogan_gladen_wilson_ci(0.75, 20, cm_neg, risk_tier="RL-3b")
     assert resolve_application_id(None, {"service.name": "self-reported-svc"}) == "unregistered_app"
 
 
@@ -766,3 +773,71 @@ def test_sampling_and_stratum_fail_closed() -> None:
         ).rows[0]
     assert bad_sme["calibration_status"] == "UNCALIBRATED"
     assert bad_sme["calibrated_pass_rate"] is None
+
+
+def test_calibration_stratum_floors() -> None:
+    """`A-25`: Unknown/None/case-variant tiers default to `RL-1`, per-stratum floors hold, `eff_n <= n`, delta CI non-zero at 100%."""
+    cm_ok = ConfusionMatrix(tp=45, fn=5, tn=45, fp=5)
+    for raw_tier in (None, "", "unknown-tier", "rl-1", "RL1"):
+        with pytest.raises(ValueError, match=">= 100"):
+            rogan_gladen_calibrate(0.9, 20, cm_ok, risk_tier=raw_tier)
+        gate = evaluate_calibration_agreement_gate(
+            [4] * 10 + [1] * 10, [4] * 10 + [1] * 10, risk_tier=raw_tier
+        )
+        assert gate.required_pairs == 100
+        assert gate.required_ac2 == pytest.approx(0.85)
+        assert gate.passes_irr_gate is False
+
+    # Per-stratum judged floor >= 5 blocks a 1-trace stratum standing for a third of population.
+    with pytest.raises(ValueError, match="judged_n >= 5"):
+        stratified_rogan_gladen_calibrate([(20, 20, 18), (10, 1, 1)], cm_ok, risk_tier="RL-3b")
+
+    # Per-stratum ConfusionMatrix floor >= 5 per class blocks 1-pos/1-neg stratum calibration even when pooled >= 5.
+    cm_tiny = ConfusionMatrix(tp=1, fn=0, tn=1, fp=0)
+    with pytest.raises(ValueError, match=">= 5 pos/neg"):
+        stratum_specific_rogan_gladen_calibrate(
+            [(20, 10, 9, cm_ok), (10, 10, 5, cm_tiny)], risk_tier="RL-3b"
+        )
+
+    # Effective n never exceeds sample_size or kish_eff_n; unequal weights strictly widen vs naive SRS.
+    res_st = stratified_rogan_gladen_calibrate(
+        [(950, 50, 48), (50, 5, 5)], cm_ok, ci_method="wilson_plugin", risk_tier="RL-3b"
+    )
+    naive_lo, naive_hi = rogan_gladen_wilson_ci(res_st.raw_pass_rate, 55, cm_ok, risk_tier="RL-3b")
+    assert (res_st.ci_95_upper - res_st.ci_95_lower) > (naive_hi - naive_lo)
+
+    # Delta CI at 100% observed rate with perfect judge stays non-degenerate (non-zero width).
+    cm_perf = ConfusionMatrix(tp=20, fn=0, tn=20, fp=0)
+    delta_100 = rogan_gladen_calibrate(1.0, 20, cm_perf, ci_method="delta", risk_tier="RL-3b")
+    assert delta_100.ci_95_lower < delta_100.ci_95_upper
+
+    # irr_threshold cannot weaken the tier floor below tier AC2 (e.g., -1.0 or 0.50).
+    for bad_thr in (-1.0, 0.50, 1.05):
+        with pytest.raises(ValueError, match="irr_threshold"):
+            evaluate_calibration_agreement_gate(
+                [4] * 10 + [1] * 10,
+                [4] * 10 + [1] * 10,
+                risk_tier="RL-3b",
+                irr_threshold=bad_thr,
+            )
+
+    # SQL RL-1 floor (100 pairs & 100 judged): 20 pairs on RL-1 stays UNCALIBRATED (kills `summary_views.sql` 100->10 mutant).
+    rl1_spans = _span_batch("rl1f", "rl1-floor-app", 20)
+    with open_runner_for_spans(rl1_spans) as runner:
+        runner.conn.execute(
+            "UPDATE silver_ref__app_registry SET risk_tier = 'RL-1' WHERE app_id = 'rl1-floor-app'"
+        )
+        runner.load_rows(
+            "agent_eval.eval_results",
+            [
+                make_eval_result_row(f"e-rl1-{i}", "r-rl1", s.trace_id, "rl1-floor-app")
+                for i, s in enumerate(rl1_spans)
+            ],
+            append=False,
+        )
+        seed_sme_confusion(runner, "rl1-floor-app", ConfusionMatrix(tp=10, fn=0, tn=10, fp=0))
+        rl1_row = runner.query(
+            "SELECT passes_irr_gate, calibration_status FROM `agent_eval.v_agent_eval_and_finops_summary` WHERE apphub_application_id = 'rl1-floor-app'"
+        ).rows[0]
+    assert int(str(rl1_row["passes_irr_gate"])) == 0
+    assert rl1_row["calibration_status"] == "UNCALIBRATED"

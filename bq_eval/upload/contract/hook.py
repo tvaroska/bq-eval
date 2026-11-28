@@ -19,6 +19,8 @@ class ReferenceUploadConfig(BaseModel):
     upload_format: UploadFormat = "jsonl"
     max_queue_size: int = Field(default=1024, ge=1, le=1_000_000)
     payload_profile: PayloadProfile = "ephemeral_sample"
+    max_write_retries: int = Field(default=2, ge=0, le=10)
+    retry_backoff_sec: float = Field(default=0.05, ge=0.0, le=5.0)
 
     @field_validator("base_path")
     @classmethod

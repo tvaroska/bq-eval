@@ -11,6 +11,8 @@ from collections.abc import Callable, Mapping
 
 from sqlglot import exp
 
+from bq_eval.runner.engine.aggregates import SQLiteJsonArrayAgg
+
 JsonWalkFn = Callable[[str], list[str | int]]
 JsonStepFn = Callable[[object, list[str | int]], tuple[bool, object]]
 
@@ -399,17 +401,6 @@ def _sqlite_sha256_hex(raw: object) -> str | None:
     return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()
 
 
-def _sqlite_json_array_agg_elem(raw: object) -> object:
-    if raw is None:
-        return None
-    if isinstance(raw, str) and raw[:1] in "{[":
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return raw
-    return raw
-
-
 def _sqlite_lpad(value: object, length: object, pad: object = " ") -> str | None:
     if value is None or length is None or pad is None:
         return None
@@ -438,51 +429,6 @@ def _sqlite_rpad(value: object, length: object, pad: object = " ") -> str | None
     needed = target_len - len(text)
     repeats = (needed // len(pad_str)) + 1
     return text + (pad_str * repeats)[:needed]
-
-
-def _sort_key_cell(raw: object) -> tuple[int, float, str]:
-    if raw is None:
-        return (2, 0.0, "")
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        return (0, float(raw), "")
-    return (1, 0.0, str(raw))
-
-
-class _SQLiteJsonArrayAgg:
-    """SQLite aggregate emitting a JSON array ordered by `(k1, k2)` (`ARRAY_AGG` -> `TO_JSON`)."""
-
-    def __init__(self) -> None:
-        self.items: list[tuple[tuple[int, float, str], tuple[int, float, str], int, object]] = []
-        self.distinct = False
-
-    def step(self, *args: object) -> None:
-        val, k1, k2, distinct_flag = args
-        if val is None:
-            return
-        self.distinct = bool(distinct_flag)
-        self.items.append(
-            (
-                _sort_key_cell(k1),
-                _sort_key_cell(k2),
-                len(self.items),
-                _sqlite_json_array_agg_elem(val),
-            )
-        )
-
-    def finalize(self) -> str | None:
-        if not self.items:
-            return None
-        self.items.sort(key=lambda item: (item[0], item[1], item[2]))
-        vals: list[object] = []
-        seen: set[str] = set()
-        for _, _, _, elem in self.items:
-            if self.distinct:
-                sig = _compact_json(elem)
-                if sig in seen:
-                    continue
-                seen.add(sig)
-            vals.append(elem)
-        return _compact_json(vals)
 
 
 def register_silver_sqlite_udfs(
@@ -516,7 +462,7 @@ def register_silver_sqlite_udfs(
     conn.create_function("LPAD", 2, _sqlite_lpad)
     conn.create_function("RPAD", 3, _sqlite_rpad)
     conn.create_function("RPAD", 2, _sqlite_rpad)
-    conn.create_aggregate("BQ_JSON_ARRAY_AGG", 4, _SQLiteJsonArrayAgg)  # type: ignore[arg-type]
+    conn.create_aggregate("BQ_JSON_ARRAY_AGG", -1, SQLiteJsonArrayAgg)  # type: ignore[arg-type]
 
 
 def _extract_udf_short_name(node: exp.Expr) -> tuple[str, list[exp.Expr]] | None:
@@ -548,16 +494,12 @@ def _rewrite_to_json_array_agg(target: exp.Expr) -> exp.Expr | None:
                 inner = inner.expressions[0]
                 continue
         inner = inner.this
-    k1: exp.Expr = exp.Null()
-    k2: exp.Expr = exp.Null()
-    if order_node is not None and order_node.expressions:
-        k1 = order_node.expressions[0].this.copy()
-        if len(order_node.expressions) >= 2:
-            k2 = order_node.expressions[1].this.copy()
-    return exp.Anonymous(
-        this="BQ_JSON_ARRAY_AGG",
-        expressions=[inner, k1, k2, exp.Literal.number(1 if distinct else 0)],
-    )
+    agg_args: list[exp.Expr] = [inner, exp.Literal.number(1 if distinct else 0)]
+    if order_node is not None:
+        for ord_expr in order_node.expressions:
+            agg_args.append(ord_expr.this.copy())
+            agg_args.append(exp.Literal.number(1 if bool(ord_expr.args.get("desc")) else 0))
+    return exp.Anonymous(this="BQ_JSON_ARRAY_AGG", expressions=agg_args)
 
 
 def _rewrite_in_unnest(node: exp.In) -> exp.Expr | None:

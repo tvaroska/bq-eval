@@ -337,6 +337,12 @@ BEGIN
 
     BEGIN
       BEGIN TRANSACTION;
+        -- Touch existing global config row so first-of-day concurrent runs serialize under BigQuery snapshot isolation.
+        UPDATE `agent_eval.eval_daily_quota_config`
+        SET updated_at = updated_at
+        WHERE quota_name = 'default_step2_daily_cap'
+          AND apphub_application_id = '*';
+
         MERGE INTO `agent_eval.eval_daily_quota_state` AS target
         USING (
           SELECT

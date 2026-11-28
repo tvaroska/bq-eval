@@ -333,7 +333,7 @@ def test_summary_contract_rejects_calibrated_without_rate() -> None:
             cost_per_verified_outcome_usd=0.05,
         )
 
-    with pytest.raises(ValidationError, match="passes_irr_gate=False"):
+    with pytest.raises(ValidationError, match="passes_irr_gate=True"):
         SQLTraceEvalSummary(
             **base_kwargs,  # type: ignore[arg-type]
             judged_samples=15,
@@ -343,6 +343,19 @@ def test_summary_contract_rejects_calibrated_without_rate() -> None:
             calibrated_ci_95_lower=0.7,
             calibrated_ci_95_upper=0.98,
             passes_irr_gate=False,
+            cost_per_verified_outcome_usd=0.05,
+        )
+
+    with pytest.raises(ValidationError, match="passes_irr_gate=True"):
+        SQLTraceEvalSummary(
+            **base_kwargs,  # type: ignore[arg-type]
+            judged_samples=15,
+            calibration_status="CALIBRATED",
+            raw_judge_pass_rate=0.9,
+            calibrated_pass_rate=0.88,
+            calibrated_ci_95_lower=0.7,
+            calibrated_ci_95_upper=0.98,
+            passes_irr_gate=None,
             cost_per_verified_outcome_usd=0.05,
         )
 
