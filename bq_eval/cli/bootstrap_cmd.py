@@ -114,6 +114,16 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
         help="Linked Cloud Logging dataset ID (default: obs_logs).",
     )
     boot_p.add_argument(
+        "--platform-logs-dataset-id",
+        default="silver_internal",
+        help="Platform gateway log dataset ID (default: silver_internal single-project stub).",
+    )
+    boot_p.add_argument(
+        "--platform-logs-table-id",
+        default="platform_logs",
+        help="Platform gateway log table ID (default: platform_logs).",
+    )
+    boot_p.add_argument(
         "--shape3-prefix",
         default="bq-eval/shape3/",
         help="GCS Hive-partitioned prefix for Shape-3 BigLake payloads (default: bq-eval/shape3/).",
@@ -285,6 +295,8 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
         platform_traces_dataset_id=args.platform_traces_dataset_id,
         platform_traces_table_id=args.platform_traces_table_id,
         logs_dataset_id=args.logs_dataset_id,
+        platform_logs_dataset_id=args.platform_logs_dataset_id,
+        platform_logs_table_id=args.platform_logs_table_id,
         silver_internal_dataset=args.silver_internal_dataset,
         silver_ref_dataset=args.silver_ref_dataset,
         silver_open_dataset=args.silver_open_dataset,
@@ -326,6 +338,7 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
                 traces_dataset_id=args.traces_dataset_id,
                 platform_traces_dataset_id=args.platform_traces_dataset_id,
                 logs_dataset_id=args.logs_dataset_id,
+                platform_logs_dataset_id=args.platform_logs_dataset_id,
             )
         )
 

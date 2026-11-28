@@ -23,7 +23,10 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
       COALESCE(r.cache_write_1h_tokens, 0) AS att_cw1h_tokens,
       COALESCE(r.output_tokens, 0) AS att_output_tokens,
       COALESCE(r.reasoning_tokens, 0) AS att_thinking_tokens
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`(from_time, to_time) AS r
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`(
+      TIMESTAMP_SUB(from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE),
+      TIMESTAMP_ADD(to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+    ) AS r
   ),
   call_attempts AS (
     SELECT

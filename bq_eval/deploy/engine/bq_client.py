@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from bq_eval.core.engine.ports import QueryRunner
-from bq_eval.core.engine.sql_eval import _validate_sql_identifier
+from bq_eval.core.engine.sql_eval import validate_sql_identifier
 from bq_eval.deploy.contract.bootstrap import BootstrapMode
 from bq_eval.deploy.engine.silver_deploy import (
     build_gold_view_authorizations,
@@ -135,7 +135,7 @@ def bq_cli_query_runner(
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> QueryRunner:
     """Return a `QueryRunner` that executes GoogleSQL via `bq` with explicit `--max_rows` fail-closed guard."""
-    valid_project = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
     if max_rows < 1:
         raise ValueError(f"max_rows must be >= 1, got {max_rows}")
     label_flags = format_bq_job_labels(labels)
@@ -190,8 +190,8 @@ def ensure_observability_traces_link(
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> list[str]:
     """Idempotently configure `_Trace` storage location and `obs_traces` linked BigQuery dataset."""
-    valid_project = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
-    valid_loc = _validate_sql_identifier(location.lower(), "location", allow_hyphen=True)
+    valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    valid_loc = validate_sql_identifier(location.lower(), "location", allow_hyphen=True)
     gcloud_bin = which_fn("gcloud")
     if gcloud_bin is None:
         return ["`gcloud` CLI not found on PATH; cannot ensure `obs_traces` observability link."]
@@ -313,7 +313,7 @@ def apply_dataset_routine_authorizations(
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> list[str]:
     """Re-apply BigQuery dataset routine & authorized-view ACLs after DDL updates (`S-21`)."""
-    valid_project = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
     bq_bin = which_fn("bq")
     if bq_bin is None:
         return ["`bq` CLI not found on PATH; cannot apply dataset routine authorizations."]
@@ -324,20 +324,20 @@ def apply_dataset_routine_authorizations(
         views = view_map.get(target_dataset, ())
         if not routines and not views:
             continue
-        valid_target = _validate_sql_identifier(target_dataset, "target_dataset")
+        valid_target = validate_sql_identifier(target_dataset, "target_dataset")
         validated_routines = tuple(
             (
-                _validate_sql_identifier(rp, "routine_project", allow_hyphen=True),
-                _validate_sql_identifier(rd, "routine_dataset"),
-                _validate_sql_identifier(rn, "routine_id"),
+                validate_sql_identifier(rp, "routine_project", allow_hyphen=True),
+                validate_sql_identifier(rd, "routine_dataset"),
+                validate_sql_identifier(rn, "routine_id"),
             )
             for rp, rd, rn in routines
         )
         validated_views = tuple(
             (
-                _validate_sql_identifier(vp, "view_project", allow_hyphen=True),
-                _validate_sql_identifier(vd, "view_dataset"),
-                _validate_sql_identifier(vt, "table_id"),
+                validate_sql_identifier(vp, "view_project", allow_hyphen=True),
+                validate_sql_identifier(vd, "view_dataset"),
+                validate_sql_identifier(vt, "table_id"),
             )
             for vp, vd, vt in views
         )
@@ -389,7 +389,7 @@ def _apply_empty_shape3_standin(
     run_cmd: SubprocessRunner,
 ) -> list[str]:
     """Create a Day-0 native `shape3_payloads` stand-in when the GCS prefix has zero objects."""
-    valid_restricted = _validate_sql_identifier(
+    valid_restricted = validate_sql_identifier(
         silver_restricted_dataset, "silver_restricted_dataset"
     )
     standin_ddl = (
@@ -460,14 +460,15 @@ def apply_bootstrap_statements(  # noqa: PLR0913
     traces_dataset_id: str = "obs_traces",
     platform_traces_dataset_id: str = "silver_internal",
     logs_dataset_id: str = "obs_logs",
+    platform_logs_dataset_id: str = "silver_internal",
     labels: Mapping[str, str] | None = None,
     which_fn: WhichFn = shutil.which,
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> list[str]:
     """Execute rendered bootstrap DDL, functions, and views sequentially, stopping on first failure (`S-21`)."""
-    valid_project = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
-    valid_dataset = _validate_sql_identifier(dataset_id, "dataset_id")
-    valid_loc = _validate_sql_identifier(location, "location", allow_hyphen=True)
+    valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    valid_dataset = validate_sql_identifier(dataset_id, "dataset_id")
+    valid_loc = validate_sql_identifier(location, "location", allow_hyphen=True)
     bq_bin = which_fn("bq")
     if bq_bin is None:
         raise ValueError("`bq` CLI not found on PATH; install Google Cloud SDK to use --apply.")
@@ -504,6 +505,7 @@ def apply_bootstrap_statements(  # noqa: PLR0913
             traces_dataset_id=traces_dataset_id,
             platform_traces_dataset_id=platform_traces_dataset_id,
             logs_dataset_id=logs_dataset_id,
+            platform_logs_dataset_id=platform_logs_dataset_id,
             gold_dataset_id=valid_dataset if mode == "gold" else None,
         )
         view_auth_map = (

@@ -20,8 +20,10 @@ from bq_eval.core.engine.ports import (
     EvalBackend,
     QueryRunner,
     WarehouseEvalBackend,
+    mapping_to_summary,
 )
-from bq_eval.demo.pipeline import run_showcase_pipeline
+from bq_eval.demo.bundles import build_golden_4app_bundle
+from bq_eval.demo.pipeline import _evaluate_bundle, run_showcase_pipeline
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
 from bq_eval.runner.engine.eval_adapter import OfflineEvalBackend
 from bq_eval.runner.engine.loader import OfflineSqlRunner
@@ -396,3 +398,74 @@ def test_summary_contract_rejects_calibrated_without_rate() -> None:
             calibrated_ci_95_upper=None,
             cost_per_verified_outcome_usd=None,
         )
+
+
+def test_null_count_raises() -> None:
+    """`A-29`: Null trace/judged counts raise, `CALIBRATED` rejects empty `gwet_ac2` & `RL-1 < 100`, and no cross-rubric fallback."""
+    from bq_eval.runner.engine.eval_adapter import _select_summaries_for_rubric
+
+    valid_unjudged_row: dict[str, object] = {
+        "apphub_application_id": "strict-app",
+        "rubric_id": "groundedness_4pt_v1",
+        "risk_tier": "RL-3b",
+        "total_traces": 10,
+        "production_traces": 8,
+        "rule0_pass_rate": 0.9,
+        "tool_success_rate": 1.0,
+        "p95_latency_ms": 200.0,
+        "total_weighted_burndown_tokens": 1000.0,
+        "judged_samples": 0,
+        "calibration_status": "UNJUDGED",
+        "production_inference_usd": 1.0,
+        "conflict_escalation_usd": 0.0,
+        "agent_gym_eval_usd": 0.0,
+        "autorater_judge_usd": 0.0,
+        "total_spend_usd": 1.0,
+    }
+    for col in ("total_traces", "production_traces", "judged_samples"):
+        for bad_val in (None, ""):
+            with pytest.raises(ValueError, match=col):
+                mapping_to_summary({**valid_unjudged_row, col: bad_val})
+    with pytest.raises(ValueError, match="Expected boolean"):
+        mapping_to_summary({**valid_unjudged_row, "passes_irr_gate": "maybe"})
+
+    cal_row: dict[str, object] = {
+        **valid_unjudged_row,
+        "judged_samples": 20,
+        "calibration_status": "CALIBRATED",
+        "raw_judge_pass_rate": 0.9,
+        "calibrated_pass_rate": 0.89,
+        "calibrated_ci_95_lower": 0.72,
+        "calibrated_ci_95_upper": 0.98,
+        "passes_irr_gate": True,
+        "cost_per_verified_outcome_usd": 0.05,
+    }
+    with pytest.raises(ValidationError, match="gwet_ac2"):
+        mapping_to_summary({**cal_row, "gwet_ac2": None})
+    with pytest.raises(ValidationError, match="judged_samples >= 100"):
+        mapping_to_summary({**cal_row, "risk_tier": "RL-1", "gwet_ac2": 0.9})
+    assert (
+        mapping_to_summary(
+            {**cal_row, "risk_tier": "RL-1", "judged_samples": 100, "gwet_ac2": 0.88}
+        ).risk_tier
+        == "RL-1"
+    )
+
+    scored = mapping_to_summary({**cal_row, "gwet_ac2": 0.86})
+    unjudged = mapping_to_summary(valid_unjudged_row)
+    selected = _select_summaries_for_rubric(
+        {
+            ("strict-app", "groundedness_4pt_v1"): scored,
+            ("idle-app", "groundedness_4pt_v1"): unjudged,
+        },
+        "escalation_policy_4pt_v1",
+    )
+    assert "strict-app" not in selected
+    assert selected["idle-app"].rubric_id == "escalation_policy_4pt_v1"
+
+    bundle = build_golden_4app_bundle()
+    unjudged_bundle = bundle.model_copy(
+        update={"judge_outcomes": {}, "sme_ordinal_pairs_by_app": bundle.sme_ordinal_pairs_by_app}
+    )
+    artifacts = _evaluate_bundle(unjudged_bundle)
+    assert artifacts.gwet_ac2 is None

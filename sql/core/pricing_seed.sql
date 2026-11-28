@@ -56,7 +56,30 @@ USING (
 ON target.model_name = src.model_name
   AND target.effective_start = src.effective_start
 WHEN MATCHED THEN
-  UPDATE SET min_cache_tokens = src.min_cache_tokens
+  UPDATE SET
+    provider = src.provider,
+    lifecycle_track = src.lifecycle_track,
+    effective_end = src.effective_end,
+    input_usd_per_1m = src.input_usd_per_1m,
+    cached_input_usd_per_1m = src.cached_input_usd_per_1m,
+    cache_write_5m_usd_per_1m = src.cache_write_5m_usd_per_1m,
+    cache_write_1h_usd_per_1m = src.cache_write_1h_usd_per_1m,
+    output_usd_per_1m = src.output_usd_per_1m,
+    long_context_threshold_tokens = src.long_context_threshold_tokens,
+    long_context_input_usd_per_1m = src.long_context_input_usd_per_1m,
+    long_context_cached_usd_per_1m = src.long_context_cached_usd_per_1m,
+    long_context_output_usd_per_1m = src.long_context_output_usd_per_1m,
+    burndown_uncached_weight = src.burndown_uncached_weight,
+    burndown_cached_weight = src.burndown_cached_weight,
+    burndown_cache_write_5m_weight = src.burndown_cache_write_5m_weight,
+    burndown_cache_write_1h_weight = src.burndown_cache_write_1h_weight,
+    burndown_output_weight = src.burndown_output_weight,
+    burndown_long_uncached_weight = src.burndown_long_uncached_weight,
+    burndown_long_cached_weight = src.burndown_long_cached_weight,
+    burndown_long_output_weight = src.burndown_long_output_weight,
+    priority_paygo_multiplier = src.priority_paygo_multiplier,
+    flex_paygo_multiplier = src.flex_paygo_multiplier,
+    min_cache_tokens = src.min_cache_tokens
 WHEN NOT MATCHED THEN
   INSERT (
     model_name, provider, lifecycle_track, effective_start, effective_end,

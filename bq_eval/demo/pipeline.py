@@ -10,7 +10,6 @@ from typing import Any, Literal
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix, SQLTraceEvalSummary
-from bq_eval.core.engine.calibration import compute_gwet_ac2
 from bq_eval.core.engine.cost import compute_span_cost_usd
 from bq_eval.core.engine.ports import EvalBackend
 from bq_eval.demo.bundles import (
@@ -56,7 +55,7 @@ from bq_eval.finops.contract.results import (
     OffPeakSchedulePlan,
     ParetoEvalResult,
 )
-from bq_eval.finops.engine.capacity_export import _mapping_to_hourly_row, hourly_burndown_rows
+from bq_eval.finops.engine.capacity_export import hourly_burndown_rows, mapping_to_hourly_row
 from bq_eval.finops.engine.chargeback_three_pool import contiguous_utc_hours, parse_utc_hour
 from bq_eval.finops.engine.spend import (
     allocate_focus_hourly_chargeback,
@@ -289,7 +288,7 @@ def _evaluate_bundle(
             sampling_strata=bundle.sampling_strata or None,
             rubric_id=bundle.rubric_id,
         )
-        precomputed_hourly = [_mapping_to_hourly_row(r) for r in raw_hourly]
+        precomputed_hourly = [mapping_to_hourly_row(r) for r in raw_hourly]
     else:
         summaries = active_backend.evaluate_traces(
             spans=bundle.spans,
@@ -313,13 +312,16 @@ def _evaluate_bundle(
         None,
     )
     if ac2 is None:
-        ac2 = next((s.gwet_ac2 for s in summaries.values() if s.gwet_ac2 is not None), None)
-    if ac2 is None and bundle.sme_ordinal_pairs_by_app:
-        first_pairs = next(iter(bundle.sme_ordinal_pairs_by_app.values()))
-        ac2 = compute_gwet_ac2(
-            [h for h, _ in first_pairs],
-            [j for _, j in first_pairs],
+        ac2 = next(
+            (
+                s.gwet_ac2
+                for s in summaries.values()
+                if s.passes_irr_gate is False and s.gwet_ac2 is not None
+            ),
+            None,
         )
+    if ac2 is None:
+        ac2 = next((s.gwet_ac2 for s in summaries.values() if s.gwet_ac2 is not None), None)
 
     if dynamic_finops:
         eval_roi = _derive_dynamic_eval_roi(bundle, summaries)

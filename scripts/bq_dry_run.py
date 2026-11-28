@@ -71,6 +71,8 @@ def qualify_project_datasets(  # noqa: PLR0913
         .replace("${PLATFORM_TRACES_DATASET_ID}", "platform_traces")
         .replace("${PLATFORM_TRACES_TABLE_ID}", "_AllSpans")
         .replace("${LOGS_DATASET_ID}", "obs_logs")
+        .replace("${PLATFORM_LOGS_DATASET_ID}", "platform_logs")
+        .replace("${PLATFORM_LOGS_TABLE_ID}", "_AllLogs")
         .replace("${READ_MARGIN_MINUTES}", "60")
         .replace("${SETTLE_MINUTES}", "5")
         .replace("${OUTCOME_LOOKBACK_DAYS}", "30")

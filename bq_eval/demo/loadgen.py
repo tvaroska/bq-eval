@@ -286,8 +286,8 @@ def render_loadgen_markdown_report(report: TimeShiftLoadgenReport) -> str:
 | Evaluation Stage & Slice | BigQuery SQL Filter on `v_step2_all_trace_rubric_prompts` | Local Preview Count (SHA-256 Proxy) |
 | :--- | :--- | ---: |
 | **Step 2A — Full Trace Eval (`100%`)** | *(No sample filter)* | `{report.total_traces:,}` |
-| **Step 2B — Default `10%` Sample** | `AND MOD(ABS(FARM_FINGERPRINT(trace_id)), 100) < 10` | `{report.sample_10pct_traces:,}` |
-| **Step 2.5 — Custom `5%` Sample (Skill)** | `AND MOD(ABS(FARM_FINGERPRINT(trace_id)), 100) < 5` | `{report.sample_5pct_traces:,}` |
+| **Step 2B — Default `10%` Sample** | `AND ABS(MOD(FARM_FINGERPRINT(trace_id), 100)) < 10` | `{report.sample_10pct_traces:,}` |
+| **Step 2.5 — Custom `5%` Sample (Skill)** | `AND ABS(MOD(FARM_FINGERPRINT(trace_id), 100)) < 5` | `{report.sample_5pct_traces:,}` |
 | **Step 2.5 — Only Last `1 Hour` of Traces (Skill)** | `AND trace_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)` | `{report.last_1h_traces:,}` |
 | **Step 2.5 — Combined (`5%` of Last `1 Hour`)** | `INTERVAL 1 HOUR AND FARM_FINGERPRINT < 5` | `{report.last_1h_and_5pct_traces:,}` |
 

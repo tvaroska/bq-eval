@@ -42,7 +42,8 @@ def sqlite_table_name(raw_name: str) -> str:
     return f"{dataset}__{obj}" if dataset else obj
 
 
-def _extract_table_parts(table_node: exp.Table) -> tuple[str | None, str] | None:
+def extract_table_parts(table_node: exp.Table) -> tuple[str | None, str] | None:
+    """Extract `(dataset, object_name)` from a `sqlglot` Table node."""
     if isinstance(table_node.this, exp.Anonymous):
         return None
     parts: list[str] = []
@@ -67,7 +68,7 @@ class _ScopeBindings:
     unnest_offsets: Mapping[str, str] = ()  # type: ignore[assignment]
 
 
-_EMPTY_SCOPE = _ScopeBindings(frozenset(), {}, {}, frozenset(), {})
+EMPTY_SCOPE = _ScopeBindings(frozenset(), {}, {}, frozenset(), {})
 
 
 def _merge_scope(outer: _ScopeBindings, local: _ScopeBindings) -> _ScopeBindings:
@@ -96,7 +97,7 @@ def _rewrite_table_node(
 ) -> exp.Table:
     if isinstance(node.this, exp.Anonymous):
         return node
-    parts = _extract_table_parts(node)
+    parts = extract_table_parts(node)
     if parts is None:
         return node
     dataset, obj = parts
@@ -189,13 +190,14 @@ def _rewrite_tables_scoped(
     return node
 
 
-def _rewrite_qualified_tables(
+def rewrite_qualified_tables(
     ast_node: exp.Expr,
     *,
     qualify_datasets: bool,
     default_dataset: str | None = None,
     preserved_tables: frozenset[str] = frozenset(),
 ) -> tuple[exp.Expr, dict[str, tuple[str | None, str]]]:
+    """Flatten qualified BigQuery table references into SQLite `dataset__table` identifiers."""
     flat_to_original: dict[str, tuple[str | None, str]] = {}
     rewritten = _rewrite_tables_scoped(
         ast_node.copy(),
@@ -359,7 +361,7 @@ def _rewrite_dotted_path(parts: list[str], *, scope: _ScopeBindings) -> exp.Expr
 def _rewrite_from_or_join_source(
     source: exp.Expr,
     *,
-    scope: _ScopeBindings = _EMPTY_SCOPE,
+    scope: _ScopeBindings = EMPTY_SCOPE,
     flat_to_original: Mapping[str, tuple[str | None, str]],
 ) -> exp.Expr:
     if isinstance(source, exp.Unnest):
@@ -378,14 +380,14 @@ def _rewrite_from_or_join_source(
             "this",
             _rewrite_struct_paths_in_place(
                 source.this,
-                scope=_EMPTY_SCOPE,
+                scope=EMPTY_SCOPE,
                 flat_to_original=flat_to_original,
             ),
         )
         return source
     return _rewrite_struct_paths_in_place(
         source,
-        scope=_EMPTY_SCOPE,
+        scope=EMPTY_SCOPE,
         flat_to_original=flat_to_original,
     )
 
@@ -462,7 +464,7 @@ def _rewrite_select_struct_paths(
                 key,
                 _rewrite_struct_paths_in_place(
                     value,
-                    scope=_EMPTY_SCOPE,
+                    scope=EMPTY_SCOPE,
                     flat_to_original=flat_to_original,
                 ),
             )
@@ -543,7 +545,7 @@ def _rewrite_select_struct_paths(
 def _rewrite_struct_paths_in_place(
     node: exp.Expr,
     *,
-    scope: _ScopeBindings = _EMPTY_SCOPE,
+    scope: _ScopeBindings = EMPTY_SCOPE,
     flat_to_original: Mapping[str, tuple[str | None, str]] | None = None,
 ) -> exp.Expr:
     orig_map: Mapping[str, tuple[str | None, str]] = flat_to_original or {}
@@ -582,7 +584,7 @@ def _rewrite_struct_paths_in_place(
             flat_to_original=orig_map,
         )
     for key, value in list(node.args.items()):
-        child_scope = _EMPTY_SCOPE if key == "with_" else scope
+        child_scope = EMPTY_SCOPE if key == "with_" else scope
         node.set(
             key,
             _rewrite_struct_child(
@@ -594,12 +596,13 @@ def _rewrite_struct_paths_in_place(
     return node
 
 
-def _rewrite_struct_paths(
+def rewrite_struct_paths(
     node: exp.Expr,
     *,
-    scope: _ScopeBindings = _EMPTY_SCOPE,
+    scope: _ScopeBindings = EMPTY_SCOPE,
     flat_to_original: Mapping[str, tuple[str | None, str]] | None = None,
 ) -> exp.Expr:
+    """Rewrite nested BigQuery STRUCT dot-paths and UNNEST aliases for SQLite."""
     return _rewrite_struct_paths_in_place(
         node.copy(),
         scope=scope,

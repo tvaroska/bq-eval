@@ -1,5 +1,5 @@
 {
-  "checked": 114,
+  "checked": 115,
   "generated_statements": [
     "build_ai_generate_table_judge_sql",
     "build_ai_evaluate_agent_sql"
@@ -98,9 +98,9 @@
       "total": 3
     },
     "silver/reference.sql": {
-      "checked": 5,
-      "skipped": 4,
-      "total": 9
+      "checked": 6,
+      "skipped": 5,
+      "total": 11
     },
     "silver/shape3.sql": {
       "checked": 0,
@@ -153,7 +153,9 @@
     "CREATE FUNCTION",
     "CREATE OR REPLACE PROCEDURE",
     "CREATE PROCEDURE",
+    "CREATE OR REPLACE ROW ACCESS POLICY",
+    "CREATE ROW ACCESS POLICY",
     "ALTER TABLE"
   ],
-  "skipped": 23
+  "skipped": 24
 }

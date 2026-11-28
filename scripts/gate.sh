@@ -31,21 +31,36 @@ fi
 
 uv run --no-sync ruff format --check --no-cache bq_eval tests examples scripts
 uv run --no-sync ruff check --no-cache bq_eval tests examples scripts
-uv run --no-sync mypy --strict --cache-dir=/tmp/top3-mypy-bq-eval bq_eval tests examples scripts
+uv run --no-sync mypy --strict --cache-dir=.mypy_cache bq_eval tests examples scripts
 uv run --no-sync pytest -p no:cacheprovider -v -rs "$@"
 
 if [[ $# -eq 0 ]]; then
+  if command -v node >/dev/null 2>&1; then
+    node scripts/verify_jcs_js_parity.mjs | grep -q '"PASS"'
+  else
+    echo "NOTE: node not found on PATH; skipping scripts/verify_jcs_js_parity.mjs (covered by Cloud Build jcs-js-v8-parity)."
+  fi
   RUN_TMP="$(mktemp -d /tmp/bq_eval_gate.XXXXXX)"
   trap 'rm -rf "${RUN_TMP}"' EXIT
-  uv run --no-sync bq-eval demo --html-out "${RUN_TMP}/scorecard.html" >/dev/null
-  uv run --no-sync bq-eval loadgen --replicas 5 --last-hour-replicas 2 --jsonl-out "${RUN_TMP}/loadgen_jsonl" >/dev/null
-  uv run --no-sync bq-eval judge-sql --project-id demo-proj >/dev/null
-  uv run --no-sync bq-eval judge-sql --engine evaluate-agent --project-id demo-proj >/dev/null
-  uv run --no-sync bq-eval bootstrap --mode silver --project-id demo-proj >/dev/null
-  uv run --no-sync bq-eval bootstrap --mode gold --project-id demo-proj >/dev/null
-  uv run --no-sync bq-eval capacity-export --corpus m2-live >/dev/null
-  uv run --no-sync python -m bq_eval.runner.engine.loader --manifest tests/fixtures/silver/manifest.json --max-seconds 5.0 >/dev/null
+  uv run --no-sync bq-eval demo --html-out "${RUN_TMP}/scorecard.html" > "${RUN_TMP}/demo.md"
+  grep -q "Calibration Status" "${RUN_TMP}/demo.md" && test -s "${RUN_TMP}/scorecard.html"
+  uv run --no-sync bq-eval loadgen --replicas 5 --last-hour-replicas 2 --jsonl-out "${RUN_TMP}/loadgen_jsonl" > "${RUN_TMP}/loadgen.md"
+  grep -q "Exported time-shifted JSONL files" "${RUN_TMP}/loadgen.md"
+  uv run --no-sync bq-eval judge-sql --project-id demo-proj > "${RUN_TMP}/judge_gen.sql"
+  grep -q "AI.GENERATE_TABLE" "${RUN_TMP}/judge_gen.sql"
+  uv run --no-sync bq-eval judge-sql --engine evaluate-agent --project-id demo-proj > "${RUN_TMP}/judge_ea.sql"
+  grep -q "AI.EVALUATE_AGENT" "${RUN_TMP}/judge_ea.sql"
+  uv run --no-sync bq-eval bootstrap --mode silver --project-id demo-proj > "${RUN_TMP}/boot_silver.md"
+  grep -q "PASS" "${RUN_TMP}/boot_silver.md"
+  uv run --no-sync bq-eval bootstrap --mode gold --project-id demo-proj > "${RUN_TMP}/boot_gold.md"
+  grep -q "PASS" "${RUN_TMP}/boot_gold.md"
+  uv run --no-sync bq-eval capacity-export --corpus m2-live > "${RUN_TMP}/capacity.json"
+  grep -q '"three_pool_chargeback"' "${RUN_TMP}/capacity.json"
+  uv run --no-sync python -m bq_eval.runner.engine.loader --manifest tests/fixtures/silver/manifest.json --max-seconds 5.0 > "${RUN_TMP}/loader.json"
+  grep -q '"span_count"' "${RUN_TMP}/loader.json"
   printf '{"apphub_application_id":"kyc-app","final_response":"ok","judge_ordinal_score":4,"retrieved_context":"ctx","trace_id":"tr-1","user_prompt":"verify"}\n' > "${RUN_TMP}/sme_seed.jsonl"
-  uv run --no-sync python scripts/blind_sme_kit.py export --traces-jsonl "${RUN_TMP}/sme_seed.jsonl" --out-dir "${RUN_TMP}/blind_pack" --sealed-key-out "${RUN_TMP}/sealed_key.json" --min-cases 1 >/dev/null
-  uv run --no-sync python examples/run_showcase_demo.py >/dev/null
+  uv run --no-sync python scripts/blind_sme_kit.py export --traces-jsonl "${RUN_TMP}/sme_seed.jsonl" --out-dir "${RUN_TMP}/blind_pack" --sealed-key-out "${RUN_TMP}/sealed_key.json" --min-cases 1 > "${RUN_TMP}/blind_export.json"
+  grep -q '"sealed_key_sha256"' "${RUN_TMP}/blind_export.json" && test -s "${RUN_TMP}/sealed_key.json"
+  uv run --no-sync python examples/run_showcase_demo.py > "${RUN_TMP}/showcase.out"
+  grep -q "Generated self-contained HTML scorecard" "${RUN_TMP}/showcase.out"
 fi

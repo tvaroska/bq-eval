@@ -16,6 +16,7 @@ __all__ = [
     "build_ai_evaluate_agent_sql",
     "build_ai_generate_table_judge_sql",
     "escape_sql_xml_expr",
+    "validate_sql_identifier",
 ]
 
 _COLUMN_EXPR_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$")
@@ -34,7 +35,8 @@ def escape_sql_xml_expr(column_expr: str) -> str:
     )
 
 
-def _validate_sql_identifier(value: str, field_name: str, *, allow_hyphen: bool = False) -> str:
+def validate_sql_identifier(value: str, field_name: str, *, allow_hyphen: bool = False) -> str:
+    """Validate a BigQuery project, dataset, view, or rubric SQL identifier against injection."""
     cleaned = value.strip()
     pattern = r"[a-zA-Z0-9_-]+" if allow_hyphen else r"[a-zA-Z0-9_]+"
     if not cleaned or not re.fullmatch(pattern, cleaned):
@@ -116,12 +118,12 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
     include_healthy_slow_in_tail: bool = True,
 ) -> str:
     """Build deterministic Gold `AI.GENERATE_TABLE` SQL query over Silver `trace_payloads`."""
-    valid_project = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
-    valid_dataset = _validate_sql_identifier(dataset_id, "dataset_id")
-    valid_restricted = _validate_sql_identifier(
+    valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    valid_dataset = validate_sql_identifier(dataset_id, "dataset_id")
+    valid_restricted = validate_sql_identifier(
         silver_restricted_dataset, "silver_restricted_dataset"
     )
-    valid_ref = _validate_sql_identifier(silver_ref_dataset, "silver_ref_dataset")
+    valid_ref = validate_sql_identifier(silver_ref_dataset, "silver_ref_dataset")
     valid_policy_sha256 = _validate_policy_sha256(policy_sha256)
     valid_clauses_csv = _validate_amended_clause_ids(amended_clause_ids)
     if rubric_id not in CANONICAL_RUBRICS:
@@ -186,7 +188,7 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
         else loop_or_error_tail_expr
     )
     canary_expr = (
-        f"MOD(ABS(FARM_FINGERPRINT(CONCAT('{valid_canary_salt}:', t.trace_id))), 100) < "
+        f"ABS(MOD(FARM_FINGERPRINT(CONCAT('{valid_canary_salt}:', t.trace_id)), 100)) < "
         f"{canary_sample_pct}"
     )
     stratum_cases: list[str] = []
@@ -377,9 +379,9 @@ def build_ai_evaluate_agent_sql(  # noqa: PLR0913
     canary_salt: str | None = None,
 ) -> str:
     """Build Preview `AI.EVALUATE_AGENT` SQL query over Silver-backed `v_eval_agent_turns`."""
-    valid_project = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
-    valid_dataset = _validate_sql_identifier(dataset_id, "dataset_id")
-    valid_view = _validate_sql_identifier(eval_view, "eval_view")
+    valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    valid_dataset = validate_sql_identifier(dataset_id, "dataset_id")
+    valid_view = validate_sql_identifier(eval_view, "eval_view")
     if not managed_metrics:
         raise ValueError("At least one managed metric is required.")
     unknown = [m for m in managed_metrics if m not in MANAGED_EVALUATE_AGENT_METRICS]
@@ -398,7 +400,7 @@ def build_ai_evaluate_agent_sql(  # noqa: PLR0913
         preds: list[str] = []
         if canary_sample_pct < 100:
             preds.append(
-                f"MOD(ABS(FARM_FINGERPRINT(CONCAT('{valid_canary_salt}:', {trace_col}))), 100) < "
+                f"ABS(MOD(FARM_FINGERPRINT(CONCAT('{valid_canary_salt}:', {trace_col})), 100)) < "
                 f"{canary_sample_pct}"
             )
         if valid_run_id:

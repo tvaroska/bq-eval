@@ -148,6 +148,7 @@ def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTe
     runner.load_rows("obs_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
     runner.load_rows("platform_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
     runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
+    runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
     runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
     for rel in boot_files:
         runner.register_silver_file(sql_dir / rel, params=_TEMPLATE_PARAMS)
@@ -761,8 +762,10 @@ def populate_runner_from_spans(
         sla_latency_ms=sla_latency_ms,
     )
     runner.load_rows("obs_traces._AllSpans", bronze_spans, extra_columns=BRONZE_SPAN_EXTRA_COLS)
-    if bronze_logs:
-        runner.load_rows("obs_logs._AllLogs", bronze_logs, extra_columns=BRONZE_LOG_EXTRA_COLS)
+    obs_logs = [row for row in bronze_logs if row.get("log_id") != "inference_request"]
+    platform_logs = [row for row in bronze_logs if row.get("log_id") == "inference_request"]
+    runner.load_rows("obs_logs._AllLogs", obs_logs, extra_columns=BRONZE_LOG_EXTRA_COLS)
+    runner.load_rows("platform_logs._AllLogs", platform_logs, extra_columns=BRONZE_LOG_EXTRA_COLS)
     if app_rows:
         runner.load_rows("silver_ref.app_registry", app_rows, append=True)
     _seed_runner_skills_and_tools(runner, spans)

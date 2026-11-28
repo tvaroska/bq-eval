@@ -14,7 +14,7 @@ from bq_eval.core.contract.results import (
     SQLTraceEvalSummary,
 )
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS
-from bq_eval.core.engine.ports import _mapping_to_summary
+from bq_eval.core.engine.ports import mapping_to_summary
 from bq_eval.core.engine.sql_eval import build_ai_generate_table_judge_sql
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import (
@@ -345,6 +345,20 @@ def _build_offline_eval_rows(
     return eval_rows
 
 
+def _select_summaries_for_rubric(
+    all_res: Mapping[tuple[str, str], SQLTraceEvalSummary],
+    rubric_id: str,
+) -> dict[str, SQLTraceEvalSummary]:
+    """Select exact-rubric summaries and allow fallback only for `UNJUDGED` placeholders."""
+    selected: dict[str, SQLTraceEvalSummary] = {}
+    for (app_id, rub), summary in all_res.items():
+        if rub == rubric_id:
+            selected[app_id] = summary
+        elif app_id not in selected and summary.calibration_status == "UNJUDGED":
+            selected[app_id] = summary.model_copy(update={"rubric_id": rubric_id})
+    return selected
+
+
 class OfflineEvalBackend:
     """In-memory Silver + Gold BigQuery SQL evaluation adapter (`bq_eval.runner`)."""
 
@@ -432,7 +446,7 @@ class OfflineEvalBackend:
             )
             out: dict[tuple[str, str], SQLTraceEvalSummary] = {}
             for r in raw_rows:
-                summary = _mapping_to_summary(r)
+                summary = mapping_to_summary(r)
                 if summary.calibration_status == "UNJUDGED" and rubric_id != summary.rubric_id:
                     summary = summary.model_copy(update={"rubric_id": rubric_id})
                 out[(summary.apphub_application_id, summary.rubric_id)] = summary
@@ -507,11 +521,7 @@ class OfflineEvalBackend:
             bq_query_jobs=bq_query_jobs,
             include_burndown=True,
         )
-        selected: dict[str, SQLTraceEvalSummary] = {}
-        for (app_id, rub), summary in all_res.items():
-            if rub == rubric_id or app_id not in selected:
-                selected[app_id] = summary
-        return selected, hourly_rows
+        return _select_summaries_for_rubric(all_res, rubric_id), hourly_rows
 
     def evaluate_traces(  # noqa: PLR0913
         self,
@@ -545,11 +555,7 @@ class OfflineEvalBackend:
             sla_latency_ms=sla_latency_ms,
             bq_query_jobs=bq_query_jobs,
         )
-        selected: dict[str, SQLTraceEvalSummary] = {}
-        for (app_id, rub), summary in all_res.items():
-            if rub == rubric_id or app_id not in selected:
-                selected[app_id] = summary
-        return selected
+        return _select_summaries_for_rubric(all_res, rubric_id)
 
     def evaluate_hourly_burndown_dicts(
         self,

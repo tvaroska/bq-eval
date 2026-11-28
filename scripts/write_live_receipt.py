@@ -68,6 +68,8 @@ def current_git_commit_sha(repo_root: Path = REPO_ROOT) -> str:
 def _validate_bootstrap_section(
     payload: Mapping[str, object],
     project_id: str,
+    *,
+    require_current_counts: bool = False,
 ) -> list[str]:
     boot = payload.get("bootstrap_gold_mode")
     if not isinstance(boot, Mapping):
@@ -75,11 +77,22 @@ def _validate_bootstrap_section(
     errors: list[str] = []
     if boot.get("apply_passed") is not True or boot.get("dry_run_passed") is not True:
         errors.append("bootstrap_gold_mode.apply_passed and dry_run_passed must both be true.")
-    for key, expected_val in compute_offline_bootstrap_counts(project_id=project_id).items():
-        if boot.get(key) != expected_val:
+    current = compute_offline_bootstrap_counts(project_id=project_id)
+    for key, expected_val in current.items():
+        actual = boot.get(key)
+        if not isinstance(actual, int) or isinstance(actual, bool) or actual <= 0:
+            errors.append(f"bootstrap_gold_mode.{key}: expected positive int, got {actual!r}")
+        elif require_current_counts and actual != expected_val:
+            errors.append(f"bootstrap_gold_mode.{key}: expected {expected_val}, got {actual!r}")
+        elif actual > expected_val:
             errors.append(
-                f"bootstrap_gold_mode.{key}: expected {expected_val}, got {boot.get(key)!r}"
+                f"bootstrap_gold_mode.{key}: recorded {actual} exceeds offline {expected_val}"
             )
+    chk = boot.get("statements_checkable")
+    skp = boot.get("statements_skipped")
+    tot = boot.get("statements_total")
+    if isinstance(chk, int) and isinstance(skp, int) and isinstance(tot, int) and chk + skp != tot:
+        errors.append(f"bootstrap_gold_mode totals inconsistent: {chk} + {skp} != {tot}")
     return errors
 
 
@@ -111,9 +124,12 @@ def validate_live_receipt_payload(
     payload: Mapping[str, object],
     *,
     project_id: str = "showcase-project",
+    require_current_counts: bool = False,
 ) -> list[str]:
     """Validate recomputable offline counts and structural live-capture invariants on a receipt."""
-    errors = _validate_bootstrap_section(payload, project_id)
+    errors = _validate_bootstrap_section(
+        payload, project_id, require_current_counts=require_current_counts
+    )
     errors.extend(_validate_isolation_section(payload))
     tvfs = payload.get("silver_tvf_uncached_live")
     if not isinstance(tvfs, Mapping):
@@ -156,7 +172,7 @@ def write_receipt_and_checksums(
     sha256sums_path: Path = SHA256SUMS_PATH,
 ) -> str:
     """Write canonical JSON receipt and refresh its entry in `SHA256SUMS`, returning SHA-256 hex."""
-    errors = validate_live_receipt_payload(payload)
+    errors = validate_live_receipt_payload(payload, require_current_counts=True)
     if errors:
         raise ValueError("Refusing to write invalid receipt: " + "; ".join(errors))
     rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
@@ -183,8 +199,9 @@ def write_receipt_and_checksums(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--receipt", type=Path, default=RECEIPT_PATH)
-    parser.add_argument("--verify", action="store_true", help="Verify existing receipt offline.")
-    parser.add_argument("--live-input", type=Path, default=None)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true", help="Verify existing receipt offline.")
+    mode.add_argument("--live-input", type=Path, default=None)
     parser.add_argument("--commit-sha", type=str, default=None)
     args = parser.parse_args(argv)
 
@@ -201,7 +218,19 @@ def main(argv: list[str] | None = None) -> int:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
         return 1
-    print(json.dumps({"status": "PASS", "counts": compute_offline_bootstrap_counts()}))
+    current_counts = compute_offline_bootstrap_counts()
+    raw_boot = payload.get("bootstrap_gold_mode")
+    recorded_tot = raw_boot.get("statements_total") if isinstance(raw_boot, Mapping) else None
+    summary: dict[str, object] = {
+        "status": "PASS",
+        "counts": current_counts,
+        "live_receipt_counts": raw_boot,
+    }
+    if isinstance(recorded_tot, int) and recorded_tot < current_counts["statements_total"]:
+        summary["pending_live_reprobe_statements"] = (
+            current_counts["statements_total"] - recorded_tot
+        )
+    print(json.dumps(summary))
     return 0
 
 

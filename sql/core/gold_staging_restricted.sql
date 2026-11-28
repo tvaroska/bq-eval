@@ -3,9 +3,7 @@
 -- populated by Restricted SA from `silver_restricted` and read via 2-hop Authorized Views in `agent_eval`.
 
 CREATE SCHEMA IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}`
-OPTIONS (
-  description = 'Hidden trace/outcome-grain Gold staging tables accessed exclusively via Authorized Views in agent_eval.'
-);
+OPTIONS (description = 'Hidden trace/outcome-grain Gold staging tables accessed exclusively via Authorized Views in agent_eval.');
 
 CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` (
   trace_id STRING NOT NULL, apphub_application_id STRING NOT NULL, business_unit STRING, tenant_id STRING,
@@ -42,26 +40,11 @@ BEGIN
   DECLARE v_now TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
 
   -- Read restricted Silver TVFs once into session TEMP TABLEs so downstream writes never re-scan Bronze.
-  CREATE OR REPLACE TEMP TABLE _tmp_te AS
-  SELECT *
-  FROM `agent_eval.gold_trace_sql_evaluation`(p_from_time, p_to_time);
-
-  CREATE OR REPLACE TEMP TABLE _tmp_tr_tenant AS
-  SELECT trace_id, business_unit AS raw_business_unit, tenant_id
-  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(p_from_time, p_to_time);
-
+  CREATE OR REPLACE TEMP TABLE _tmp_te AS SELECT * FROM `agent_eval.gold_trace_sql_evaluation`(p_from_time, p_to_time);
+  CREATE OR REPLACE TEMP TABLE _tmp_tr_tenant AS SELECT trace_id, business_unit AS raw_business_unit, tenant_id FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(p_from_time, p_to_time);
   CREATE OR REPLACE TEMP TABLE _tmp_tp AS
-  SELECT
-    trace_id,
-    previous_interaction_id,
-    COALESCE(TO_JSON_STRING(prior_history), '') IN ('', 'null') AS empty_prior_history,
-    NOT (
-      COALESCE(turn_prompt_read_whole, TRUE)
-      AND COALESCE(turn_context_read_whole, TRUE)
-      AND COALESCE(turn_output_read_whole, TRUE)
-      AND COALESCE(step_outputs_read_whole, TRUE)
-      AND (previous_interaction_id IS NOT NULL OR COALESCE(prior_history_read_whole, TRUE))
-    ) AS payload_read_incomplete
+  SELECT trace_id, previous_interaction_id, COALESCE(TO_JSON_STRING(prior_history), '') IN ('', 'null') AS empty_prior_history,
+    NOT (COALESCE(turn_prompt_read_whole, TRUE) AND COALESCE(turn_context_read_whole, TRUE) AND COALESCE(turn_output_read_whole, TRUE) AND COALESCE(step_outputs_read_whole, TRUE) AND (previous_interaction_id IS NOT NULL OR COALESCE(prior_history_read_whole, TRUE))) AS payload_read_incomplete
   FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.trace_payloads`(p_from_time, p_to_time);
 
   CREATE OR REPLACE TEMP TABLE _tmp_prior_tp AS
@@ -77,9 +60,12 @@ BEGIN
 
   BEGIN TRANSACTION;
     DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
-    WHERE trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-      AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-      AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_te);
+    WHERE (trace_start_time >= p_from_time AND trace_start_time < p_to_time)
+       OR (
+         trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+         AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+         AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_te)
+       );
 
     INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` (
       trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
@@ -157,7 +143,8 @@ BEGIN
 
   BEGIN TRANSACTION;
     DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes`
-    WHERE outcome_id IN (SELECT outcome_id FROM _tmp_outcomes);
+    WHERE (activity_time >= p_from_time AND activity_time < p_to_time)
+       OR outcome_id IN (SELECT outcome_id FROM _tmp_outcomes);
 
     INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes` (
       outcome_id, apphub_application_id, business_unit, tenant_id, outcome_status,

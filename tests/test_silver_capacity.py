@@ -212,7 +212,7 @@ def test_reconciliation_uses_span_tokens() -> None:
             append=False,
         )
         runner.load_rows(
-            "obs_logs._AllLogs",
+            "platform_logs._AllLogs",
             [
                 {
                     "insert_id": "gw-rec-1",
@@ -368,7 +368,7 @@ def test_last_of_eleven_attempts_wins() -> None:
             }
             for idx in range(1, 12)
         ]
-        runner.load_rows("obs_logs._AllLogs", gw_rows, append=True)
+        runner.load_rows("platform_logs._AllLogs", gw_rows, append=True)
         cost_row = runner.query(
             "SELECT serving_traffic_type, gateway_failover_attempts "
             "FROM `agent_eval.gold_call_costs`(TIMESTAMP '2026-11-21 09:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
@@ -405,3 +405,214 @@ def test_last_of_eleven_attempts_wins() -> None:
         assert probe["asc_joined"] == "m1,m2,m10,m10_b"
         assert probe["desc_joined"] == "m10,m10_b,m2,m1"
         assert json.loads(str(probe["json_desc"])) == ["m10", "m10_b", "m2", "m1"]
+
+
+def test_requests_margin() -> None:
+    """`S-37`: `requests` reads only platform logs, applies `${READ_MARGIN_MINUTES}`, and separates unindexed attempts."""
+    from bq_eval.runner.engine.bronze_bridge import BRONZE_LOG_EXTRA_COLS, open_silver_gold_runner
+
+    with open_silver_gold_runner(
+        RunnerConfig(
+            current_date_utc="2026-11-21",
+            current_timestamp_utc="2026-11-21T14:00:00+00:00",
+            default_dataset="agent_eval",
+        )
+    ) as runner:
+        runner.load_rows(
+            "silver_ref.app_registry",
+            [
+                {
+                    "app_id": "s37-app",
+                    "service_name": "s37-app-svc",
+                    "environment": "prod",
+                    "business_unit": "retail",
+                    "risk_tier": "RL-3b",
+                    "payload_profile": "full",
+                    "sampling_mode": "full",
+                    "allowed_landing_places": '["obs_traces._AllSpans"]',
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+            ],
+            append=True,
+        )
+        runner.load_rows(
+            "obs_traces._AllSpans",
+            [
+                _cap_bronze_span(
+                    "tr-s37-edge",
+                    "sp-s37-edge",
+                    "s37-app",
+                    "2026-11-21T10:59:55+00:00",
+                    "2026-11-21T11:00:12+00:00",
+                    input_tokens=1_000,
+                    output_tokens=100,
+                    client_req_id="req-s37-edge",
+                ),
+                _cap_bronze_span(
+                    "tr-s37-spoof",
+                    "sp-s37-spoof",
+                    "s37-app",
+                    "2026-11-21T10:30:00+00:00",
+                    "2026-11-21T10:30:01+00:00",
+                    input_tokens=2_000,
+                    output_tokens=200,
+                    client_req_id="req-s37-spoof",
+                ),
+            ],
+            append=False,
+        )
+        # Untrusted shared obs_logs row must be completely ignored by `requests` and `gold_call_costs`.
+        runner.load_rows(
+            "obs_logs._AllLogs",
+            [
+                {
+                    "insert_id": "forged-obs-log-1",
+                    "timestamp": "2026-11-21T10:30:01+00:00",
+                    "receive_timestamp": "2026-11-21T10:30:01+00:00",
+                    "log_id": "inference_request",
+                    "log_name": "projects/showcase-project/logs/inference_request",
+                    "trace": "projects/showcase-project/traces/tr-s37-spoof",
+                    "span_id": "sp-s37-spoof",
+                    "labels": "{}",
+                    "json_payload": json.dumps(
+                        {
+                            "client_request_id": "req-s37-spoof",
+                            "attempt_index": 1,
+                            "trace_owner_app_id": "s37-app",
+                            "request_model": "gemini-3.8-flash",
+                            "response_model": "gemini-3.8-flash",
+                            "provider": "google",
+                            "serving_tier": "PRIORITY",
+                            "http_status_code": 200,
+                            "traffic_type": "optimize",
+                            "input_tokens": 999_000,
+                            "output_tokens": 99_000,
+                        }
+                    ),
+                }
+            ],
+            extra_columns=BRONZE_LOG_EXTRA_COLS,
+            append=False,
+        )
+        # Trusted platform_logs rows: post-to_time retry/late flush + missing attempt_index pair + dup redelivery.
+        runner.load_rows(
+            "platform_logs._AllLogs",
+            [
+                {
+                    "insert_id": "plat-edge-1",
+                    "timestamp": "2026-11-21T10:59:56+00:00",
+                    "receive_timestamp": "2026-11-21T10:59:56+00:00",
+                    "log_id": "inference_request",
+                    "log_name": "projects/showcase-project/logs/inference_request",
+                    "trace": "projects/showcase-project/traces/tr-s37-edge",
+                    "span_id": "sp-s37-edge",
+                    "labels": "{}",
+                    "json_payload": json.dumps(
+                        {
+                            "client_request_id": "req-s37-edge",
+                            "response_id": "resp-edge-a",
+                            "request_time": "2026-11-21T10:59:55+00:00",
+                            "trace_owner_app_id": "s37-app",
+                            "request_model": "gemini-3.8-flash",
+                            "response_model": "gemini-3.8-flash",
+                            "provider": "google",
+                            "serving_tier": "STANDARD",
+                            "http_status_code": 429,
+                            "input_tokens": 1_000,
+                            "output_tokens": 0,
+                        }
+                    ),
+                },
+                {
+                    "insert_id": "plat-edge-1-dup",
+                    "timestamp": "2026-11-21T10:59:56+00:00",
+                    "receive_timestamp": "2026-11-21T10:59:57+00:00",
+                    "log_id": "inference_request",
+                    "log_name": "projects/showcase-project/logs/inference_request",
+                    "trace": "projects/showcase-project/traces/tr-s37-edge",
+                    "span_id": "sp-s37-edge",
+                    "labels": "{}",
+                    "json_payload": json.dumps(
+                        {
+                            "client_request_id": "req-s37-edge",
+                            "response_id": "resp-edge-a",
+                            "request_time": "2026-11-21T10:59:55+00:00",
+                            "trace_owner_app_id": "s37-app",
+                            "request_model": "gemini-3.8-flash",
+                            "response_model": "gemini-3.8-flash",
+                            "provider": "google",
+                            "serving_tier": "STANDARD",
+                            "http_status_code": 429,
+                            "input_tokens": 1_000,
+                            "output_tokens": 0,
+                        }
+                    ),
+                },
+                {
+                    "insert_id": "plat-edge-2",
+                    "timestamp": "2026-11-21T11:00:12+00:00",
+                    "receive_timestamp": "2026-11-21T11:00:12+00:00",
+                    "log_id": "inference_request",
+                    "log_name": "projects/showcase-project/logs/inference_request",
+                    "trace": "projects/showcase-project/traces/tr-s37-edge",
+                    "span_id": "sp-s37-edge",
+                    "labels": "{}",
+                    "json_payload": json.dumps(
+                        {
+                            "client_request_id": "req-s37-edge",
+                            "response_id": "resp-edge-b",
+                            "request_time": "2026-11-21T11:00:10+00:00",
+                            "trace_owner_app_id": "s37-app",
+                            "request_model": "gemini-3.8-flash",
+                            "response_model": "gemini-3.8-flash",
+                            "provider": "google",
+                            "serving_tier": "PRIORITY",
+                            "http_status_code": 200,
+                            "traffic_type": "production_inference",
+                            "input_tokens": 1_000,
+                            "output_tokens": 100,
+                        }
+                    ),
+                },
+            ],
+            extra_columns=BRONZE_LOG_EXTRA_COLS,
+            append=False,
+        )
+
+        # Window [10:00, 11:00) captures both margin attempts without collapsing missing attempt_index.
+        win1 = runner.query(
+            "SELECT client_request_id, response_id, attempt_index, http_status_code, input_tokens "
+            "FROM `silver_open.requests`(TIMESTAMP '2026-11-21 10:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
+            "ORDER BY attempt_index ASC"
+        ).rows
+        assert len(win1) == 2
+        assert [int(str(r["attempt_index"])) for r in win1] == [1, 2]
+        assert [str(r["response_id"]) for r in win1] == ["resp-edge-a", "resp-edge-b"]
+
+        # Adjacent window [11:00, 12:00) does not double-count attempt 2.
+        win2 = runner.query(
+            "SELECT * FROM `silver_open.requests`(TIMESTAMP '2026-11-21 11:00:00 UTC', TIMESTAMP '2026-11-21 12:00:00 UTC')"
+        ).rows
+        assert win2 == ()
+
+        # Spoofed obs_logs row never replaces span tokens or marks traffic_type_attested = TRUE.
+        spoof_cost = runner.query(
+            "SELECT uncached_input_tokens, output_tokens, serving_traffic_type, traffic_type_attested "
+            "FROM `agent_eval.gold_call_costs`(TIMESTAMP '2026-11-21 10:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
+            "WHERE span_id = 'sp-s37-spoof'"
+        ).rows[0]
+        assert int(str(spoof_cost["uncached_input_tokens"])) == 2_000
+        assert int(str(spoof_cost["output_tokens"])) == 200
+        assert spoof_cost["serving_traffic_type"] == "STANDARD"
+        assert spoof_cost["traffic_type_attested"] is None
+
+        edge_cost = runner.query(
+            "SELECT COUNT(*) AS row_count, MAX(serving_traffic_type) AS serving_traffic_type, "
+            "MAX(gateway_failover_attempts) AS failovers "
+            "FROM `agent_eval.gold_call_costs`(TIMESTAMP '2026-11-21 10:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
+            "WHERE span_id = 'sp-s37-edge'"
+        ).rows[0]
+        assert int(str(edge_cost["row_count"])) == 1
+        assert edge_cost["serving_traffic_type"] == "PRIORITY"
+        assert int(str(edge_cost["failovers"])) == 1

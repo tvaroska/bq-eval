@@ -289,6 +289,7 @@ def build_silver_routine_authorizations(  # noqa: PLR0913
     traces_dataset_id: str = "obs_traces",
     platform_traces_dataset_id: str = "silver_internal",
     logs_dataset_id: str = "obs_logs",
+    platform_logs_dataset_id: str = "silver_internal",
     gold_dataset_id: str | None = None,
 ) -> dict[str, tuple[tuple[str, str, str], ...]]:
     """Return `{target_dataset: ((project_id, routine_dataset, routine_id), ...)}` for 2-hop TVF auth."""
@@ -343,10 +344,11 @@ def build_silver_routine_authorizations(  # noqa: PLR0913
     _add(platform_traces_dataset_id, (*internal_bronze_tvfs, *restricted_bronze_tvfs))
     _add(
         logs_dataset_id,
-        (
-            (project_id, silver_internal_dataset, "events_base"),
-            (project_id, silver_open_dataset, "requests"),
-        ),
+        ((project_id, silver_internal_dataset, "events_base"),),
+    )
+    _add(
+        platform_logs_dataset_id,
+        ((project_id, silver_open_dataset, "requests"),),
     )
     if gold_dataset_id is not None:
         gold_routines = (
@@ -397,6 +399,8 @@ def render_silver_params(  # noqa: PLR0913
     platform_traces_dataset_id: str = "silver_internal",
     platform_traces_table_id: str = "platform_spans",
     logs_dataset_id: str = "obs_logs",
+    platform_logs_dataset_id: str = "silver_internal",
+    platform_logs_table_id: str = "platform_logs",
     connection_id: str = "us.vertex_ai_connection",
     payload_bucket: str | None = None,
     shape3_prefix: str = "bq-eval/shape3/",
@@ -420,6 +424,8 @@ def render_silver_params(  # noqa: PLR0913
         ("platform_traces_dataset_id", platform_traces_dataset_id),
         ("platform_traces_table_id", platform_traces_table_id),
         ("logs_dataset_id", logs_dataset_id),
+        ("platform_logs_dataset_id", platform_logs_dataset_id),
+        ("platform_logs_table_id", platform_logs_table_id),
     ):
         if not _IDENT_RE.fullmatch(val.strip()):
             raise ValueError(f"Invalid {name}: {val!r}")
@@ -459,6 +465,8 @@ def render_silver_params(  # noqa: PLR0913
         "PLATFORM_TRACES_DATASET_ID": platform_traces_dataset_id.strip(),
         "PLATFORM_TRACES_TABLE_ID": platform_traces_table_id.strip(),
         "LOGS_DATASET_ID": logs_dataset_id.strip(),
+        "PLATFORM_LOGS_DATASET_ID": platform_logs_dataset_id.strip(),
+        "PLATFORM_LOGS_TABLE_ID": platform_logs_table_id.strip(),
         "CONNECTION_ID": connection_id.strip(),
         "PAYLOAD_BUCKET": (payload_bucket or project_id).strip(),
         "SHAPE3_PREFIX": clean_prefix,

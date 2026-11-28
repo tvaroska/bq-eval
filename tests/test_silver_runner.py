@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -605,3 +606,158 @@ def test_runner_struct_array_agg_unnest_and_byte_length() -> None:
                 "null_bytes": None,
             },
         )
+
+
+def test_bigquery_truth_table() -> None:
+    """`A-28`: Pin BigQuery scalar/aggregate/JSON/timestamp/QUALIFY dialect semantics and documented stand-ins."""
+    with OfflineSqlRunner(
+        RunnerConfig(current_date_utc="2026-11-25", session_user="alice@example.invalid")
+    ) as runner:
+        runner.load_rows(
+            "obs_traces.tt_rows",
+            [
+                {"k": 1, "grp": "a", "val": 10.0},
+                {"k": 2, "grp": "a", "val": 30.0},
+                {"k": 3, "grp": "a", "val": 20.0},
+            ],
+        )
+        truth = runner.query(
+            """
+            SELECT
+              DIV(-7, 2) AS div_neg,
+              MOD(-7, 2) AS mod_neg,
+              ABS(MOD(-9223372036854775808, 100)) AS mod_min_int64,
+              CAST(2.5 AS INT64) AS cast_pos_half,
+              CAST(-2.5 AS INT64) AS cast_neg_half,
+              SAFE_CAST(2.5 AS INT64) AS safe_pos_half,
+              SAFE_CAST(-2.5 AS INT64) AS safe_neg_half,
+              SAFE_CAST('1_000' AS INT64) AS underscore_int_null,
+              SAFE_CAST('12.3' AS INT64) AS decimal_int_null,
+              CAST('true' AS BOOL) AS cast_str_bool,
+              CAST(TRUE AS STRING) AS cast_bool_str,
+              CAST(FALSE AS STRING) AS cast_false_str,
+              SAFE_CAST('notabool' AS BOOL) AS safe_bad_bool,
+              REGEXP_CONTAINS(CAST(NULL AS STRING), r'x') AS regex_null_val,
+              REGEXP_CONTAINS('abc', CAST(NULL AS STRING)) AS regex_null_pat,
+              REGEXP_REPLACE('abc', r'[a-z]+', r'\\0') AS regex_repl_backref0,
+              ('Abc' LIKE 'a%') AS like_case_sensitive,
+              ('Abc' LIKE 'A%') AS like_exact_match,
+              TRIM('\\t\\n hi \\r') AS trim_unicode_ws,
+              LOWER('ÄÖÜ') AS lower_unicode,
+              FORMAT_TIMESTAMP('%E3S', TIMESTAMP '2026-11-25 10:11:45.123456 UTC') AS fmt_e3s,
+              TIMESTAMP_SUB(TIMESTAMP '2026-11-25 10:00:00 UTC', INTERVAL CAST(NULL AS INT64) HOUR) AS ts_sub_null,
+              TIMESTAMP_ADD(TIMESTAMP '2026-11-25 10:00:00 UTC', INTERVAL CAST(NULL AS INT64) MINUTE) AS ts_add_null,
+              EXTRACT(HOUR FROM TIMESTAMP '2026-11-25 14:30:45.123456 UTC') AS extract_hour,
+              EXTRACT(DAYOFWEEK FROM TIMESTAMP '2026-11-22 10:00:00 UTC') AS extract_sunday_dow,
+              SQRT(CAST(NULL AS FLOAT64)) AS sqrt_null,
+              SQRT(9.0) AS sqrt_nine,
+              JSON_VALUE('{"n":1e3}', '$.n') AS json_sci_int,
+              JSON_VALUE('{"a.b":"flat"}', '$.a.b') AS json_unquoted_dot_miss,
+              JSON_VALUE('{"a.b":"flat"}', '$."a.b"') AS json_quoted_dot_hit,
+              TO_JSON_STRING('abc') AS to_json_scalar_str,
+              TO_JSON_STRING(TRUE) AS to_json_bool,
+              TO_JSON_STRING(123) AS to_json_int,
+              TO_JSON_STRING(PARSE_JSON('{"x":1}')) AS to_json_obj,
+              SESSION_USER() AS runner_user
+            """
+        ).rows[0]
+        assert truth["div_neg"] == -3
+        assert truth["mod_neg"] == -1
+        assert truth["mod_min_int64"] == 8
+        assert truth["cast_pos_half"] == 3
+        assert truth["cast_neg_half"] == -3
+        assert truth["safe_pos_half"] == 3
+        assert truth["safe_neg_half"] == -3
+        assert truth["underscore_int_null"] is None
+        assert truth["decimal_int_null"] is None
+        assert truth["cast_str_bool"] == 1
+        assert truth["cast_bool_str"] == "true"
+        assert truth["cast_false_str"] == "false"
+        assert truth["safe_bad_bool"] is None
+        assert truth["regex_null_val"] is None
+        assert truth["regex_null_pat"] is None
+        assert truth["regex_repl_backref0"] == "abc"
+        assert truth["like_case_sensitive"] == 0
+        assert truth["like_exact_match"] == 1
+        assert truth["trim_unicode_ws"] == "hi"
+        assert truth["lower_unicode"] == "äöü"
+        assert truth["fmt_e3s"] == "45.123"
+        assert truth["ts_sub_null"] is None
+        assert truth["ts_add_null"] is None
+        assert truth["extract_hour"] == 14
+        assert truth["extract_sunday_dow"] == 1
+        assert truth["sqrt_null"] is None
+        assert float(str(truth["sqrt_nine"])) == 3.0
+        assert truth["json_sci_int"] == "1000"
+        assert truth["json_unquoted_dot_miss"] is None
+        assert truth["json_quoted_dot_hit"] == "flat"
+        assert truth["to_json_scalar_str"] == '"abc"'
+        assert truth["to_json_bool"] == "true"
+        assert truth["to_json_int"] == "123"
+        assert truth["to_json_obj"] == '{"x":1}'
+        assert truth["runner_user"] == "alice@example.invalid"
+
+        # COUNTIF on empty rows returns 0 and COUNTIF(...) OVER (...) works as a window function.
+        empty_countif = runner.query(
+            "SELECT COUNTIF(k > 100) AS c FROM `obs_traces.tt_rows` WHERE k < 0"
+        ).rows[0]
+        assert empty_countif["c"] == 0
+        win_countif = runner.query(
+            "SELECT k, COUNTIF(val >= 20.0) OVER (PARTITION BY grp) AS c "
+            "FROM `obs_traces.tt_rows` ORDER BY k"
+        ).rows
+        assert [int(str(r["c"])) for r in win_countif] == [2, 2, 2]
+
+
+def test_bigquery_qualify_standins_and_strict_casts() -> None:
+    """`A-28`: Pin `QUALIFY`+`ORDER BY`+`LIMIT`, stand-ins, strict `CAST` errors, and table-function inlining."""
+    with OfflineSqlRunner(
+        RunnerConfig(current_date_utc="2026-11-25", session_user="alice@example.invalid")
+    ) as runner:
+        runner.load_rows(
+            "obs_traces.tt_rows",
+            [
+                {"k": 1, "grp": "a", "val": 10.0},
+                {"k": 2, "grp": "a", "val": 30.0},
+                {"k": 3, "grp": "a", "val": 20.0},
+            ],
+        )
+        # QUALIFY + ORDER BY + LIMIT applies QUALIFY filter BEFORE ordering and LIMIT.
+        qualify_limit = runner.query(
+            """
+            SELECT k, val
+            FROM `obs_traces.tt_rows`
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY grp ORDER BY val DESC) <= 2
+            ORDER BY k ASC
+            LIMIT 1
+            """
+        ).rows
+        assert qualify_limit == ({"k": 2, "val": 30.0},)
+
+        # Documented offline stand-ins: deterministic SHA-256 FARM_FINGERPRINT, MAX for ANY_VALUE, nearest-rank APPROX_QUANTILES.
+        standins = runner.query(
+            """
+            SELECT
+              FARM_FINGERPRINT('seed') AS fp1,
+              FARM_FINGERPRINT('seed') AS fp2,
+              ANY_VALUE(k) AS any_val,
+              APPROX_QUANTILES(val, 100)[OFFSET(50)] AS p50
+            FROM `obs_traces.tt_rows`
+            """
+        ).rows[0]
+        assert isinstance(standins["fp1"], int) and standins["fp1"] == standins["fp2"]
+        assert standins["any_val"] == 3
+        assert standins["p50"] == 20.0
+
+        # CAST invalid inputs raise rather than silently coercing.
+        with pytest.raises(sqlite3.OperationalError):
+            runner.query("SELECT CAST('1_000' AS INT64)")
+        with pytest.raises(sqlite3.OperationalError):
+            runner.query("SELECT CAST('notabool' AS BOOL)")
+
+        # Private cross-module underscore imports inside runner/engine are gone.
+        runner.register_sql(
+            "CREATE OR REPLACE TABLE FUNCTION `obs_traces.fn_shadow`(k INT64) AS "
+            "(SELECT k + 10 AS v FROM `obs_traces.tt_rows`);"
+        )
+        assert len(runner.query("SELECT v FROM `obs_traces.fn_shadow`(99)").rows) == 3

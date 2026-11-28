@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -27,37 +28,98 @@ EXCLUDED_DIRS = {
     ".mypy_cache",
     ".venv",
 }
+BINARY_SUFFIXES = {
+    ".db",
+    ".gif",
+    ".gz",
+    ".ico",
+    ".jpeg",
+    ".jpg",
+    ".pdf",
+    ".png",
+    ".pyc",
+    ".sqlite",
+    ".tar",
+    ".whl",
+    ".woff",
+    ".woff2",
+    ".zip",
+}
 
-FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    (
-        "Hardcoded local home directory path",
-        re.compile(r"/usr/local/" + r"google/home|\.c\.googlers\.com"),
-    ),
-    ("File URI scheme", re.compile(r"file" + r":///")),
-    ("Internal Buganizer ID", re.compile(r"\bb/\d{6,}\b")),
-    (
-        "Internal shortlink",
-        re.compile(r"\bgo/(?!mod\b|sum\b|work\b|version\b|test\b|build\b|run\b)[a-zA-Z0-9_-]{3,}"),
-    ),
-    ("Internal monorepo path", re.compile(r"//depot/" + r"google3|\bgoogle3\b")),
-    (
-        "Cross-workspace local path",
-        re.compile(r"~/" + r"customers|~/notes|~/ideas|~/robotics|~/projects"),
-    ),
-]
+
+def _build_forbidden_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    patterns: list[tuple[str, re.Pattern[str]]] = [
+        (
+            "Hardcoded local home directory path",
+            re.compile(r"/usr/local/" + r"google/home|\.c\.googlers\.com"),
+        ),
+        (
+            "Workstation user directory path",
+            re.compile(r"(?:^|[\s'\"(\[])/(?:Users|home)/[A-Za-z0-9_.-]+"),
+        ),
+        ("File URI scheme", re.compile(r"file" + r":///")),
+        ("Internal Buganizer ID", re.compile(r"\bb/\d{5,}\b")),
+        ("Internal Critique CL link", re.compile(r"\bcl/\d{6,}\b")),
+        (
+            "Internal shortlink",
+            re.compile(
+                r"\bgo/(?!mod\b|sum\b|work\b|version\b|test\b|build\b|run\b)[a-zA-Z0-9_-]{3,}"
+            ),
+        ),
+        (
+            "Corporate email address",
+            re.compile(
+                r"[A-Za-z0-9_.+-]+@" + r"(?:[A-Za-z0-9-]+\.)*goo" + r"gle\.com\b", re.IGNORECASE
+            ),
+        ),
+        ("Internal monorepo path", re.compile(r"//depot/" + r"google3|\bgoo" + r"gle3\b")),
+        (
+            "Internal platform codename",
+            re.compile(r"\bagent" + r"space\b|\bgemini-[0-9.-]+-qcd\b", re.IGNORECASE),
+        ),
+        (
+            "Cross-workspace local path",
+            re.compile(r"~/" + r"customers|~/notes|~/ideas|~/robotics|~/projects"),
+        ),
+    ]
+    terms_file = Path.home() / ".config" / ("agent-" + "guard") / ("customer_" + "terms.txt")
+    if terms_file.is_file():
+        for raw in terms_file.read_text(encoding="utf-8").splitlines():
+            stripped = raw.strip()
+            if stripped and not stripped.startswith("#"):
+                patterns.append(("Air-gap blocklist pattern", re.compile(stripped, re.IGNORECASE)))
+    return patterns
+
+
+FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = _build_forbidden_patterns()
 
 
 def _iter_tracked_text_files() -> list[Path]:
+    rel_paths: list[Path] = []
+    if (REPO_ROOT / ".git").exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "-z"],  # noqa: S607
+            cwd=REPO_ROOT,
+            capture_output=True,
+            check=True,
+        )
+        for raw in proc.stdout.decode("utf-8", errors="ignore").split("\x00"):
+            if raw:
+                rel_paths.append(Path(raw))
+    else:
+        rel_paths = [p.relative_to(REPO_ROOT) for p in sorted(REPO_ROOT.rglob("*")) if p.is_file()]
+
     files: list[Path] = []
-    for path in sorted(REPO_ROOT.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(REPO_ROOT).parts
+    for rel in sorted(set(rel_paths)):
+        rel_parts = rel.parts
         if any(p.startswith(".") or p in EXCLUDED_DIRS for p in rel_parts):
             continue
         if rel_parts == ("tests", "test_repo_hygiene.py"):
             continue
-        if path.suffix.lower() in {".py", ".md", ".yaml", ".yml", ".toml", ".sql", ".json"}:
+        if rel.suffix.lower() in BINARY_SUFFIXES:
+            continue
+        path = REPO_ROOT / rel
+        if path.is_file():
             files.append(path)
     return files
 
@@ -91,16 +153,42 @@ def test_claude_md_symlink_and_spine_caps() -> None:
     assert ".env" in gitignore
 
 
+def _find_forbidden_matches(text: str) -> list[tuple[str, str]]:
+    hits: list[tuple[str, str]] = []
+    for label, pattern in FORBIDDEN_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            hits.append((label, match.group(0)))
+    return hits
+
+
 def test_zero_internal_customer_or_machine_path_leaks() -> None:
+    files = _iter_tracked_text_files()
+    assert any(p.suffix == ".jsonl" for p in files), "Expected tracked .jsonl files to be scanned"
     violations: list[str] = []
-    for fpath in _iter_tracked_text_files():
-        text = fpath.read_text(encoding="utf-8")
+    for fpath in files:
+        try:
+            text = fpath.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
         rel = fpath.relative_to(REPO_ROOT)
-        for label, pattern in FORBIDDEN_PATTERNS:
-            match = pattern.search(text)
-            if match:
-                violations.append(f"{rel}: {label} ({match.group(0)!r})")
+        for label, matched in _find_forbidden_matches(text):
+            violations.append(f"{rel}: {label} ({matched!r})")
     assert not violations, "Repository hygiene violations found:\n" + "\n".join(violations)
+
+
+def test_forbidden_patterns_catch_adr005_positive_controls() -> None:
+    samples = (
+        ("Internal Buganizer ID", "see " + "b/12345"),
+        ("Internal Critique CL link", "landed in " + "cl/123456"),
+        ("Corporate email address", "owner@" + "goo" + "gle.com"),
+        ("Workstation user directory path", " /home/" + "alice/proj"),
+        ("Workstation user directory path", " /Users/" + "bob/proj"),
+        ("Internal platform codename", "legacy " + "agent" + "space surface"),
+    )
+    for expected_label, sample in samples:
+        hits = _find_forbidden_matches(sample)
+        assert any(label == expected_label for label, _ in hits), (expected_label, sample, hits)
 
 
 def test_all_relative_markdown_links_resolve_within_repo() -> None:
@@ -134,10 +222,8 @@ def test_declarative_ast_rules_and_positive_controls(tmp_path: Path) -> None:
     assert len(blocks) == 16, f"Expected 16 rules in specs/ast.rules.yaml, got {len(blocks)}"
 
     venv_ast_grep = REPO_ROOT / ".venv" / "bin" / "ast-grep"
-    assert venv_ast_grep.is_file(), (
-        "ast-grep binary missing in .venv/bin/ast-grep (run uv sync --frozen --extra dev)"
-    )
-    ast_grep = str(venv_ast_grep)
+    ast_grep = str(venv_ast_grep) if venv_ast_grep.is_file() else (shutil.which("ast-grep") or "")
+    assert ast_grep, "ast-grep binary missing in .venv/bin/ast-grep or PATH"
 
     live = subprocess.run(  # noqa: S603
         [ast_grep, "scan", "--rule", str(rules_path)],

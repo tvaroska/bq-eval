@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from bq_eval.core.contract.types import FiniteFloat, NonNegFloat, UnitFloat
 
@@ -15,6 +15,33 @@ CalibrationStatus = Literal[
     "STALE_CALIBRATION",
     "MISSING_SESSION_CONTEXT",
 ]
+RiskTier = Literal["RL-1", "RL-2", "RL-3", "RL-3a", "RL-3b", "RL-4", "RL-5"]
+
+_CANONICAL_RISK_TIERS: dict[str, RiskTier] = {
+    "RL-1": "RL-1",
+    "RL1": "RL-1",
+    "RL-2": "RL-2",
+    "RL2": "RL-2",
+    "RL-3": "RL-3",
+    "RL3": "RL-3",
+    "RL-3A": "RL-3a",
+    "RL3A": "RL-3a",
+    "RL-3B": "RL-3b",
+    "RL3B": "RL-3b",
+    "RL-4": "RL-4",
+    "RL4": "RL-4",
+    "RL-5": "RL-5",
+    "RL5": "RL-5",
+}
+_RISK_TIER_AC2_MIN: dict[RiskTier, float] = {
+    "RL-1": 0.85,
+    "RL-2": 0.85,
+    "RL-3": 0.80,
+    "RL-3a": 0.80,
+    "RL-3b": 0.80,
+    "RL-4": 0.75,
+    "RL-5": 0.75,
+}
 
 
 class ConfusionMatrix(BaseModel):
@@ -85,6 +112,7 @@ class SQLTraceEvalSummary(BaseModel):
 
     apphub_application_id: str
     rubric_id: str
+    risk_tier: RiskTier | None = None
     total_traces: int = Field(..., ge=0)
     production_traces: int = Field(..., ge=0)
     rule0_pass_rate: UnitFloat
@@ -114,24 +142,51 @@ class SQLTraceEvalSummary(BaseModel):
     outcome_cost_per_verified_ai_usd: NonNegFloat | None = None
     outcome_cost_per_verified_usd: NonNegFloat | None = None
 
+    @field_validator("risk_tier", mode="before")
+    @classmethod
+    def _normalize_risk_tier_field(cls, value: object) -> RiskTier | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        compact = text.upper().replace("_", "-")
+        return _CANONICAL_RISK_TIERS.get(compact, "RL-1")
+
+    def _validate_calibrated(self) -> None:
+        if (
+            self.raw_judge_pass_rate is None
+            or self.calibrated_pass_rate is None
+            or self.calibrated_ci_95_lower is None
+            or self.calibrated_ci_95_upper is None
+        ):
+            raise ValueError(
+                "CALIBRATED summary requires non-null raw_judge_pass_rate, calibrated_pass_rate, and 95% CI bounds."
+            )
+        if self.calibrated_ci_95_lower > self.calibrated_ci_95_upper:
+            raise ValueError(
+                "CALIBRATED summary requires calibrated_ci_95_lower <= calibrated_ci_95_upper."
+            )
+        if self.passes_irr_gate is not True:
+            raise ValueError(
+                "CALIBRATED summary requires passes_irr_gate=True (ADR-049 fail-closed agreement gate)."
+            )
+        min_samples = 100 if self.risk_tier == "RL-1" else 10
+        if self.judged_samples < min_samples:
+            raise ValueError(f"CALIBRATED summary requires judged_samples >= {min_samples}.")
+        if self.gwet_ac2 is None:
+            raise ValueError(
+                "CALIBRATED summary requires non-null gwet_ac2 (non-empty ADR-049 agreement gate)."
+            )
+        if self.risk_tier is not None and self.gwet_ac2 < _RISK_TIER_AC2_MIN[self.risk_tier]:
+            raise ValueError(
+                f"CALIBRATED summary for {self.risk_tier} requires gwet_ac2 >= {_RISK_TIER_AC2_MIN[self.risk_tier]:.2f}."
+            )
+
     @model_validator(mode="after")
     def _validate_status_and_rates(self) -> SQLTraceEvalSummary:
         if self.calibration_status == "CALIBRATED":
-            if self.judged_samples < 10:
-                raise ValueError("CALIBRATED summary requires judged_samples >= 10.")
-            if (
-                self.raw_judge_pass_rate is None
-                or self.calibrated_pass_rate is None
-                or self.calibrated_ci_95_lower is None
-                or self.calibrated_ci_95_upper is None
-            ):
-                raise ValueError(
-                    "CALIBRATED summary requires non-null raw_judge_pass_rate, calibrated_pass_rate, and 95% CI bounds."
-                )
-            if self.passes_irr_gate is not True:
-                raise ValueError(
-                    "CALIBRATED summary requires passes_irr_gate=True (ADR-049 fail-closed agreement gate)."
-                )
+            self._validate_calibrated()
         else:
             if (
                 self.calibrated_pass_rate is not None

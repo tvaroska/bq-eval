@@ -1,5 +1,5 @@
 -- Silver Capacity Extension `requests` Table Function (`silver_open`, `M19-0`, `ADR-028`, `ADR-032`, `ADR-048`, `ADR-049`).
--- One row per upstream gateway attempt from `_AllLogs` (`inference_request`), keyed by `(client_request_id, span_id, attempt_index)`,
+-- One row per upstream gateway attempt from platform logs (`${PLATFORM_LOGS_DATASET_ID}.${PLATFORM_LOGS_TABLE_ID}`, `inference_request`), keyed by `(client_request_id, span_id, attempt_index)`,
 -- resolving caller `trace_owner_app_id` via SCD-2 `app_registry` and enforcing honest 3P `inferred_ambiguous` tiering via `capacity_pools`.
 
 CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`(
@@ -9,7 +9,11 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`
   WITH raw_logs AS (
     SELECT
       l.insert_id,
-      l.timestamp AS request_time,
+      COALESCE(
+        SAFE_CAST(JSON_VALUE(l.json_payload, '$.request_time') AS TIMESTAMP),
+        l.timestamp
+      ) AS request_time,
+      l.timestamp AS log_timestamp,
       l.receive_timestamp,
       COALESCE(
         JSON_VALUE(l.json_payload, '$.client_request_id'),
@@ -34,9 +38,8 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`
       ) AS response_id,
       COALESCE(
         SAFE_CAST(JSON_VALUE(l.json_payload, '$.attempt_index') AS INT64),
-        SAFE_CAST(JSON_VALUE(l.labels, '$.attempt_index') AS INT64),
-        1
-      ) AS attempt_index,
+        SAFE_CAST(JSON_VALUE(l.labels, '$.attempt_index') AS INT64)
+      ) AS raw_attempt_index,
       COALESCE(
         JSON_VALUE(l.json_payload, '$.caller_app_id'),
         JSON_VALUE(l.json_payload, '$.trace_owner_app_id'),
@@ -158,28 +161,58 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`
           'request_type_header', COALESCE(JSON_VALUE(l.labels, '$.request_type_header'), JSON_VALUE(l.json_payload, '$.request_type_header'))
         )
       ) AS open_labels
-    FROM `${PROJECT_ID}.${LOGS_DATASET_ID}._AllLogs` AS l
-    WHERE l.timestamp >= from_time
-      AND l.timestamp < to_time
+    FROM `${PROJECT_ID}.${PLATFORM_LOGS_DATASET_ID}.${PLATFORM_LOGS_TABLE_ID}` AS l
+    WHERE l.timestamp >= TIMESTAMP_SUB(from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+      AND l.timestamp < TIMESTAMP_ADD(to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
       AND (
         l.log_id = 'inference_request'
         OR REGEXP_CONTAINS(COALESCE(l.log_name, ''), r'/logs/inference_request$')
       )
   ),
+  deduped_attempts AS (
+    SELECT
+      r.*,
+      ROW_NUMBER() OVER (
+        PARTITION BY
+          r.client_request_id,
+          r.span_id,
+          COALESCE(
+            CONCAT('idx:', CAST(r.raw_attempt_index AS STRING)),
+            CONCAT(
+              'unidx:',
+              COALESCE(
+                NULLIF(r.response_id, ''),
+                NULLIF(r.insert_id, ''),
+                FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.request_time)
+              )
+            )
+          )
+        ORDER BY r.receive_timestamp DESC, r.log_timestamp DESC, r.request_time DESC, COALESCE(r.insert_id, '') DESC
+      ) AS attempt_rn
+    FROM raw_logs AS r
+    WHERE r.client_request_id IS NOT NULL
+      AND r.span_id IS NOT NULL
+  ),
   deduped AS (
     SELECT *
     FROM (
       SELECT
-        r.*,
-        ROW_NUMBER() OVER (
-          PARTITION BY r.client_request_id, r.span_id, r.attempt_index
-          ORDER BY r.receive_timestamp DESC, r.request_time DESC, COALESCE(r.insert_id, '') DESC
-        ) AS attempt_rn
-      FROM raw_logs AS r
-      WHERE r.client_request_id IS NOT NULL
-        AND r.span_id IS NOT NULL
+        d.*,
+        COALESCE(
+          d.raw_attempt_index,
+          COALESCE(MAX(d.raw_attempt_index) OVER (PARTITION BY d.client_request_id, d.span_id), 0)
+          + SUM(CASE WHEN d.raw_attempt_index IS NULL THEN 1 ELSE 0 END) OVER (
+            PARTITION BY d.client_request_id, d.span_id
+            ORDER BY d.request_time ASC, d.receive_timestamp ASC, COALESCE(d.response_id, d.insert_id, '') ASC
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+          )
+        ) AS attempt_index,
+        MIN(d.request_time) OVER (PARTITION BY d.client_request_id, d.span_id) AS call_first_request_time
+      FROM deduped_attempts AS d
+      WHERE d.attempt_rn = 1
     )
-    WHERE attempt_rn = 1
+    WHERE call_first_request_time >= from_time
+      AND call_first_request_time < to_time
   ),
   with_app AS (
     SELECT

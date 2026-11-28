@@ -105,7 +105,7 @@
     {
       "file": "synthetic_alllogs_gateway_requests.jsonl",
       "provenance": "SYNTHETIC_UNTIL_RECORDED",
-      "target_table": "obs_logs._AllLogs",
+      "target_table": "platform_logs._AllLogs",
       "row_count": 5,
       "sha256": "88eca0469f9cc8094ec7de3ed72a61dc05169f4adcf4f5e799e793fb8414da29",
       "covers": "Gateway inference_request logs covering 1:N failover attempts, duplicate request_id dedup, 3P inferred_ambiguous vs dedicated inferred pool tiering, and unregistered caller (M19-0)"

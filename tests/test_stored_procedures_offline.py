@@ -19,6 +19,7 @@ def _proc_span(  # noqa: PLR0913
     span_id: str,
     start_ts: str,
     *,
+    end_ts: str | None = None,
     app_id: str = "proc-app",
     status_code: int = 1,
     outcome_id: str | None = None,
@@ -44,8 +45,8 @@ def _proc_span(  # noqa: PLR0913
         "name": "generate_content",
         "kind": 2,
         "start_time": start_ts,
-        "end_time": start_ts,
-        "receive_time": start_ts,
+        "end_time": end_ts or start_ts,
+        "receive_time": end_ts or start_ts,
         "status": {"code": status_code, "message": "" if status_code == 1 else "root_err"},
         "trace_state": "",
         "attributes": json.dumps(attrs),
@@ -460,3 +461,294 @@ def test_run_daily_quota_guarded_judge_commits_blocks_and_records_errors() -> No
 
         # Keep helper import used and confirm rollback branch leaves reservation clean on exhausted cap.
         _ = make_eval_result_row("ev-noop", "run-noop", "tr-noop", "quota-proc-app")
+
+
+def test_run_daily_quota_guarded_judge_stamps_tail_and_canary_strata() -> None:
+    """`S-36`: `run_daily_quota_guarded_judge` samples tails at 100% even at 0% canary and writes per-row `sampling_stratum`."""
+    with open_silver_gold_runner(
+        RunnerConfig(
+            current_date_utc="2026-11-21",
+            current_timestamp_utc="2026-11-21T12:00:00+00:00",
+            default_dataset="agent_eval",
+        )
+    ) as runner:
+        _seed_proc_warehouse(runner, "tail-proc-app")
+        runner.load_rows(
+            "agent_eval.eval_daily_quota_config",
+            [
+                {
+                    "quota_name": "default_step2_daily_cap",
+                    "apphub_application_id": "*",
+                    "daily_judge_token_cap": 100_000,
+                    "per_app_default_token_cap": 50_000,
+                    "max_output_tokens": 1024,
+                    "thinking_budget_tokens": 1024,
+                    "updated_at": "2026-11-21T00:00:00+00:00",
+                }
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "obs_traces._AllSpans",
+            [
+                _proc_span(
+                    "tr-fast-healthy",
+                    "sp-fh-1",
+                    "2026-11-21T10:30:00+00:00",
+                    end_ts="2026-11-21T10:30:01+00:00",
+                    app_id="tail-proc-app",
+                ),
+                _proc_span(
+                    "tr-slow-tail",
+                    "sp-st-1",
+                    "2026-11-21T10:31:00+00:00",
+                    end_ts="2026-11-21T10:31:10+00:00",
+                    app_id="tail-proc-app",
+                ),
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "platform_traces._AllSpans",
+            [
+                _proc_span(
+                    "tr-fast-healthy",
+                    "sp-fh-gw",
+                    "2026-11-21T10:30:00+00:00",
+                    app_id="ai-gateway",
+                    extra_attrs={"bq_eval.caller_app_id": "tail-proc-app", "enduser.id": "user-1"},
+                ),
+                _proc_span(
+                    "tr-slow-tail",
+                    "sp-st-gw",
+                    "2026-11-21T10:31:00+00:00",
+                    app_id="ai-gateway",
+                    extra_attrs={"bq_eval.caller_app_id": "tail-proc-app", "enduser.id": "user-1"},
+                ),
+            ],
+            append=False,
+        )
+
+        # At 0% canary, only the healthy-slow tail is judged and stamped ERROR_OR_SLA_TAIL.
+        runner.call_procedure(
+            "agent_eval.run_daily_quota_guarded_judge",
+            "groundedness_4pt_v1",
+            0,
+            1024,
+            "LOW",
+            24,
+            "run-tail-only",
+        )
+        rows_0 = {
+            str(r["trace_id"]): str(r["sampling_stratum"])
+            for r in runner.query(
+                "SELECT trace_id, sampling_stratum FROM `agent_eval.eval_results` "
+                "WHERE eval_run_id = 'run-tail-only'"
+            ).rows
+        }
+        assert rows_0 == {"tr-slow-tail": "ERROR_OR_SLA_TAIL"}
+
+        # At 100% canary, the unjudged healthy trace gets CANARY_100PCT.
+        runner.call_procedure(
+            "agent_eval.run_daily_quota_guarded_judge",
+            "groundedness_4pt_v1",
+            100,
+            1024,
+            "LOW",
+            24,
+            "run-canary-100",
+        )
+        rows_100 = {
+            str(r["trace_id"]): str(r["sampling_stratum"])
+            for r in runner.query(
+                "SELECT trace_id, sampling_stratum FROM `agent_eval.eval_results` "
+                "WHERE eval_run_id = 'run-canary-100'"
+            ).rows
+        }
+        assert rows_100 == {"tr-fast-healthy": "CANARY_100PCT"}
+
+
+def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
+    """`S-38`: Pricing/rubric MERGEs update matched rows; restricted staging deletes stale window rows; traceless approvals resolve BU; RAP ships."""
+    ref_sql = (SQL_DIR / "silver" / "reference.sql").read_text(encoding="utf-8")
+    assert "CREATE OR REPLACE ROW ACCESS POLICY" in ref_sql
+
+    with open_silver_gold_runner(
+        RunnerConfig(
+            current_date_utc="2026-11-21",
+            current_timestamp_utc="2026-11-21T12:00:00+00:00",
+            default_dataset="agent_eval",
+            session_user="retail-sa@example.invalid",
+        )
+    ) as runner:
+        _seed_proc_warehouse(runner, "s38-app")
+        # Seed stale pricing and rubric rows with matching PKs before re-running MERGE scripts.
+        runner.conn.execute(
+            "UPDATE agent_eval__model_pricing_catalog "
+            "SET input_usd_per_1m = 999.0 WHERE model_name = 'gemini-3.8-flash'"
+        )
+        runner.conn.execute(
+            "UPDATE agent_eval__rubrics "
+            "SET rubric_prompt = 'STALE_PROMPT' WHERE rubric_id = 'groundedness_4pt_v1'"
+        )
+        pricing_sql = (SQL_DIR / "core" / "pricing_seed.sql").read_text(encoding="utf-8")
+        step2_sql = (SQL_DIR / "core" / "step2_stateless_eval.sql").read_text(encoding="utf-8")
+        runner.register_sql(pricing_sql)
+        runner.register_sql(step2_sql.split("CREATE OR REPLACE VIEW", maxsplit=1)[0])
+        price_row = runner.query(
+            "SELECT input_usd_per_1m FROM `agent_eval.model_pricing_catalog` WHERE model_name = 'gemini-3.8-flash'"
+        ).rows[0]
+        assert float(str(price_row["input_usd_per_1m"])) == pytest.approx(0.15)
+        rubric_row = runner.query(
+            "SELECT rubric_prompt FROM `agent_eval.rubrics` WHERE rubric_id = 'groundedness_4pt_v1'"
+        ).rows[0]
+        assert str(rubric_row["rubric_prompt"]) != "STALE_PROMPT"
+
+        # Seed window [10:00, 11:00) + future trace [15:00, 16:00), then clear [10:00, 11:00) inputs and re-run.
+        runner.load_rows(
+            "obs_traces._AllSpans",
+            [
+                _proc_span(
+                    "tr-s38-stale",
+                    "sp-s38-1",
+                    "2026-11-21T10:15:00+00:00",
+                    app_id="s38-app",
+                    outcome_id="out-s38-stale",
+                ),
+                _proc_span(
+                    "tr-s38-keep",
+                    "sp-s38-2",
+                    "2026-11-21T15:15:00+00:00",
+                    app_id="s38-app",
+                    outcome_id="out-s38-keep",
+                ),
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "platform_traces._AllSpans",
+            [
+                _proc_span(
+                    "tr-s38-stale",
+                    "sp-s38-gw1",
+                    "2026-11-21T10:15:00+00:00",
+                    app_id="ai-gateway",
+                    extra_attrs={"bq_eval.caller_app_id": "s38-app", "enduser.id": "user-1"},
+                ),
+                _proc_span(
+                    "tr-s38-keep",
+                    "sp-s38-gw2",
+                    "2026-11-21T15:15:00+00:00",
+                    app_id="ai-gateway",
+                    extra_attrs={"bq_eval.caller_app_id": "s38-app", "enduser.id": "user-1"},
+                ),
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "silver_internal.workflow_events_sor",
+            [
+                {
+                    "event_id": "ev-s38-close-stale",
+                    "event_time": "2026-11-21T10:16:00+00:00",
+                    "event_type": "outcome.closed",
+                    "source_system": "core_ledger",
+                    "trace_id": "tr-s38-stale",
+                    "outcome_id": "out-s38-stale",
+                    "payload_json": '{"outcome_status":"succeeded"}',
+                },
+                {
+                    "event_id": "ev-s38-appr-notrace",
+                    "event_time": "2026-11-21T10:20:00+00:00",
+                    "event_type": "outcome.approved",
+                    "source_system": "approval_service",
+                    "trace_id": None,
+                    "outcome_id": "out-s38-stale",
+                    "action_args": '{"amount":100}',
+                    "payload_json": '{"tool_name":"wire_transfer"}',
+                },
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "silver_internal.unit_entitlements",
+            [
+                {
+                    "principal_email": "retail-sa@example.invalid",
+                    "business_unit": "retail",
+                    "tenant_id": "*",
+                }
+            ],
+            append=False,
+        )
+        # Traceless approval lacking payload owner resolves to retail via outcome_id so retail-sa sees it.
+        ev_rows = runner.query(
+            "SELECT event_id, trace_owner_app_id FROM `silver_restricted.events`(TIMESTAMP '2026-11-21 10:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
+            "WHERE event_id = 'ev-s38-appr-notrace'"
+        ).rows
+        assert ev_rows == ({"event_id": "ev-s38-appr-notrace", "trace_owner_app_id": "s38-app"},)
+        bu_rows = runner.query(
+            "SELECT event_id, business_unit FROM `silver_internal.events_base`(TIMESTAMP '2026-11-21 10:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
+            "WHERE event_id = 'ev-s38-appr-notrace'"
+        ).rows
+        assert bu_rows == ({"event_id": "ev-s38-appr-notrace", "business_unit": "retail"},)
+
+        runner.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging",
+            "2026-11-21T15:00:00+00:00",
+            "2026-11-21T16:00:00+00:00",
+        )
+        runner.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging",
+            "2026-11-21T10:00:00+00:00",
+            "2026-11-21T11:00:00+00:00",
+        )
+        # Remove the stale trace & outcome inside [10:00, 11:00) and re-run that window.
+        runner.load_rows(
+            "obs_traces._AllSpans",
+            [
+                _proc_span(
+                    "tr-s38-keep",
+                    "sp-s38-2",
+                    "2026-11-21T15:15:00+00:00",
+                    app_id="s38-app",
+                    outcome_id="out-s38-keep",
+                )
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "platform_traces._AllSpans",
+            [
+                _proc_span(
+                    "tr-s38-keep",
+                    "sp-s38-gw2",
+                    "2026-11-21T15:15:00+00:00",
+                    app_id="ai-gateway",
+                    extra_attrs={"bq_eval.caller_app_id": "s38-app", "enduser.id": "user-1"},
+                )
+            ],
+            append=False,
+        )
+        runner.load_rows("silver_internal.workflow_events_sor", (), append=False)
+        runner.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging",
+            "2026-11-21T10:00:00+00:00",
+            "2026-11-21T11:00:00+00:00",
+        )
+        remaining_tr = {
+            str(r["trace_id"])
+            for r in runner.query(
+                "SELECT trace_id FROM `agent_eval_internal.gold_staged_trace_eval`"
+            ).rows
+        }
+        remaining_out = {
+            str(r["outcome_id"])
+            for r in runner.query(
+                "SELECT outcome_id FROM `agent_eval_internal.gold_staged_outcomes`"
+            ).rows
+        }
+        assert "tr-s38-stale" not in remaining_tr
+        assert "tr-s38-keep" in remaining_tr
+        assert "out-s38-stale" not in remaining_out
+        assert "out-s38-keep" in remaining_out

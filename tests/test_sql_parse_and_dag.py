@@ -237,8 +237,9 @@ def test_step2_stateless_sql_safe_deploy_and_reachable_error_tail() -> None:
 
     views = _extract_view_definitions()
     canary_err_sql = views["agent_eval.v_step2_5_example_last_1h_canary_and_errors"][0][1]
-    assert "NOT step1_pass" in canary_err_sql
-    assert "v_step2_all_trace_rubric_prompts" in canary_err_sql
+    assert "NOT step1_pass" not in canary_err_sql
+    assert "v_step2_trace_rubric_prompts" in canary_err_sql
+    assert "tail_class IN ('LOOP_OR_ERROR_TAIL', 'HEALTHY_SLOW')" in canary_err_sql
     all_prompts_sql = views["agent_eval.v_step2_all_trace_rubric_prompts"][0][1]
     assert not re.search(r"WHERE\s+.*step1_pass\s*=\s*TRUE", all_prompts_sql, re.IGNORECASE)
 

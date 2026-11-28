@@ -176,7 +176,7 @@ CREATE OR REPLACE VIEW `agent_eval.v_trace_sql_evaluation` AS
 SELECT * FROM `agent_eval.gold_trace_sql_evaluation`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP());
 
 CREATE OR REPLACE VIEW `agent_eval.v_step1_trace_eval` AS
-SELECT trace_id, apphub_application_id, outcome_id, outcome_owner, source_mode, skill_id, skill_version, business_unit, cost_center, trace_start_time, trace_end_time, trace_receive_time, trace_latency_ms, ingestion_lag_ms, span_count, tool_call_count, tool_error_count, content_missing_call_count, rule0_pass AS step1_pass, hit_long_context_cliff, total_input_tokens, total_cached_input_tokens, total_uncached_input_tokens, total_output_tokens, total_thinking_tokens, cache_hit_ratio, weighted_burndown_tokens, unpriced_spans, trace_span_cost_usd AS trace_cost_usd
+SELECT trace_id, apphub_application_id, outcome_id, outcome_owner, source_mode, skill_id, skill_version, business_unit, cost_center, trace_start_time, trace_end_time, trace_receive_time, trace_latency_ms, ingestion_lag_ms, span_count, tool_call_count, tool_error_count, content_missing_call_count, rule0_pass AS step1_pass, tail_class, hit_long_context_cliff, total_input_tokens, total_cached_input_tokens, total_uncached_input_tokens, total_output_tokens, total_thinking_tokens, cache_hit_ratio, weighted_burndown_tokens, unpriced_spans, trace_span_cost_usd AS trace_cost_usd
 FROM `agent_eval.v_trace_sql_evaluation`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_eval_agent_turns` AS

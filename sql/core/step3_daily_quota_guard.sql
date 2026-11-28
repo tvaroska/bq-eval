@@ -224,11 +224,6 @@ BEGIN
     END
   );
   DECLARE v_max_out_tokens INT64 DEFAULT GREATEST(1, LEAST(32768, COALESCE(p_max_output_tokens, 2048)));
-  DECLARE v_sample_stratum STRING DEFAULT CONCAT(
-    'CANARY_',
-    CAST(LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 10))) AS STRING),
-    'PCT'
-  );
   DECLARE v_thinking_headroom INT64 DEFAULT (
     CASE v_thinking_level
       WHEN 'HIGH' THEN 8192
@@ -279,6 +274,15 @@ BEGIN
     raw_candidates AS (
       SELECT
         cand.*,
+        IF(
+          cand.tail_class IN ('LOOP_OR_ERROR_TAIL', 'HEALTHY_SLOW'),
+          'ERROR_OR_SLA_TAIL',
+          CONCAT(
+            'CANARY_',
+            CAST(LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 10))) AS STRING),
+            'PCT'
+          )
+        ) AS sampling_stratum,
         DIV(LENGTH(cand.prompt), 4) + v_call_headroom_tokens AS est_call_tokens,
         COALESCE(app_q.app_tokens_remaining_today, gq.per_app_default_token_cap) AS app_remaining_today,
         gq.global_remaining_today
@@ -291,7 +295,10 @@ BEGIN
         AND cand.rubric_id = existing.rubric_id
       WHERE cand.rubric_id = p_rubric_id
         AND cand.trace_start_time >= TIMESTAMP_SUB(v_now_utc, INTERVAL v_lookback_hours HOUR)
-        AND MOD(ABS(FARM_FINGERPRINT(CONCAT(v_eval_run_id, ':', cand.trace_id))), 100) < LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 10)))
+        AND (
+          cand.tail_class IN ('LOOP_OR_ERROR_TAIL', 'HEALTHY_SLOW')
+          OR ABS(MOD(FARM_FINGERPRINT(CONCAT(v_eval_run_id, ':', cand.trace_id)), 100)) < LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 10)))
+        )
         AND existing.trace_id IS NULL
     ),
     app_budgeted AS (
@@ -507,7 +514,7 @@ BEGIN
         rubric_id,
         rubric_version,
         @judge_model AS judge_model,
-        @sample_stratum AS sampling_stratum,
+        sampling_stratum,
         step1_pass AS rule0_pass,
         IF(
           COALESCE(status, '') = '' AND ordinal_score BETWEEN 1 AND 4,
@@ -550,7 +557,6 @@ BEGIN
     USING
       v_eval_run_id AS eval_run_id,
       v_rubric_model AS judge_model,
-      v_sample_stratum AS sample_stratum,
       v_thinking_headroom AS thinking_headroom;
 
     UPDATE `agent_eval.eval_daily_quota_reservations`

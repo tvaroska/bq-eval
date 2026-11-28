@@ -576,7 +576,7 @@ def test_per_attempt_price_and_pool_shares() -> None:
             append=False,
         )
         runner.load_rows(
-            "obs_logs._AllLogs",
+            "platform_logs._AllLogs",
             [
                 {
                     "insert_id": f"gw:{req_id}:{att}",

@@ -152,7 +152,7 @@ def test_inference_reconciliation_and_rl1_rl5_governance_sql_views() -> None:
 
     with open_runner_for_spans(otel_spans) as runner:
         runner.load_rows(
-            "obs_logs._AllLogs",
+            "platform_logs._AllLogs",
             [
                 {
                     "insert_id": "gw-drift-1",
@@ -572,7 +572,7 @@ def test_breaches_exclude_tool_spans_and_reconciliation_normalizes_model_suffixe
 
     with open_runner_for_spans(spans) as runner:
         runner.load_rows(
-            "obs_logs._AllLogs",
+            "platform_logs._AllLogs",
             [
                 {
                     "insert_id": "gw-norm-1",

@@ -9,8 +9,8 @@ from typing import Protocol, runtime_checkable
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix, SQLTraceEvalSummary
 from bq_eval.core.engine.sql_eval import (
-    _validate_sql_identifier,
     build_ai_generate_table_judge_sql,
+    validate_sql_identifier,
 )
 
 QueryRunner = Callable[[str], Sequence[Mapping[str, object]]]
@@ -124,14 +124,14 @@ def _optional_bool(val: object) -> bool | None:
         return None
     if isinstance(val, bool):
         return val
-    if isinstance(val, int):
+    if isinstance(val, int) and val in (0, 1):
         return bool(val)
     lowered = str(val).strip().lower()
     if lowered in {"true", "1"}:
         return True
     if lowered in {"false", "0"}:
         return False
-    return None
+    raise ValueError(f"Expected boolean value, got {val!r}.")
 
 
 def parse_required_int(val: object, default: int = 0) -> int:
@@ -167,7 +167,15 @@ def _strict_float(row: Mapping[str, object], key: str) -> float:
     return parsed
 
 
-def _mapping_to_summary(row: Mapping[str, object]) -> SQLTraceEvalSummary:
+def _strict_int(row: Mapping[str, object], key: str) -> int:
+    val = row.get(key)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        raise ValueError(f"Required integer column {key!r} is NULL or missing.")
+    return parse_required_int(val)
+
+
+def mapping_to_summary(row: Mapping[str, object]) -> SQLTraceEvalSummary:
+    """Validate and convert a BigQuery or SQLite summary row mapping into `SQLTraceEvalSummary`."""
     status_raw = str(row["calibration_status"])
     if status_raw not in _ALLOWED_CALIBRATION_STATUSES:
         raise ValueError(f"Invalid calibration_status {status_raw!r}")
@@ -175,14 +183,15 @@ def _mapping_to_summary(row: Mapping[str, object]) -> SQLTraceEvalSummary:
         {
             "apphub_application_id": str(row["apphub_application_id"]),
             "rubric_id": str(row["rubric_id"]),
-            "total_traces": parse_required_int(row["total_traces"]),
-            "production_traces": parse_required_int(row["production_traces"]),
+            "risk_tier": row.get("risk_tier"),
+            "total_traces": _strict_int(row, "total_traces"),
+            "production_traces": _strict_int(row, "production_traces"),
             "rule0_pass_rate": _strict_float(row, "rule0_pass_rate"),
             "tool_success_rate": _strict_float(row, "tool_success_rate"),
             "p95_latency_ms": _strict_float(row, "p95_latency_ms"),
             "avg_cache_hit_ratio": parse_required_float(row.get("avg_cache_hit_ratio"), 0.0),
             "total_weighted_burndown_tokens": _strict_float(row, "total_weighted_burndown_tokens"),
-            "judged_samples": parse_required_int(row["judged_samples"]),
+            "judged_samples": _strict_int(row, "judged_samples"),
             "calibration_status": status_raw,
             "raw_judge_pass_rate": _optional_float(row.get("raw_judge_pass_rate")),
             "calibrated_pass_rate": _optional_float(row.get("calibrated_pass_rate")),
@@ -223,8 +232,8 @@ class BigQueryEvalBackend:
         dataset_id: str = "agent_eval",
         query_runner: QueryRunner | None = None,
     ) -> None:
-        self.project_id = _validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
-        self.dataset_id = _validate_sql_identifier(dataset_id, "dataset_id")
+        self.project_id = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+        self.dataset_id = validate_sql_identifier(dataset_id, "dataset_id")
         self._query_runner = query_runner
 
     def run_query(self, sql: str) -> Sequence[Mapping[str, object]]:
@@ -242,7 +251,7 @@ class BigQueryEvalBackend:
         rubric_id: str = "groundedness_4pt_v1",
     ) -> dict[str, SQLTraceEvalSummary]:
         """Read per-application evaluation & FinOps summaries from BigQuery views."""
-        valid_rubric = _validate_sql_identifier(rubric_id, "rubric_id")
+        valid_rubric = validate_sql_identifier(rubric_id, "rubric_id")
         sql = (
             f"SELECT * FROM `{self.project_id}.{self.dataset_id}.v_agent_eval_and_finops_summary` "  # noqa: S608
             f"WHERE rubric_id = '{valid_rubric}' OR calibration_status = 'UNJUDGED' "
@@ -251,7 +260,7 @@ class BigQueryEvalBackend:
         rows = self.run_query(sql)
         selected: dict[str, SQLTraceEvalSummary] = {}
         for raw_row in rows:
-            summary = _mapping_to_summary(raw_row)
+            summary = mapping_to_summary(raw_row)
             if summary.rubric_id == valid_rubric:
                 selected[summary.apphub_application_id] = summary
             elif (

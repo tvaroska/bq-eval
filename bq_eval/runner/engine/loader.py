@@ -47,9 +47,9 @@ from bq_eval.runner.engine.silver_udfs import (
     SILVER_MANIFEST_TABLE_MAP,
     render_silver_sql,
 )
-from bq_eval.runner.engine.transpiler import (
-    _new_sqlite_bq_conn,
-    _normalize_bq_timestamp,
+from bq_eval.runner.engine.sqlite_udfs import (
+    new_sqlite_bq_conn,
+    normalize_bq_timestamp,
 )
 from bq_eval.runner.engine.tvf import (
     TableFunctionRegistry,
@@ -81,7 +81,7 @@ def _coerce_nested(value: object, *, path: tuple[str, ...] = ()) -> object:
         if path in NESTED_INTEGER_PATHS and _INT_STR_RE.fullmatch(value):
             return int(value)
         if path in NESTED_TIMESTAMP_PATHS:
-            return _normalize_bq_timestamp(value)
+            return normalize_bq_timestamp(value)
     return value
 
 
@@ -97,7 +97,7 @@ def _coerce_cell(col: str, value: object) -> SqliteValue:
         if col in TRACE_INTEGER_COLUMNS and _INT_STR_RE.fullmatch(value):
             result = int(value)
         elif col in TIMESTAMP_COLUMNS or _EXPLICIT_TS_RE.fullmatch(value):
-            result = _normalize_bq_timestamp(value)
+            result = normalize_bq_timestamp(value)
         else:
             result = value
     elif isinstance(value, (int, float, bytes)):
@@ -241,7 +241,7 @@ def _values_match(actual: object, expected: object) -> bool:
         if actual == expected:
             matched = True
         elif _EXPLICIT_TS_RE.fullmatch(expected) and _EXPLICIT_TS_RE.fullmatch(actual):
-            matched = _normalize_bq_timestamp(actual) == _normalize_bq_timestamp(expected)
+            matched = normalize_bq_timestamp(actual) == normalize_bq_timestamp(expected)
         else:
             matched = _json_strings_equal(actual, expected)
     else:
@@ -260,7 +260,7 @@ class OfflineSqlRunner:
 
     def __init__(self, config: RunnerConfig | None = None) -> None:
         self.config = config or RunnerConfig()
-        self.conn = _new_sqlite_bq_conn(
+        self.conn = new_sqlite_bq_conn(
             current_date_utc=self.config.current_date_utc,
             current_timestamp_utc=self.config.current_timestamp_utc,
             session_user=self.config.session_user,
@@ -602,6 +602,7 @@ class OfflineSqlRunner:
         for pat, lbl in (
             (r"^CREATE\s+(?:OR\s+REPLACE\s+)?MODEL\b", "model"),
             (r"^CREATE\s+(?:OR\s+REPLACE\s+)?EXTERNAL\s+TABLE\b", "external_table"),
+            (r"^CREATE\s+(?:OR\s+REPLACE\s+)?ROW\s+ACCESS\s+POLICY\b", "row_access_policy"),
             (r"^CREATE\s+SCHEMA\b", ""),
         ):
             if re.match(pat, head):

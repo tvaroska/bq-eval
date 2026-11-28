@@ -22,6 +22,7 @@ No file may import LLM SDKs, `examples/`, `benchmarks/`, or use dynamic imports.
 from __future__ import annotations
 
 import ast
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -56,8 +57,8 @@ PACKAGE_DEPS: dict[str, tuple[str, ...]] = {
     "demo": ("core", "finops", "runner", "demo"),
 }
 
-_PURE_FORBIDDEN_STDLIB: frozenset[str] = frozenset({"subprocess", "urllib", "importlib"})
-_BASE_FORBIDDEN_STDLIB: frozenset[str] = frozenset({"importlib"})
+_PURE_FORBIDDEN_STDLIB: frozenset[str] = frozenset({"subprocess", "urllib", "importlib", "pkgutil"})
+_BASE_FORBIDDEN_STDLIB: frozenset[str] = frozenset({"importlib", "pkgutil"})
 
 
 @dataclass(frozen=True)
@@ -165,33 +166,103 @@ def _matches_prefix(target: str, prefix: str) -> bool:
     return target == prefix or target.startswith(f"{prefix}.")
 
 
+def _is_sys_modules_expr(
+    node: ast.AST,
+    *,
+    sys_aliases: set[str] | None = None,
+    modules_aliases: set[str] | None = None,
+) -> bool:
+    sys_names = sys_aliases or {"sys"}
+    mod_names = modules_aliases or set()
+    return (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id in sys_names
+        and node.attr == "modules"
+    ) or (isinstance(node, ast.Name) and node.id in mod_names)
+
+
+def _import_from_targets(node: ast.ImportFrom, pkg_parts: list[str]) -> list[str]:
+    if node.level:
+        up = node.level - 1
+        if up >= len(pkg_parts):
+            return [ESCAPED_RELATIVE_IMPORT]
+        anchor = ".".join(pkg_parts[: len(pkg_parts) - up])
+    else:
+        anchor = ""
+    base = ".".join(part for part in (anchor, node.module or "") if part)
+    return [base, *(f"{base}.{alias.name}" for alias in node.names)]
+
+
+def _call_targets(
+    node: ast.Call,
+    *,
+    sys_aliases: set[str] | None = None,
+    modules_aliases: set[str] | None = None,
+) -> list[str]:
+    callee = node.func
+    name = callee.attr if isinstance(callee, ast.Attribute) else getattr(callee, "id", "")
+    if name in {"import_module", "__import__"}:
+        return [DYNAMIC_IMPORT]
+    if (
+        isinstance(callee, ast.Attribute)
+        and _is_sys_modules_expr(
+            callee.value, sys_aliases=sys_aliases, modules_aliases=modules_aliases
+        )
+        and name in {"get", "pop", "setdefault"}
+    ):
+        found = [DYNAMIC_IMPORT]
+        if (
+            node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            found.append(node.args[0].value)
+        return found
+    return []
+
+
+def _collect_sys_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
+    sys_aliases: set[str] = {"sys"}
+    modules_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sys":
+                    sys_aliases.add(alias.asname or "sys")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "sys":
+            for alias in node.names:
+                if alias.name == "modules":
+                    modules_aliases.add(alias.asname or "modules")
+    return sys_aliases, modules_aliases
+
+
 def _import_targets(
     source: str,
     *,
     module_rel_path: str = "bq_eval/core/engine/probe.py",
 ) -> list[str]:
     pkg_parts = list(Path(module_rel_path).parent.parts)
+    tree = ast.parse(source)
+    sys_aliases, modules_aliases = _collect_sys_aliases(tree)
     targets: list[str] = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             targets.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                up = node.level - 1
-                if up >= len(pkg_parts):
-                    targets.append(ESCAPED_RELATIVE_IMPORT)
-                    continue
-                anchor = ".".join(pkg_parts[: len(pkg_parts) - up])
-            else:
-                anchor = ""
-            base = ".".join(part for part in (anchor, node.module or "") if part)
-            targets.append(base)
-            targets.extend(f"{base}.{alias.name}" for alias in node.names)
+            targets.extend(_import_from_targets(node, pkg_parts))
+        elif isinstance(node, ast.Subscript) and _is_sys_modules_expr(
+            node.value, sys_aliases=sys_aliases, modules_aliases=modules_aliases
+        ):
+            targets.append(DYNAMIC_IMPORT)
+            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+                targets.append(node.slice.value)
+        elif _is_sys_modules_expr(node, sys_aliases=sys_aliases, modules_aliases=modules_aliases):
+            targets.append(DYNAMIC_IMPORT)
         elif isinstance(node, ast.Call):
-            callee = node.func
-            name = callee.attr if isinstance(callee, ast.Attribute) else getattr(callee, "id", "")
-            if name in {"import_module", "__import__"}:
-                targets.append(DYNAMIC_IMPORT)
+            targets.extend(
+                _call_targets(node, sys_aliases=sys_aliases, modules_aliases=modules_aliases)
+            )
     return targets
 
 
@@ -204,7 +275,7 @@ def _is_bq_eval_target_allowed(target: str, rule: FolderRule) -> bool:
 
 
 def _is_target_allowed(target: str, rule: FolderRule) -> bool:
-    if target in {DYNAMIC_IMPORT, ESCAPED_RELATIVE_IMPORT}:
+    if target in {DYNAMIC_IMPORT, ESCAPED_RELATIVE_IMPORT} or target == "sys.modules":
         return False
     if any(_matches_prefix(target, sdk) for sdk in FORBIDDEN_LLM_SDK_PREFIXES):
         return False
@@ -274,6 +345,14 @@ def test_unlisted_module_and_leaked_import_positive_controls(tmp_path: Path) -> 
     assert any(
         "core/engine/leaked.py" in p and "bq_eval.finops.engine.spend" in p for p in problems
     )
+    for alias_snippet in (
+        "import sys as s\ns.modules['bq_eval.demo.pipeline']",
+        "import sys as s\ns.modules.get('bq_eval.demo.pipeline')",
+        "from sys import modules as m\nm['bq_eval.demo.pipeline']",
+    ):
+        assert _violations_for_module(
+            alias_snippet, module_rel_path="bq_eval/finops/engine/probe.py"
+        ), alias_snippet
 
 
 @pytest.mark.parametrize(
@@ -361,6 +440,14 @@ def test_unlisted_module_and_leaked_import_positive_controls(tmp_path: Path) -> 
         ("bq_eval/core/engine/probe.py", "import urllib.request as req"),
         ("bq_eval/core/engine/probe.py", "import importlib as il"),
         ("bq_eval/core/engine/probe.py", "from .... import anything"),
+        ("bq_eval/finops/engine/probe.py", "import pkgutil"),
+        ("bq_eval/finops/engine/probe.py", "import sys\nsys.modules['bq_eval.demo.pipeline']"),
+        (
+            "bq_eval/finops/engine/probe.py",
+            "import sys\nsys.modules.get('bq_eval.runner.engine.loader')",
+        ),
+        ("bq_eval/upload/engine/probe.py", "from pkgutil import resolve_name"),
+        ("bq_eval/upload/engine/probe.py", "from sys import modules"),
         ("bq_eval/extra_unlisted.py", "import math"),
     ],
 )
@@ -427,9 +514,15 @@ def test_folder_guard_allows_declared_dependencies(
     )
 
 
+def _resolve_ast_grep_binary() -> str:
+    venv_ast_grep = REPO_ROOT / ".venv" / "bin" / "ast-grep"
+    resolved = str(venv_ast_grep) if venv_ast_grep.is_file() else (shutil.which("ast-grep") or "")
+    assert resolved, "ast-grep binary required in .venv/bin/ast-grep or PATH"
+    return resolved
+
+
 def test_subfolder_probes_fail_both_python_and_ast_grep_guards(tmp_path: Path) -> None:
-    ast_grep = REPO_ROOT / ".venv" / "bin" / "ast-grep"
-    assert ast_grep.is_file(), "ast-grep binary required in .venv/bin/ast-grep"
+    ast_grep = _resolve_ast_grep_binary()
 
     cases = (
         ("bq_eval/core/contract/probe.py", "from ..engine import cost\n"),
@@ -468,8 +561,7 @@ def test_subfolder_probes_fail_both_python_and_ast_grep_guards(tmp_path: Path) -
 
 def test_ast_grep_flags_subprocess_in_core(tmp_path: Path) -> None:
     """`ast-grep` catches list-subprocess, var/format SQL, aliased importlib/urllib, 4-dot escapes, and abs paths (`A-21`)."""
-    ast_grep = REPO_ROOT / ".venv" / "bin" / "ast-grep"
-    assert ast_grep.is_file(), "ast-grep binary required in .venv/bin/ast-grep"
+    ast_grep = _resolve_ast_grep_binary()
 
     a21_cases = (
         ("bq_eval/core/engine/probe.py", 'subprocess.run(["bq", "version"], check=True)\n'),

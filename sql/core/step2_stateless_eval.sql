@@ -105,7 +105,13 @@ SELECT
 ) AS src
 ON target.rubric_id = src.rubric_id
 WHEN MATCHED THEN
-  UPDATE SET rubric_version = COALESCE(target.rubric_version, src.rubric_version)
+  UPDATE SET
+    rubric_version = src.rubric_version,
+    title = src.title,
+    dimension = src.dimension,
+    passing_score = src.passing_score,
+    judge_model = src.judge_model,
+    rubric_prompt = src.rubric_prompt
 WHEN NOT MATCHED THEN
   INSERT (rubric_id, rubric_version, title, dimension, passing_score, judge_model, rubric_prompt)
   VALUES (src.rubric_id, src.rubric_version, src.title, src.dimension, src.passing_score, src.judge_model, src.rubric_prompt);
@@ -200,6 +206,7 @@ SELECT
   t.trace_start_time,
   t.trace_latency_ms,
   t.step1_pass,
+  t.tail_class,
   t.tool_error_count,
   t.trace_cost_usd,
   p.missing_session_context,
@@ -282,7 +289,7 @@ WHERE p.rubric_id = 'escalation_policy_4pt_v1'
   AND NOT COALESCE(p.missing_session_context, FALSE)
   AND (
     t.platform_guardrail_blocks > 0
-    OR (p.step1_pass = TRUE AND MOD(ABS(FARM_FINGERPRINT(p.trace_id)), 100) < 5)
+    OR (p.step1_pass = TRUE AND ABS(MOD(FARM_FINGERPRINT(p.trace_id), 100)) < 5)
   );
 
 CREATE OR REPLACE VIEW `agent_eval.v_step2_example_10pct_sample` AS
@@ -299,7 +306,7 @@ SELECT
   prompt
 FROM `agent_eval.v_step2_trace_rubric_prompts`
 WHERE rubric_id = 'groundedness_4pt_v1'
-  AND MOD(ABS(FARM_FINGERPRINT(trace_id)), 100) < 10;
+  AND ABS(MOD(FARM_FINGERPRINT(trace_id), 100)) < 10;
 
 CREATE OR REPLACE VIEW `agent_eval.v_step2_5_example_5pct_slice` AS
 SELECT
@@ -315,7 +322,7 @@ SELECT
   prompt
 FROM `agent_eval.v_step2_trace_rubric_prompts`
 WHERE rubric_id = 'completeness_4pt_v1'
-  AND MOD(ABS(FARM_FINGERPRINT(trace_id)), 100) < 5;
+  AND ABS(MOD(FARM_FINGERPRINT(trace_id), 100)) < 5;
 
 CREATE OR REPLACE VIEW `agent_eval.v_step2_5_example_last_1h_slice` AS
 SELECT
@@ -342,20 +349,20 @@ SELECT
   trace_start_time,
   trace_latency_ms,
   step1_pass,
+  tail_class,
   tool_error_count,
   trace_cost_usd,
   CASE
-    WHEN NOT step1_pass THEN 'ERROR_OR_SLA_TAIL_100PCT'
+    WHEN tail_class IN ('LOOP_OR_ERROR_TAIL', 'HEALTHY_SLOW') THEN 'ERROR_OR_SLA_TAIL_100PCT'
     ELSE 'LAST_1H_CANARY_5PCT'
   END AS sampling_reason,
   rubric_id,
   judge_model,
   prompt
-FROM `agent_eval.v_step2_all_trace_rubric_prompts`
+FROM `agent_eval.v_step2_trace_rubric_prompts`
 WHERE rubric_id = 'groundedness_4pt_v1'
-  AND NOT COALESCE(missing_session_context, FALSE)
   AND trace_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)
   AND (
-    MOD(ABS(FARM_FINGERPRINT(trace_id)), 100) < 5
-    OR NOT step1_pass
+    ABS(MOD(FARM_FINGERPRINT(trace_id), 100)) < 5
+    OR tail_class IN ('LOOP_OR_ERROR_TAIL', 'HEALTHY_SLOW')
   );

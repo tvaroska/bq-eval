@@ -14,7 +14,7 @@ from bq_eval.core.engine.ports import (
 from bq_eval.finops.contract.results import HourlyBurndownExportRow
 
 
-def _mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow:
+def mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow:
     return HourlyBurndownExportRow(
         usage_hour=str(row["usage_hour"]),
         timestamp=str(row["timestamp"]),
@@ -62,5 +62,5 @@ def hourly_burndown_rows(
             f"SELECT * FROM `{backend.project_id}.{backend.dataset_id}.v_capacity_hourly_burndown_export` "  # noqa: S608
             "ORDER BY timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
         )
-        return [_mapping_to_hourly_row(r) for r in backend.run_query(sql)]
-    return [_mapping_to_hourly_row(r) for r in backend.evaluate_hourly_burndown_dicts(spans)]
+        return [mapping_to_hourly_row(r) for r in backend.run_query(sql)]
+    return [mapping_to_hourly_row(r) for r in backend.evaluate_hourly_burndown_dicts(spans)]

@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from bq_eval.runner.engine.silver_udfs import (
     jcs_canonicalize_str,
     jcs_sha256_str,
@@ -40,20 +42,6 @@ def test_jcs_sql_uses_inline_deterministic_v8_js_and_sql_sha256() -> None:
 
 def test_jcs_js_bodies_match_python_runner_in_v8() -> None:
     """Verbatim JS bodies in `sql/silver/jcs.sql` match `silver_udfs.py` across vectors & edge cases."""
-    node_bin = shutil.which("node")
-    if node_bin is not None:
-        proc = subprocess.run(  # noqa: S603
-            [node_bin, str(NODE_PARITY_SCRIPT)],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, f"Node V8 JCS parity failed:\n{proc.stdout}\n{proc.stderr}"
-        summary = json.loads(proc.stdout.strip().splitlines()[-1])
-        assert summary["status"] == "PASS"
-        assert summary["vectors_checked"] >= 11
-
     # Always verify Python runner `jcs_tool_args_canonicalize` & edge-case parity even without `node`.
     sql_text = JCS_SQL_PATH.read_text(encoding="utf-8")
     js_bodies = re.findall(r'LANGUAGE\s+js\s+AS\s+R"""([\s\S]*?)"""', sql_text)
@@ -70,5 +58,20 @@ def test_jcs_js_bodies_match_python_runner_in_v8() -> None:
     assert jcs_canonicalize_str('{"__proto__":{"x":1},"a":1}') == '{"__proto__":{"x":1},"a":1}'
     assert jcs_canonicalize_str('{"x":1e400}') is None
     assert jcs_canonicalize_str('{"ok":"😀"}') == '{"ok":"😀"}'
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not found on PATH")
+    proc = subprocess.run(  # noqa: S603
+        [node_bin, str(NODE_PARITY_SCRIPT)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node V8 JCS parity failed:\n{proc.stdout}\n{proc.stderr}"
+    summary = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert summary["status"] == "PASS"
+    assert summary["vectors_checked"] >= 11
     assert jcs_tool_args_canonicalize_str("d", "[" * 63 + "1" + "]" * 63) is not None
     assert jcs_tool_args_canonicalize_str("d", "[" * 64 + "1" + "]" * 64) is None

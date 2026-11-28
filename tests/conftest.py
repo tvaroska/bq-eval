@@ -454,6 +454,17 @@ def parse_bigquery_sql(sql_text: str, label: str = "sql") -> list[exp.Expr]:
                 )
                 out.append(parsed_sub)
             continue
+        rap_match = re.match(
+            r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?ROW\s+ACCESS\s+POLICY\s+[A-Za-z_][A-Za-z0-9_]*\s+"
+            r"ON\s+`?[A-Za-z0-9_.-]+`?\s+GRANT\s+TO\s*\([\s\S]+\)\s+FILTER\s+USING\s*\(([\s\S]+)\)$",
+            stmt,
+        )
+        if rap_match is not None:
+            filter_ast = sqlglot.parse_one(
+                f"SELECT 1 WHERE ({rap_match.group(1)})", read="bigquery"
+            )
+            assert not isinstance(filter_ast, exp.Command)
+            continue
         if upper.startswith(
             (
                 "CREATE MODEL",

@@ -12,14 +12,14 @@ from sqlglot import exp
 
 from bq_eval.runner.contract.spec import TableFunctionSpec
 from bq_eval.runner.engine.rewriter import (
-    _EMPTY_SCOPE,
-    _extract_table_parts,
-    _rewrite_qualified_tables,
-    _rewrite_struct_paths,
+    EMPTY_SCOPE,
+    extract_table_parts,
     parse_qualified_parts,
+    rewrite_qualified_tables,
+    rewrite_struct_paths,
     sqlite_table_name,
 )
-from bq_eval.runner.engine.transpiler import _rewrite_bq_node_for_sqlite
+from bq_eval.runner.engine.transpiler import rewrite_bq_node_for_sqlite
 
 __all__ = [
     "TableFunctionDef",
@@ -426,7 +426,7 @@ class TableFunctionRegistry:
         """Register a parsed `CREATE [OR REPLACE] VIEW` statement for staged AST inlining."""
         if not isinstance(stmt.this, exp.Table) or stmt.expression is None:
             raise ValueError("Expected CREATE VIEW with table name and SELECT body.")
-        parts = _extract_table_parts(stmt.this)
+        parts = extract_table_parts(stmt.this)
         if parts is None:
             raise ValueError("Missing view name.")
         raw_dataset, name = parts
@@ -459,7 +459,7 @@ class TableFunctionRegistry:
         udf = stmt.this
         if not isinstance(udf.this, exp.Table):
             raise ValueError("Expected table-qualified name on CREATE TABLE FUNCTION.")
-        parts = _extract_table_parts(udf.this)
+        parts = extract_table_parts(udf.this)
         if parts is None:
             raise ValueError("Missing table function name.")
         raw_dataset, name = parts
@@ -522,7 +522,7 @@ class TableFunctionRegistry:
             dataset, fn_name, call_args = call_parts
             defn = self.resolve(dataset, fn_name)
             return (defn, call_args) if defn is not None else None
-        table_parts = _extract_table_parts(cur)
+        table_parts = extract_table_parts(cur)
         if table_parts is None:
             return None
         v_defn = self.resolve_view(*table_parts)
@@ -610,15 +610,15 @@ def _finalize_sqlite_ast(
     default_dataset: str | None,
     preserved_tables: frozenset[str] = frozenset(),
 ) -> str:
-    rewritten, flat_to_original = _rewrite_qualified_tables(
+    rewritten, flat_to_original = rewrite_qualified_tables(
         ast_node,
         qualify_datasets=qualify_datasets,
         default_dataset=default_dataset,
         preserved_tables=preserved_tables,
     )
-    rewritten = _rewrite_struct_paths(
+    rewritten = rewrite_struct_paths(
         rewritten,
-        scope=_EMPTY_SCOPE,
+        scope=EMPTY_SCOPE,
         flat_to_original=flat_to_original,
     )
     for _ in range(12):
@@ -626,7 +626,7 @@ def _finalize_sqlite_ast(
 
         def _rewrite_step(node: exp.Expr) -> exp.Expr:
             nonlocal changed
-            out = _rewrite_bq_node_for_sqlite(node)
+            out = rewrite_bq_node_for_sqlite(node)
             if out is not node:
                 changed = True
             return out

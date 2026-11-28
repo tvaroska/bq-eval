@@ -239,9 +239,11 @@ def test_split_sa_gold_staging_zero_json_and_uc9_tenant_isolation() -> None:
         project_id="proj-x",
         gold_dataset_id="agent_eval",
     )
-    # Zero Gold routines may ever be authorized on `silver_internal`.
+    # Zero Gold routines may ever be authorized on `silver_internal`; `requests` reads platform logs, not shared `obs_logs`.
     silver_int_entries = routine_auth.get("silver_internal", ())
     assert not any(ds == "agent_eval" for _, ds, _ in silver_int_entries)
+    assert ("proj-x", "silver_open", "requests") in silver_int_entries
+    assert ("proj-x", "silver_open", "requests") not in routine_auth.get("obs_logs", ())
 
     view_auth = build_gold_view_authorizations(project_id="proj-x")
     for target_ds in ("agent_eval_internal", "silver_internal"):

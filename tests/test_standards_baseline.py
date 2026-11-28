@@ -43,7 +43,7 @@ BANNED_GLOBAL_IGNORES = ("BLE001", "E722", "B904")
 MIN_PYTHON = (3, 12)
 MAX_SOURCE_LINES = 800
 
-SOURCE_SUFFIXES = {".py", ".go", ".ts", ".tsx", ".js", ".c", ".h", ".cpp"}
+SOURCE_SUFFIXES = {".py", ".go", ".ts", ".tsx", ".js", ".c", ".h", ".cpp", ".sql"}
 SKIP_DIRS = {
     "__pycache__",
     "__tests__",
