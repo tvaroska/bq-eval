@@ -84,6 +84,11 @@ def qualify_project_datasets(  # noqa: PLR0913
         .replace("${SUMMARY_TRACES_RELATION}", "agent_eval.gold_handoff_trace_eval")
         .replace("${SUMMARY_OUTCOMES_RELATION}", "agent_eval.v_hub_app_outcomes")
         .replace("${SUMMARY_VERDICTS_RELATION}", "agent_eval.v_eval_verdict_priced")
+        .replace("${OUTCOME_SLICES_RELATION}", "agent_eval.gold_handoff_outcomes")
+        .replace("${OUTCOME_TRACES_RELATION}", "agent_eval.gold_handoff_outcome_traces")
+        .replace("${OUTCOME_VERDICTS_RELATION}", "agent_eval.v_eval_verdict_priced")
+        .replace("${OUTCOME_ROLLUP_RELATION}", "agent_eval.v_hub_outcome_rollup")
+        .replace("${LIVE_OUTCOME_ROLLUP_RELATION}", "agent_eval.v_hub_outcome_rollup")
     )
     for dataset in DATASET_PREFIXES:
         target_ds = dataset_id if dataset == "agent_eval" else dataset

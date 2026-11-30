@@ -242,30 +242,6 @@ SELECT o.outcome_id, COALESCE(o.outcome_status,IF(o.is_closed,'unknown','open'))
   (o.is_closed AND COALESCE(o.outcome_status,'unknown')='succeeded' AND COALESCE(g.mtc,0)>0 AND COALESCE(g.ar0,FALSE) AND o.root_error_trace_count=0 AND o.failed_trace_count=0 AND o.rootless_trace_count=0 AND COALESCE(g.ev_ok,TRUE)) AS is_verified
 FROM ro AS o LEFT JOIN otg AS g ON o.outcome_id = g.outcome_id;
 
-CREATE OR REPLACE VIEW `agent_eval.v_cost_per_verified_outcome` AS
-WITH os0 AS (
-  SELECT w.outcome_id, COALESCE(o.outcome_owner,w.outcome_owner,w.apphub_application_id,'unregistered_app') AS apphub_application_id,
-    COALESCE(w.source_mode,o.source_mode,'UNSPECIFIED') AS source_mode, w.agent_name, COALESCE(o.outcome_status,'open') AS outcome_status, COALESCE(o.is_verified,FALSE) AS is_verified,
-    COUNT(DISTINCT w.trace_id) AS tc, COUNT(*) AS sc, SUM(w.input_tokens) AS in_t, SUM(w.output_tokens) AS ou_t, SUM(w.thinking_tokens) AS th_t, COUNTIF(w.span_cost_usd IS NULL) AS unp,
-    IF(COUNTIF(w.finops_traffic_type!='autorater_judge' AND w.span_cost_usd IS NULL)>0,NULL,SUM(IF(w.finops_traffic_type!='autorater_judge',w.span_cost_usd,0.0))) AS m_u,
-    IF(COUNTIF(w.finops_traffic_type='autorater_judge' AND w.span_cost_usd IS NULL)>0,NULL,SUM(IF(w.finops_traffic_type='autorater_judge',w.span_cost_usd,0.0))) AS j_u
-  FROM `agent_eval.v_trace_waterfall` AS w LEFT JOIN `agent_eval.v_outcomes` AS o ON w.outcome_id = o.outcome_id
-  LEFT JOIN `agent_eval.workload_thresholds` AS wt ON COALESCE(o.outcome_owner,w.outcome_owner,w.apphub_application_id,'unregistered_app') = wt.apphub_application_id
-  WHERE w.outcome_id IS NOT NULL AND NOT COALESCE(wt.is_external_counterparty,FALSE) GROUP BY 1,2,3,4,5,6
-),
-ws AS (
-  SELECT os.*, COALESCE(inf.estimated_infra_cost_usd,0.0)*COALESCE(SAFE_DIVIDE(os.sc,SUM(os.sc) OVER (PARTITION BY os.outcome_id)),0.0) AS inf_u
-  FROM os0 AS os LEFT JOIN `agent_eval.v_infra_cost_estimate` AS inf ON os.outcome_id = inf.outcome_id
-)
-SELECT apphub_application_id, source_mode, agent_name,
-  COUNT(DISTINCT outcome_id) AS total_outcomes, COUNT(DISTINCT IF(is_verified,outcome_id,NULL)) AS verified_outcomes, COUNT(DISTINCT IF(NOT is_verified,outcome_id,NULL)) AS unverified_or_failed_outcomes,
-  SUM(tc) AS total_traces, SUM(in_t) AS total_input_tokens, SUM(ou_t) AS total_output_tokens, SUM(th_t) AS total_thinking_tokens, SUM(unp) AS unpriced_spans,
-  IF(SUM(unp)>0,NULL,SUM(m_u)) AS measured_model_cost_usd, IF(SUM(unp)>0,NULL,SUM(j_u)) AS measured_judge_cost_usd, SUM(inf_u) AS estimated_infra_cost_usd,
-  IF(SUM(unp)>0,NULL,SUM(m_u+j_u)) AS total_ai_cost_usd, IF(SUM(unp)>0,NULL,SUM(m_u+j_u+inf_u)) AS total_cost_with_infra_usd,
-  IF(SUM(unp)>0,NULL,SAFE_DIVIDE(SUM(m_u+j_u),NULLIF(COUNT(DISTINCT IF(is_verified,outcome_id,NULL)),0))) AS cost_per_verified_outcome_ai_usd,
-  IF(SUM(unp)>0,NULL,SAFE_DIVIDE(SUM(m_u+j_u+inf_u),NULLIF(COUNT(DISTINCT IF(is_verified,outcome_id,NULL)),0))) AS cost_per_verified_outcome_usd
-FROM ws GROUP BY 1,2,3;
-
 CREATE OR REPLACE VIEW `agent_eval.v_skill_lineage_roi` AS
 WITH do0 AS (
   SELECT COALESCE(o.outcome_parent_id,w.outcome_id) AS doid, w.outcome_id, COALESCE(o.outcome_owner,w.outcome_owner,w.apphub_application_id) AS apphub_application_id,

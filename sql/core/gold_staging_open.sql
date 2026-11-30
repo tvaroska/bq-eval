@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS `agent_eval.gold_staged_open_waterfall` (
   tool_name STRING,
   tool_call_status STRING,
   status_code STRING,
-  rule0_pass BOOL,
+  span_call_ok BOOL,
   finops_traffic_type STRING,
   serving_traffic_type STRING,
   request_type_header STRING,
@@ -116,7 +116,7 @@ BEGIN
   SELECT
     trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
     service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
-    tool_name, tool_call_status, status_code, rule0_pass, finops_traffic_type, serving_traffic_type,
+    tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
     request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
     session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
     input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
@@ -136,7 +136,7 @@ BEGIN
     INSERT INTO `agent_eval.gold_staged_open_waterfall` (
       trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
-      tool_name, tool_call_status, status_code, rule0_pass, finops_traffic_type, serving_traffic_type,
+      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
       request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
       session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
@@ -148,7 +148,7 @@ BEGIN
     SELECT
       trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
-      tool_name, tool_call_status, status_code, rule0_pass, finops_traffic_type, serving_traffic_type,
+      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
       request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
       session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,

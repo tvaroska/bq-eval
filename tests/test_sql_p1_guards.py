@@ -366,9 +366,9 @@ def test_rule0_tolerates_retried_429_fails_non429_and_catches_rootless_user_spoo
         assert r429["tail_class"] == "LOOP_OR_ERROR_TAIL"
 
         wf429 = runner.query(
-            f"SELECT rule0_pass FROM `agent_eval.gold_trace_waterfall`(TIMESTAMP '{from_ts}', TIMESTAMP '{to_ts}') WHERE trace_id = 'tr-retried-429'"  # noqa: S608
+            f"SELECT span_call_ok FROM `agent_eval.gold_trace_waterfall`(TIMESTAMP '{from_ts}', TIMESTAMP '{to_ts}') WHERE trace_id = 'tr-retried-429'"  # noqa: S608
         ).rows
-        assert wf429 and all(int(str(r["rule0_pass"])) == 1 for r in wf429)
+        assert wf429 and all(int(str(r["span_call_ok"])) == 1 for r in wf429)
 
         r500 = rows["tr-swallowed-500"]
         assert int(str(r500["rule0_pass"])) == 0

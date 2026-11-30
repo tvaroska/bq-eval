@@ -14,15 +14,21 @@ from bq_eval.core.contract.pricing import (
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS, build_autorater_system_prompt
 
 __all__ = [
+    "OUTCOME_BINDING_HUB",
+    "OUTCOME_BINDING_LIVE",
+    "OUTCOME_BINDING_STAGED",
     "SUMMARY_BINDING_HUB",
     "SUMMARY_BINDING_HUB_ALIAS",
     "SUMMARY_BINDING_LIVE",
     "SUMMARY_BINDING_STAGED",
+    "OutcomeRollupBinding",
     "SummaryViewBinding",
     "build_ai_evaluate_agent_sql",
     "build_ai_generate_table_judge_sql",
     "escape_sql_xml_expr",
+    "outcome_rollup_bindings_for_mode",
     "render_calibrated_summary_sql",
+    "render_outcome_rollup_sql_variants",
     "summary_bindings_for_mode",
     "validate_sql_identifier",
 ]
@@ -505,6 +511,108 @@ FROM AI.EVALUATE_AGENT(
   ]
 );
 """  # noqa: S608
+
+
+@dataclass(frozen=True)
+class OutcomeRollupBinding:
+    """Target view names and relation bindings for `core/gold_outcome_rollup.sql`."""
+
+    rollup_view_name: str
+    app_outcomes_view_name: str
+    slices_relation: str
+    traces_relation: str
+    verdicts_relation: str
+
+
+OUTCOME_BINDING_HUB = OutcomeRollupBinding(
+    rollup_view_name="agent_eval.v_hub_outcome_rollup",
+    app_outcomes_view_name="agent_eval.v_hub_app_outcomes",
+    slices_relation="agent_eval.gold_handoff_outcomes",
+    traces_relation="agent_eval.gold_handoff_outcome_traces",
+    verdicts_relation="agent_eval.v_eval_verdict_priced",
+)
+OUTCOME_BINDING_LIVE = OutcomeRollupBinding(
+    rollup_view_name="agent_eval.v_live_outcome_rollup",
+    app_outcomes_view_name="agent_eval.v_live_summary_app_outcomes",
+    slices_relation="agent_eval.v_live_outcome_slices",
+    traces_relation="agent_eval.v_live_outcome_traces",
+    verdicts_relation="agent_eval.v_eval_verdict_priced",
+)
+OUTCOME_BINDING_STAGED = OutcomeRollupBinding(
+    rollup_view_name="agent_eval.v_staged_outcome_rollup",
+    app_outcomes_view_name="agent_eval.v_staged_app_outcomes",
+    slices_relation="agent_eval.v_staged_outcomes",
+    traces_relation="agent_eval.v_staged_outcome_traces",
+    verdicts_relation="agent_eval.v_staged_eval_verdict_priced",
+)
+
+
+def outcome_rollup_bindings_for_mode(mode: str) -> tuple[OutcomeRollupBinding, ...]:
+    """Return ordered outcome-rollup bindings rendered from the single outcome roll-up SQL file."""
+    if mode == "gold-hub":
+        return (OUTCOME_BINDING_HUB,)
+    if mode == "regional-eval":
+        return (OUTCOME_BINDING_LIVE, OUTCOME_BINDING_STAGED)
+    if mode == "gold":
+        return (OUTCOME_BINDING_LIVE, OUTCOME_BINDING_STAGED, OUTCOME_BINDING_HUB)
+    return ()
+
+
+_SQL_SPLIT_TOKEN_RE = re.compile(
+    r"--[^\n]*|/\*[\s\S]*?\*/|'(?:\\.|[^'])*'|\"(?:\\.|[^\"])*\"|`[^`]*`|;"
+)
+
+
+def _split_top_level_sql(raw_sql: str) -> list[str]:
+    """Split top-level semicolon-terminated SQL statements while ignoring quotes and comments."""
+    stmts: list[str] = []
+    start = 0
+    for match in _SQL_SPLIT_TOKEN_RE.finditer(raw_sql):
+        if match.group(0) == ";":
+            stmt = raw_sql[start : match.start()].strip()
+            if stmt:
+                stmts.append(stmt)
+            start = match.end()
+    tail = raw_sql[start:].strip()
+    if tail:
+        stmts.append(tail)
+    return stmts
+
+
+def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
+    """Render shared outcome roll-up views plus thin mode-appropriate CPVO selects."""
+    chunks = _split_top_level_sql(raw_sql)
+    if len(chunks) != 5:
+        raise ValueError(
+            f"Expected 5 statements in core/gold_outcome_rollup.sql, found {len(chunks)}."
+        )
+    rollup_tpl, app_tpl, hub_cpvo_stmt, ent_cpvo_stmt, compat_cpvo_stmt = chunks
+    variants: list[str] = []
+    for binding in outcome_rollup_bindings_for_mode(mode):
+        bound_rollup = (
+            rollup_tpl.replace(
+                "CREATE OR REPLACE VIEW `agent_eval.v_hub_outcome_rollup`",
+                f"CREATE OR REPLACE VIEW `{binding.rollup_view_name}`",
+                1,
+            )
+            .replace("${OUTCOME_SLICES_RELATION}", binding.slices_relation)
+            .replace("${OUTCOME_TRACES_RELATION}", binding.traces_relation)
+            .replace("${OUTCOME_VERDICTS_RELATION}", binding.verdicts_relation)
+        )
+        bound_app = app_tpl.replace(
+            "CREATE OR REPLACE VIEW `agent_eval.v_hub_app_outcomes`",
+            f"CREATE OR REPLACE VIEW `{binding.app_outcomes_view_name}`",
+            1,
+        ).replace("${OUTCOME_ROLLUP_RELATION}", binding.rollup_view_name)
+        variants.append(f"{bound_rollup};\n\n{bound_app};\n")
+    if mode in ("gold-hub", "gold"):
+        variants.append(f"{hub_cpvo_stmt};\n")
+    if mode in ("regional-eval", "gold"):
+        bound_ent = ent_cpvo_stmt.replace(
+            "${LIVE_OUTCOME_ROLLUP_RELATION}", OUTCOME_BINDING_LIVE.rollup_view_name
+        )
+        variants.append(f"{bound_ent};\n\n{compat_cpvo_stmt};\n")
+    return variants
 
 
 @dataclass(frozen=True)

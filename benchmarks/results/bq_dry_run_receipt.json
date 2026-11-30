@@ -1,5 +1,5 @@
 {
-  "checked": 126,
+  "checked": 132,
   "generated_statements": [
     "build_ai_generate_table_judge_sql",
     "build_ai_evaluate_agent_sql"
@@ -23,14 +23,19 @@
       "total": 7
     },
     "core/gold_eval_gates.sql": {
-      "checked": 10,
+      "checked": 9,
       "skipped": 0,
-      "total": 10
+      "total": 9
     },
     "core/gold_hub_handoff.sql": {
-      "checked": 6,
+      "checked": 5,
       "skipped": 0,
-      "total": 6
+      "total": 5
+    },
+    "core/gold_outcome_rollup.sql": {
+      "checked": 5,
+      "skipped": 0,
+      "total": 5
     },
     "core/gold_staging_open.sql": {
       "checked": 3,
@@ -38,9 +43,9 @@
       "total": 4
     },
     "core/gold_staging_restricted.sql": {
-      "checked": 6,
+      "checked": 7,
       "skipped": 2,
-      "total": 8
+      "total": 9
     },
     "core/pricing_seed.sql": {
       "checked": 2,
@@ -63,9 +68,9 @@
       "total": 6
     },
     "core/summary_views.sql": {
-      "checked": 4,
+      "checked": 6,
       "skipped": 0,
-      "total": 4
+      "total": 6
     },
     "demo/demo_time_shift_loadgen.sql": {
       "checked": 3,

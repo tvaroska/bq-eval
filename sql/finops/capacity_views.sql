@@ -496,7 +496,7 @@ WITH session_traces AS (
     IF(COUNTIF(span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(span_cost_usd)) AS trace_cost_usd,
     LOGICAL_OR(COALESCE(thought_signature_present, FALSE)) AS thought_signature_present,
     MAX(tool_definitions_sha256) AS tool_definitions_sha256,
-    LOGICAL_AND(rule0_pass AND status_code != 'ERROR') AS turn_ok
+    LOGICAL_AND(span_call_ok AND status_code != 'ERROR') AS turn_ok
   FROM `agent_eval.v_trace_waterfall`
   WHERE session_id IS NOT NULL AND session_id != ''
   GROUP BY apphub_application_id, session_id, trace_id
@@ -569,7 +569,7 @@ WITH bucketed AS (
     w.apphub_application_id,
     COUNT(*) AS span_count,
     COUNTIF(w.http_status_code = 429) AS http_429_count,
-    COUNTIF(NOT w.rule0_pass OR w.status_code = 'ERROR') AS rule0_fail_count,
+    COUNTIF(NOT w.span_call_ok OR w.status_code = 'ERROR') AS rule0_fail_count,
     APPROX_QUANTILES(w.latency_ms, 100)[OFFSET(95)] AS p95_latency_ms
   FROM `agent_eval.v_trace_waterfall` AS w
   WHERE w.model_name IS NOT NULL

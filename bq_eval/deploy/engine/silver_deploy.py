@@ -361,6 +361,8 @@ def build_silver_routine_authorizations(  # noqa: PLR0913
             (project_id, gold_dataset_id, "gold_call_costs"),
             (project_id, gold_dataset_id, "gold_trace_waterfall"),
             (project_id, gold_dataset_id, "gold_trace_sql_evaluation"),
+            (project_id, gold_dataset_id, "gold_effective_outcome_slices"),
+            (project_id, gold_dataset_id, "gold_effective_outcome_traces"),
         )
         ref_reading_tvfs.extend(gold_routines)
         _add(silver_open_dataset, gold_routines)
@@ -380,6 +382,7 @@ def build_gold_view_authorizations(
     staged_views = (
         (project_id, gold_dataset_id, "v_staged_trace_eval"),
         (project_id, gold_dataset_id, "v_staged_outcomes"),
+        (project_id, gold_dataset_id, "v_staged_outcome_traces"),
     )
     auth_lists: dict[str, list[tuple[str, str, str]]] = {}
     for target_ds in (gold_internal_dataset, silver_internal_dataset):

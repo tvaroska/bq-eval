@@ -84,7 +84,7 @@ def test_gold_views_match_silver_manifest_fixtures() -> None:
                 assert float(str(row["trace_span_cost_usd"])) > 0.0
 
         wf_rows = runner.query(
-            "SELECT trace_id, rule0_pass, span_cost_usd "
+            "SELECT trace_id, span_call_ok, span_cost_usd "
             "FROM `agent_eval.gold_trace_waterfall`"
             "(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-11-30 00:00:00 UTC')"
         ).rows

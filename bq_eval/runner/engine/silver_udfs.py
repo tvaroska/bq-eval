@@ -53,6 +53,11 @@ DEFAULT_SILVER_SQL_PARAMS: Mapping[str, str] = {
     "SUMMARY_TRACES_RELATION": "agent_eval.gold_handoff_trace_eval",
     "SUMMARY_OUTCOMES_RELATION": "agent_eval.v_hub_app_outcomes",
     "SUMMARY_VERDICTS_RELATION": "agent_eval.v_eval_verdict_priced",
+    "OUTCOME_SLICES_RELATION": "agent_eval.gold_handoff_outcomes",
+    "OUTCOME_TRACES_RELATION": "agent_eval.gold_handoff_outcome_traces",
+    "OUTCOME_VERDICTS_RELATION": "agent_eval.v_eval_verdict_priced",
+    "OUTCOME_ROLLUP_RELATION": "agent_eval.v_hub_outcome_rollup",
+    "LIVE_OUTCOME_ROLLUP_RELATION": "agent_eval.v_hub_outcome_rollup",
 }
 
 SILVER_MANIFEST_TABLE_MAP: Mapping[str, str] = {

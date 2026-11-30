@@ -55,11 +55,19 @@ CREATE TABLE IF NOT EXISTS `agent_eval.gold_handoff_outcomes` (
   outcome_id STRING NOT NULL,
   apphub_application_id STRING NOT NULL,
   business_unit STRING,
+  source_mode STRING,
+  agent_name STRING,
   outcome_status STRING,
   is_verified BOOL NOT NULL,
   activity_time TIMESTAMP NOT NULL,
   trace_count INT64,
+  span_count INT64,
+  input_tokens INT64,
+  output_tokens INT64,
+  thinking_tokens INT64,
   unpriced_spans INT64,
+  model_cost_usd FLOAT64,
+  span_judge_cost_usd FLOAT64,
   ai_cost_usd FLOAT64,
   infra_cost_usd FLOAT64,
   staged_at TIMESTAMP NOT NULL
@@ -67,7 +75,21 @@ CREATE TABLE IF NOT EXISTS `agent_eval.gold_handoff_outcomes` (
 PARTITION BY DATE(activity_time)
 CLUSTER BY business_unit, apphub_application_id, outcome_id
 OPTIONS (
-  description = 'Text-free, tenant-free outcome-grain region-to-hub Gold hand-off (omits restricted tenant identifier per Silver open boundary).'
+  description = 'Text-free, tenant-free link-split outcome-slice region-to-hub Gold hand-off (omits restricted tenant identifier per Silver open boundary).'
+);
+
+CREATE TABLE IF NOT EXISTS `agent_eval.gold_handoff_outcome_traces` (
+  outcome_id STRING NOT NULL,
+  trace_id STRING NOT NULL,
+  business_unit STRING,
+  verdict_cost_share FLOAT64 NOT NULL,
+  activity_time TIMESTAMP NOT NULL,
+  staged_at TIMESTAMP NOT NULL
+)
+PARTITION BY DATE(activity_time)
+CLUSTER BY business_unit, outcome_id, trace_id
+OPTIONS (
+  description = 'Text-free, tenant-free effective-outcome to trace membership bridge carrying pro-rata trace-verdict cost shares across linked and multi-outcome traces.'
 );
 
 -- Deduplicated, priced judge verdicts reading exclusively through `v_eval_verdicts_text_free`.
@@ -325,117 +347,3 @@ FROM scm AS cm
 LEFT JOIN so AS o ON cm.app_id = o.app_id AND cm.rubric_id = o.rubric_id
 LEFT JOIN sd AS d ON cm.app_id = d.app_id AND cm.rubric_id = d.rubric_id
 LEFT JOIN ssp AS p ON cm.app_id = p.app_id AND cm.rubric_id = p.rubric_id;
-
--- Hub outcome rollup combining text-free hand-off tables with latest text-free verdicts.
-CREATE OR REPLACE VIEW `agent_eval.v_hub_app_outcomes` AS
-WITH jo AS (
-  SELECT
-    outcome_id,
-    LOGICAL_AND(IF(s2, binary_pass, NULL)) AS s2_ok,
-    COUNTIF(jc IS NULL) AS uj_c,
-    SUM(jc) AS ej_u
-  FROM `agent_eval.v_eval_verdict_priced`
-  WHERE outcome_id IS NOT NULL
-  GROUP BY 1
-),
-jt AS (
-  SELECT
-    trace_id,
-    LOGICAL_AND(IF(s2, binary_pass, NULL)) AS s2_ok,
-    COUNTIF(jc IS NULL) AS uj_c,
-    SUM(jc) AS ej_u
-  FROM `agent_eval.v_eval_verdict_priced`
-  WHERE outcome_id IS NULL
-  GROUP BY 1
-),
-tr_out_j AS (
-  SELECT
-    et.outcome_id,
-    COUNT(DISTINCT et.trace_id) AS tr_cnt,
-    SUM(COALESCE(jt.uj_c, 0)) AS tuj_c,
-    SUM(COALESCE(jt.ej_u, 0.0)) AS tej_u,
-    LOGICAL_AND(COALESCE(jt.s2_ok, TRUE)) AS ts2_ok,
-    SUM(COALESCE(et.span_autorater_judge_usd, 0.0)) AS out_sj
-  FROM (
-    SELECT outcome_id, trace_id, span_autorater_judge_usd
-    FROM `agent_eval.gold_handoff_trace_eval`
-    WHERE outcome_id IS NOT NULL
-  ) AS et
-  LEFT JOIN jt ON et.trace_id = jt.trace_id
-  GROUP BY 1
-)
-SELECT
-  o.apphub_application_id AS app_id,
-  COUNT(DISTINCT o.outcome_id) AS otc,
-  COUNT(DISTINCT IF(o.is_verified AND COALESCE(jo.s2_ok, TRUE) AND COALESCE(toj.ts2_ok, TRUE), o.outcome_id, NULL)) AS ovc,
-  SUM(COALESCE(o.trace_count, toj.tr_cnt, 0)) AS total_traces,
-  SUM(COALESCE(o.unpriced_spans, 0) + COALESCE(jo.uj_c, 0) + COALESCE(toj.tuj_c, 0)) AS unp,
-  IF(
-    SUM(COALESCE(o.unpriced_spans, 0) + COALESCE(jo.uj_c, 0) + COALESCE(toj.tuj_c, 0)) > 0
-      OR COUNTIF(o.ai_cost_usd IS NULL) > 0,
-    CAST(NULL AS FLOAT64),
-    SUM(GREATEST(0.0, COALESCE(o.ai_cost_usd, 0.0) - COALESCE(toj.out_sj, 0.0)))
-  ) AS model_u,
-  IF(
-    SUM(COALESCE(o.unpriced_spans, 0) + COALESCE(jo.uj_c, 0) + COALESCE(toj.tuj_c, 0)) > 0
-      OR COUNTIF(o.ai_cost_usd IS NULL) > 0,
-    CAST(NULL AS FLOAT64),
-    SUM(GREATEST(COALESCE(toj.out_sj, 0.0), COALESCE(jo.ej_u, 0.0) + COALESCE(toj.tej_u, 0.0)))
-  ) AS judge_u,
-  SUM(COALESCE(o.infra_cost_usd, 0.0)) AS infra_u,
-  IF(
-    SUM(COALESCE(o.unpriced_spans, 0) + COALESCE(jo.uj_c, 0) + COALESCE(toj.tuj_c, 0)) > 0
-      OR COUNTIF(o.ai_cost_usd IS NULL) > 0,
-    CAST(NULL AS FLOAT64),
-    SUM(
-      COALESCE(o.ai_cost_usd, 0.0)
-      + GREATEST(0.0, (COALESCE(jo.ej_u, 0.0) + COALESCE(toj.tej_u, 0.0)) - COALESCE(toj.out_sj, 0.0))
-    )
-  ) AS ai_u,
-  IF(
-    SUM(COALESCE(o.unpriced_spans, 0) + COALESCE(jo.uj_c, 0) + COALESCE(toj.tuj_c, 0)) > 0
-      OR COUNTIF(o.ai_cost_usd IS NULL) > 0,
-    CAST(NULL AS FLOAT64),
-    SUM(
-      COALESCE(o.ai_cost_usd, 0.0)
-      + COALESCE(o.infra_cost_usd, 0.0)
-      + GREATEST(0.0, (COALESCE(jo.ej_u, 0.0) + COALESCE(toj.tej_u, 0.0)) - COALESCE(toj.out_sj, 0.0))
-    )
-  ) AS ai_inf_u
-FROM `agent_eval.gold_handoff_outcomes` AS o
-LEFT JOIN jo ON o.outcome_id = jo.outcome_id
-LEFT JOIN tr_out_j AS toj ON o.outcome_id = toj.outcome_id
-GROUP BY 1;
-
--- Consolidated Hub Cost per Verified Outcome view (zero restricted or internal dataset references).
-CREATE OR REPLACE VIEW `agent_eval.v_hub_cost_per_verified_outcome` AS
-SELECT
-  o.app_id AS apphub_application_id,
-  o.otc AS total_outcomes,
-  o.ovc AS verified_outcomes,
-  (o.otc - o.ovc) AS unverified_or_failed_outcomes,
-  o.total_traces,
-  o.unp AS unpriced_spans,
-  o.model_u AS measured_model_cost_usd,
-  o.judge_u AS measured_judge_cost_usd,
-  o.infra_u AS estimated_infra_cost_usd,
-  COALESCE(qc.bq_query_cost_usd, 0.0) AS bq_query_cost_usd,
-  o.ai_u AS total_ai_cost_usd,
-  IF(
-    o.ai_inf_u IS NULL,
-    CAST(NULL AS FLOAT64),
-    o.ai_inf_u + COALESCE(qc.bq_query_cost_usd, 0.0)
-  ) AS total_cost_with_infra_usd,
-  IF(
-    o.ai_u IS NULL,
-    CAST(NULL AS FLOAT64),
-    SAFE_DIVIDE(o.ai_u, NULLIF(o.ovc, 0))
-  ) AS cost_per_verified_outcome_ai_usd,
-  IF(
-    o.ai_inf_u IS NULL,
-    CAST(NULL AS FLOAT64),
-    SAFE_DIVIDE(o.ai_inf_u + COALESCE(qc.bq_query_cost_usd, 0.0), NULLIF(o.ovc, 0))
-  ) AS cost_per_verified_outcome_usd
-FROM `agent_eval.v_hub_app_outcomes` AS o
-LEFT JOIN `agent_eval.v_bq_query_cost_attribution` AS qc
-  ON o.app_id = qc.apphub_application_id;

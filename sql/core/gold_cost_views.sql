@@ -307,7 +307,7 @@ SELECT
   COALESCE(u.call_service_name, u.tr_service_name, 'agent-service') AS service_name,
   u.agent_name, u.otel_span_kind, u.span_kind, u.model_name, u.provider, u.lifecycle_track,
   u.tool_name, u.tool_call_status, u.status_code,
-  (u.call_ok AND COALESCE(u.tr_app_failed, 0) = 0 AND COALESCE(u.tr_root_err, 0) = 0) AS rule0_pass,
+  (u.call_ok AND COALESCE(u.tr_app_failed, 0) = 0 AND COALESCE(u.tr_root_err, 0) = 0) AS span_call_ok,
   COALESCE(u.raw_finops_traffic_type, u.tr_traffic_type, 'production_inference') AS finops_traffic_type,
   u.serving_traffic_type, u.request_type_header, u.http_status_code,
   COALESCE(u.raw_outcome_id, u.tr_outcome_id) AS outcome_id,
@@ -333,7 +333,7 @@ CREATE OR REPLACE VIEW `agent_eval.v_trace_waterfall` AS
 SELECT
   trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center, service_name,
   agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track, tool_name, tool_call_status,
-  status_code, rule0_pass, finops_traffic_type, serving_traffic_type, request_type_header, http_status_code,
+  status_code, span_call_ok, finops_traffic_type, serving_traffic_type, request_type_header, http_status_code,
   outcome_id, outcome_owner, source_mode, skill_id, skill_version, session_id, turn_index, start_time, end_time,
   receive_time, latency_ms, ingestion_lag_ms, input_tokens, cached_input_tokens, cache_write_5m_tokens,
   cache_write_1h_tokens, uncached_input_tokens, output_tokens, thinking_tokens, min_cache_tokens,

@@ -16,7 +16,11 @@ from bq_eval.core.contract.otel import (
 )
 from bq_eval.core.contract.results import BqQueryCostRow
 from bq_eval.core.engine.resources import resolve_packaged_data
-from bq_eval.core.engine.sql_eval import render_calibrated_summary_sql, summary_bindings_for_mode
+from bq_eval.core.engine.sql_eval import (
+    render_calibrated_summary_sql,
+    render_outcome_rollup_sql_variants,
+    summary_bindings_for_mode,
+)
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.cache import (
     compute_sql_tree_fingerprint,
@@ -58,6 +62,7 @@ GOLD_BOOT_ORDER: tuple[str, ...] = (
     "core/summary_views.sql",
     "core/gold_staging_open.sql",
     "core/gold_staging_restricted.sql",
+    "core/gold_outcome_rollup.sql",
     "core/gold_calibrated_summary.sql",
     "finops/capacity_views.sql",
 )
@@ -130,6 +135,11 @@ def _register_boot_sql_file(
     *,
     mode: str = "gold",
 ) -> None:
+    if rel == "core/gold_outcome_rollup.sql":
+        raw = (sql_dir / rel).read_text(encoding="utf-8")
+        for variant in render_outcome_rollup_sql_variants(raw, mode):
+            runner.register_sql(render_silver_sql(variant, _TEMPLATE_PARAMS))
+        return
     if rel == "core/gold_calibrated_summary.sql":
         raw = (sql_dir / rel).read_text(encoding="utf-8")
         for binding in summary_bindings_for_mode(mode):

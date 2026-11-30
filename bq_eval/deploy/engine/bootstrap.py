@@ -8,8 +8,10 @@ from pathlib import Path
 
 from bq_eval.core.engine.resources import resolve_packaged_data
 from bq_eval.core.engine.sql_eval import (
+    OUTCOME_BINDING_HUB,
     SUMMARY_BINDING_HUB,
     render_calibrated_summary_sql,
+    render_outcome_rollup_sql_variants,
     summary_bindings_for_mode,
 )
 from bq_eval.deploy.contract.bootstrap import BootstrapMode, BootstrapValidationReport
@@ -34,6 +36,7 @@ GOLD_SQL_ORDER: tuple[str, ...] = (
     "core/summary_views.sql",
     "core/gold_staging_open.sql",
     "core/gold_staging_restricted.sql",
+    "core/gold_outcome_rollup.sql",
     "core/gold_calibrated_summary.sql",
     "finops/capacity_views.sql",
 )
@@ -49,6 +52,7 @@ REGIONAL_EVAL_GOLD_SQL_ORDER: tuple[str, ...] = (
     "core/gold_hub_handoff.sql",
     "core/summary_views.sql",
     "core/gold_staging_restricted.sql",
+    "core/gold_outcome_rollup.sql",
     "core/gold_calibrated_summary.sql",
 )
 
@@ -60,6 +64,7 @@ GOLD_HUB_SQL_ORDER: tuple[str, ...] = (
     "core/gold_cost_views.sql",
     "core/gold_staging_open.sql",
     "core/gold_hub_handoff.sql",
+    "core/gold_outcome_rollup.sql",
     "core/gold_calibrated_summary.sql",
     "finops/capacity_views.sql",
 )
@@ -69,6 +74,7 @@ _OPEN_ONLY_GOLD_FILES: frozenset[str] = frozenset(
         "core/gold_cost_views.sql",
         "core/gold_staging_open.sql",
         "core/gold_hub_handoff.sql",
+        "core/gold_outcome_rollup.sql",
         "core/gold_calibrated_summary.sql",
         "finops/capacity_views.sql",
     }
@@ -358,6 +364,11 @@ def substitute_sql_parameters(  # noqa: PLR0913
         .replace("${SUMMARY_TRACES_RELATION}", SUMMARY_BINDING_HUB.traces_relation)
         .replace("${SUMMARY_OUTCOMES_RELATION}", SUMMARY_BINDING_HUB.outcomes_relation)
         .replace("${SUMMARY_VERDICTS_RELATION}", SUMMARY_BINDING_HUB.verdicts_relation)
+        .replace("${OUTCOME_SLICES_RELATION}", OUTCOME_BINDING_HUB.slices_relation)
+        .replace("${OUTCOME_TRACES_RELATION}", OUTCOME_BINDING_HUB.traces_relation)
+        .replace("${OUTCOME_VERDICTS_RELATION}", OUTCOME_BINDING_HUB.verdicts_relation)
+        .replace("${OUTCOME_ROLLUP_RELATION}", OUTCOME_BINDING_HUB.rollup_view_name)
+        .replace("${LIVE_OUTCOME_ROLLUP_RELATION}", OUTCOME_BINDING_HUB.rollup_view_name)
         .replace("endpoint = 'gemini-3.8-flash'", f"endpoint = '{valid_flash_ep}'")
         .replace("endpoint = 'gemini-4-argon'", f"endpoint = '{valid_argon_ep}'")
     )
@@ -491,11 +502,14 @@ def render_bootstrap_statements(  # noqa: PLR0913
     )
     for rel_name in gold_files:
         raw = (resolved_sql_dir / rel_name).read_text(encoding="utf-8")
-        raw_variants = (
-            [render_calibrated_summary_sql(raw, b) for b in summary_bindings_for_mode(mode)]
-            if rel_name == "core/gold_calibrated_summary.sql"
-            else [raw]
-        )
+        if rel_name == "core/gold_outcome_rollup.sql":
+            raw_variants = render_outcome_rollup_sql_variants(raw, mode)
+        elif rel_name == "core/gold_calibrated_summary.sql":
+            raw_variants = [
+                render_calibrated_summary_sql(raw, b) for b in summary_bindings_for_mode(mode)
+            ]
+        else:
+            raw_variants = [raw]
         stmt_idx = 0
         for variant in raw_variants:
             rendered = substitute_sql_parameters(

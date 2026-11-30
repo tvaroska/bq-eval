@@ -179,9 +179,11 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
     assert {
         "gold_handoff_trace_eval",
         "gold_handoff_outcomes",
+        "gold_handoff_outcome_traces",
         "v_eval_verdicts_text_free",
         "v_eval_verdict_priced",
         "v_eval_calibration_metrics",
+        "v_hub_outcome_rollup",
         "v_hub_app_outcomes",
         "v_hub_cost_per_verified_outcome",
         "v_agent_eval_and_finops_summary",
@@ -220,11 +222,21 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
 
 
 def test_single_summary_body_prevents_live_staged_hub_drift() -> None:
-    """Only `gold_calibrated_summary.sql` defines the summary body; all modes emit identical columns."""
+    """Only `gold_calibrated_summary.sql` and `gold_outcome_rollup.sql` define summary/outcome rollups."""
     summary_views_sql = (SQL_DIR / "core" / "summary_views.sql").read_text(encoding="utf-8")
     staged_sql = (SQL_DIR / "core" / "gold_staging_restricted.sql").read_text(encoding="utf-8")
+    handoff_sql = (SQL_DIR / "core" / "gold_hub_handoff.sql").read_text(encoding="utf-8")
+    gates_sql = (SQL_DIR / "core" / "gold_eval_gates.sql").read_text(encoding="utf-8")
+    cost_sql = (SQL_DIR / "core" / "gold_cost_views.sql").read_text(encoding="utf-8")
     assert "v_agent_eval_and_finops_summary" not in summary_views_sql
     assert "v_staged_agent_eval_and_finops_summary" not in staged_sql
+    assert "v_live_summary_app_outcomes" not in summary_views_sql
+    assert "v_staged_app_outcomes" not in staged_sql
+    assert "v_hub_app_outcomes" not in handoff_sql
+    assert "v_cost_per_verified_outcome" not in gates_sql
+    assert "v_enterprise_cost_per_verified_outcome" not in summary_views_sql
+    assert "v_hub_cost_per_verified_outcome" not in handoff_sql
+    assert "rule0_pass" not in cost_sql
 
     with open_silver_gold_runner() as runner:
         live_cols = runner.query(
@@ -355,11 +367,16 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
 
         handoff_traces = region.query("SELECT * FROM `agent_eval.gold_handoff_trace_eval`")
         handoff_outcomes = region.query("SELECT * FROM `agent_eval.gold_handoff_outcomes`")
+        handoff_outcome_traces = region.query(
+            "SELECT * FROM `agent_eval.gold_handoff_outcome_traces`"
+        )
         text_free_verdicts = region.query("SELECT * FROM `agent_eval.v_eval_verdicts_text_free`")
         assert len(handoff_traces.rows) == 24
         assert len(handoff_outcomes.rows) == 4
+        assert len(handoff_outcome_traces.rows) == 24
         assert "tenant_id" not in handoff_traces.columns
         assert "tenant_id" not in handoff_outcomes.columns
+        assert "tenant_id" not in handoff_outcome_traces.columns
         assert "reasoning_trace" not in text_free_verdicts.columns
         assert all("SENSITIVE_IN_REGION_RATIONALE" not in str(r) for r in text_free_verdicts.rows)
 
@@ -384,49 +401,64 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
     with _open_isolated_gold_hub_runner() as hub:
         hub.load_rows("agent_eval.gold_handoff_trace_eval", handoff_traces.rows, append=False)
         hub.load_rows("agent_eval.gold_handoff_outcomes", handoff_outcomes.rows, append=False)
+        hub.load_rows(
+            "agent_eval.gold_handoff_outcome_traces",
+            handoff_outcome_traces.rows,
+            append=False,
+        )
         hub.load_rows("agent_eval.eval_results", text_free_verdicts.rows, append=False)
         hub.load_rows("agent_eval.sme_labels", sme_rows, append=False)
         hub.load_rows("silver_ref.app_registry", app_reg_rows, append=False)
         hub.load_rows("agent_eval.bq_query_jobs", bq_job_rows, append=False)
-
-        hub_sum = hub.query(
-            "SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary` "
-            "WHERE apphub_application_id = 'hub-parity-app'"
-        ).rows[0]
-        assert hub_sum["calibration_status"] == "CALIBRATED"
-        for col in (
-            "raw_judge_pass_rate",
-            "calibrated_pass_rate",
-            "calibrated_ci_95_lower",
-            "calibrated_ci_95_upper",
-            "autorater_judge_usd",
-            "total_spend_usd",
-            "cost_per_verified_outcome_usd",
-            "outcome_cost_per_verified_ai_usd",
-            "outcome_cost_per_verified_usd",
-        ):
-            assert float(str(hub_sum[col])) == pytest.approx(float(str(live_sum[col])), abs=1e-12)
-            assert float(str(hub_sum[col])) == pytest.approx(float(str(staged_sum[col])), abs=1e-12)
-            assert float(str(hub_sum[col])) == pytest.approx(
-                float(str(colocated_hub_sum[col])), abs=1e-12
-            )
-
-        hub_cpvo = hub.query(
-            "SELECT * FROM `agent_eval.v_hub_cost_per_verified_outcome` "
-            "WHERE apphub_application_id = 'hub-parity-app'"
-        ).rows[0]
-        assert int(str(hub_cpvo["total_outcomes"])) == 4
-        assert int(str(hub_cpvo["verified_outcomes"])) == 2
-        assert int(str(hub_cpvo["unverified_or_failed_outcomes"])) == 2
-        assert float(str(hub_cpvo["estimated_infra_cost_usd"])) > 0.0
-        assert float(str(hub_cpvo["bq_query_cost_usd"])) == pytest.approx(0.05, abs=1e-12)
-        assert float(str(hub_cpvo["cost_per_verified_outcome_usd"])) == pytest.approx(
-            float(str(hub_sum["outcome_cost_per_verified_usd"])), abs=1e-12
+        _assert_isolated_hub_parity(
+            hub, live_sum, staged_sum, colocated_hub_sum, text_free_verdicts.rows
         )
 
-        # Verify hub governance, eval runs, and previously dangling NFR gate all execute cleanly.
-        assert len(hub.query("SELECT * FROM `agent_eval.v_step3_eval_runs`").rows) == 2
-        assert hub.query("SELECT * FROM `agent_eval.v_step3_policy_nfr_gate`").rows == ()
-        assert len(hub.query("SELECT * FROM `agent_eval.v_app_risk_governance`").rows) == 1
-        assert (REPO_ROOT / "sql" / "core" / "gold_calibrated_summary.sql").stat().st_size <= 35_000
-        _assert_hub_resilience_and_orphan_guard(hub, text_free_verdicts.rows)
+
+def _assert_isolated_hub_parity(
+    hub: OfflineSqlRunner,
+    live_sum: Mapping[str, Any],
+    staged_sum: Mapping[str, Any],
+    colocated_hub_sum: Mapping[str, Any],
+    text_free_verdicts: Sequence[Mapping[str, Any]],
+) -> None:
+    hub_sum = hub.query(
+        "SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary` "
+        "WHERE apphub_application_id = 'hub-parity-app'"
+    ).rows[0]
+    assert hub_sum["calibration_status"] == "CALIBRATED"
+    for col in (
+        "raw_judge_pass_rate",
+        "calibrated_pass_rate",
+        "calibrated_ci_95_lower",
+        "calibrated_ci_95_upper",
+        "autorater_judge_usd",
+        "total_spend_usd",
+        "cost_per_verified_outcome_usd",
+        "outcome_cost_per_verified_ai_usd",
+        "outcome_cost_per_verified_usd",
+    ):
+        assert float(str(hub_sum[col])) == pytest.approx(float(str(live_sum[col])), abs=1e-12)
+        assert float(str(hub_sum[col])) == pytest.approx(float(str(staged_sum[col])), abs=1e-12)
+        assert float(str(hub_sum[col])) == pytest.approx(
+            float(str(colocated_hub_sum[col])), abs=1e-12
+        )
+
+    hub_cpvo = hub.query(
+        "SELECT * FROM `agent_eval.v_hub_cost_per_verified_outcome` "
+        "WHERE apphub_application_id = 'hub-parity-app'"
+    ).rows[0]
+    assert int(str(hub_cpvo["total_outcomes"])) == 4
+    assert int(str(hub_cpvo["verified_outcomes"])) == 2
+    assert int(str(hub_cpvo["unverified_or_failed_outcomes"])) == 2
+    assert float(str(hub_cpvo["estimated_infra_cost_usd"])) > 0.0
+    assert float(str(hub_cpvo["bq_query_cost_usd"])) == pytest.approx(0.05, abs=1e-12)
+    assert float(str(hub_cpvo["cost_per_verified_outcome_usd"])) == pytest.approx(
+        float(str(hub_sum["outcome_cost_per_verified_usd"])), abs=1e-12
+    )
+    assert len(hub.query("SELECT * FROM `agent_eval.v_step3_eval_runs`").rows) == 2
+    assert hub.query("SELECT * FROM `agent_eval.v_step3_policy_nfr_gate`").rows == ()
+    assert len(hub.query("SELECT * FROM `agent_eval.v_app_risk_governance`").rows) == 1
+    assert (REPO_ROOT / "sql" / "core" / "gold_calibrated_summary.sql").stat().st_size <= 35_000
+    assert (REPO_ROOT / "sql" / "core" / "gold_outcome_rollup.sql").stat().st_size <= 35_000
+    _assert_hub_resilience_and_orphan_guard(hub, text_free_verdicts)

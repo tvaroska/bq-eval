@@ -20,10 +20,22 @@ WITH entitled_traces AS (
       ELSE CAST(NULL AS FLOAT64)
     END AS eff_wt
   FROM `${SUMMARY_TRACES_RELATION}` AS t
+  WHERE t.trace_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+    AND t.trace_start_time < CURRENT_TIMESTAMP()
 ),
 dp AS (
-  SELECT *
-  FROM `${SUMMARY_VERDICTS_RELATION}`
+  SELECT v.*
+  FROM `${SUMMARY_VERDICTS_RELATION}` AS v
+  WHERE v.evaluated_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+    AND NOT EXISTS (
+      SELECT 1
+      FROM `${SUMMARY_TRACES_RELATION}` AS kt
+      WHERE kt.trace_id = v.trace_id
+        AND (
+          kt.trace_start_time < TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+          OR kt.trace_start_time >= CURRENT_TIMESTAMP()
+        )
+    )
 ),
 js AS (
   SELECT

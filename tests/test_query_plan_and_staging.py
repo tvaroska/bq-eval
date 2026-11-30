@@ -172,7 +172,7 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
     )[1].split("CREATE OR REPLACE VIEW `agent_eval.v_trace_sql_evaluation`")[0]
     assert tse_body.count("${SILVER_RESTRICTED_DATASET}.events`(") == 1
     v_outcomes_body = gates_sql.split("CREATE OR REPLACE VIEW `agent_eval.v_outcomes`")[1].split(
-        "CREATE OR REPLACE VIEW `agent_eval.v_cost_per_verified_outcome`"
+        "CREATE OR REPLACE VIEW `agent_eval.v_skill_lineage_roi`"
     )[0]
     assert v_outcomes_body.count("${SILVER_OPEN_DATASET}.events_open`(") == 1
 
@@ -248,7 +248,11 @@ def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
     view_auth = build_gold_view_authorizations(project_id="proj-x")
     for target_ds in ("agent_eval_internal", "silver_internal"):
         vnames = {tbl for _, _, tbl in view_auth[target_ds]}
-        assert vnames == {"v_staged_trace_eval", "v_staged_outcomes"}
+        assert vnames == {
+            "v_staged_trace_eval",
+            "v_staged_outcomes",
+            "v_staged_outcome_traces",
+        }
 
     # Execute 2-hop entitlement isolation on staged trace + outcome tables across two tenants in same BU.
     staged_traces = [
