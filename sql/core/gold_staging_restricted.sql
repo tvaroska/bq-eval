@@ -1,6 +1,7 @@
--- Gold Split-SA Restricted Staging & Region-to-Hub Hand-Off Publisher (`ADR-044`, `ADR-048`, `ADR-049`, `ADR-054`).
+-- Gold Split-SA Restricted Staging & Region-to-Hub Hand-Off Publisher (`ADR-044`, `ADR-048`, `ADR-049`, `ADR-054`, `ADR-055`).
 -- Hidden trace/outcome-grain tables in `${GOLD_INTERNAL_DATASET}` keep `(business_unit, tenant_id)` for regional 2-hop Authorized Views;
--- the same procedure atomically publishes tenant-free hand-off rows into `agent_eval.gold_handoff_{trace_eval,outcomes,outcome_traces}`.
+-- the same procedure atomically publishes tenant-free hand-off rows into `${GOLD_HANDOFF_DATASET}.gold_handoff_{trace_eval,outcomes,outcome_traces}`
+-- scoped strictly to caller-entitled full-access business units and gated by an open-metrics settled-turn completeness check.
 
 CREATE SCHEMA IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}`
 OPTIONS (description = 'Hidden trace/outcome-grain Gold staging tables accessed exclusively via Authorized Views in agent_eval.');
@@ -98,6 +99,34 @@ CREATE OR REPLACE PROCEDURE `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.refresh_gold
 )
 BEGIN
   DECLARE v_now TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
+  DECLARE v_ent_cnt INT64 DEFAULT 0;
+  DECLARE v_partial_unit_cnt INT64 DEFAULT 0;
+  DECLARE v_open_trace_cnt INT64 DEFAULT 0;
+  DECLARE v_rest_trace_cnt INT64 DEFAULT 0;
+  DECLARE v_cross_bu_cnt INT64 DEFAULT 0;
+  DECLARE v_lb_missing_cnt INT64 DEFAULT 0;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_caller_ent AS
+  SELECT business_unit, has_full_unit_access
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.caller_entitlements`();
+
+  SET v_ent_cnt = (SELECT COUNT(*) FROM _tmp_caller_ent);
+  IF v_ent_cnt = 0 THEN
+    RAISE USING MESSAGE = 'refresh_gold_restricted_staging refused: caller has zero unit_entitlements';
+  END IF;
+
+  SET v_partial_unit_cnt = (
+    SELECT COUNTIF(NOT COALESCE(has_full_unit_access, FALSE))
+    FROM _tmp_caller_ent
+  );
+  IF v_partial_unit_cnt > 0 THEN
+    RAISE USING MESSAGE = 'refresh_gold_restricted_staging refused: tenant-scoped caller cannot publish full-unit or tenant-free hand-off rows';
+  END IF;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_full_units AS
+  SELECT DISTINCT business_unit
+  FROM _tmp_caller_ent
+  WHERE has_full_unit_access IS TRUE;
 
   CREATE OR REPLACE TEMP TABLE _tmp_te AS
   SELECT * FROM `agent_eval.gold_trace_sql_evaluation`(p_from_time, p_to_time);
@@ -105,6 +134,35 @@ BEGIN
   CREATE OR REPLACE TEMP TABLE _tmp_tr_tenant AS
   SELECT trace_id, business_unit AS raw_business_unit, tenant_id
   FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(p_from_time, p_to_time);
+
+  CREATE OR REPLACE TEMP TABLE _tmp_open_settled AS
+  SELECT
+    trace_id,
+    COALESCE(business_unit, '__unowned__') AS bu_key
+  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(p_from_time, p_to_time)
+  WHERE is_turn IS TRUE
+    AND last_span_arrival_time <= TIMESTAMP_SUB(p_to_time, INTERVAL ${SETTLE_MINUTES} MINUTE);
+
+  SET v_open_trace_cnt = (
+    SELECT COUNT(DISTINCT o.trace_id)
+    FROM _tmp_open_settled AS o
+    INNER JOIN _tmp_full_units AS u ON o.bu_key = u.business_unit
+  );
+  SET v_rest_trace_cnt = (
+    SELECT COUNT(DISTINCT te.trace_id)
+    FROM _tmp_te AS te
+    INNER JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
+    INNER JOIN _tmp_full_units AS u ON COALESCE(tt.raw_business_unit, '__unowned__') = u.business_unit
+  );
+  IF v_rest_trace_cnt != v_open_trace_cnt THEN
+    RAISE USING MESSAGE = CONCAT(
+      'refresh_gold_restricted_staging refused: open vs restricted settled trace count mismatch for entitled units (open=',
+      CAST(v_open_trace_cnt AS STRING),
+      ', restricted=',
+      CAST(v_rest_trace_cnt AS STRING),
+      ')'
+    );
+  END IF;
 
   CREATE OR REPLACE TEMP TABLE _tmp_tp AS
   SELECT
@@ -179,7 +237,8 @@ BEGIN
     ) AS prior_turn_matched,
     v_now AS staged_at
   FROM _tmp_te AS te
-  LEFT JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
+  INNER JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
+  INNER JOIN _tmp_full_units AS fu ON COALESCE(tt.raw_business_unit, '__unowned__') = fu.business_unit
   LEFT JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
   LEFT JOIN (SELECT DISTINCT trace_id FROM _tmp_prior_tp) AS ptp
     ON COALESCE(tp.previous_interaction_id, te.previous_interaction_id) IS NOT NULL
@@ -193,67 +252,7 @@ BEGIN
   ) AS pconv
     ON te.conversation_id = pconv.conversation_id;
 
-  BEGIN TRANSACTION;
-    DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
-    WHERE (trace_start_time >= p_from_time AND trace_start_time < p_to_time)
-       OR (
-         trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-         AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-         AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_te)
-       );
-
-    INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` (
-      trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
-      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
-      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
-      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
-      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
-      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
-      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
-    )
-    SELECT
-      trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
-      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
-      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
-      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
-      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
-      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
-      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
-    FROM _tmp_staged_trace_eval;
-
-    DELETE FROM `agent_eval.gold_handoff_trace_eval`
-    WHERE (trace_start_time >= p_from_time AND trace_start_time < p_to_time)
-       OR (
-         trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-         AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-         AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_te)
-       );
-
-    INSERT INTO `agent_eval.gold_handoff_trace_eval` (
-      trace_id, apphub_application_id, business_unit, effective_risk_tier, risk_tier,
-      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
-      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
-      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
-      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
-      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
-      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
-    )
-    SELECT
-      trace_id, apphub_application_id, business_unit, effective_risk_tier, risk_tier,
-      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
-      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
-      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
-      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
-      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
-      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
-    FROM _tmp_staged_trace_eval;
-  COMMIT TRANSACTION;
-
-  CREATE OR REPLACE TEMP TABLE _tmp_active_outcomes AS
+  CREATE OR REPLACE TEMP TABLE _tmp_active_outcomes_all AS
   WITH win_links AS (
     SELECT primary_outcome_id, linked_outcome_id
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(
@@ -279,12 +278,124 @@ BEGIN
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(p_from_time, p_to_time)
   );
 
-  CREATE OR REPLACE TEMP TABLE _tmp_eff_ot AS
+  CREATE OR REPLACE TEMP TABLE _tmp_lb_open_traces AS
+  SELECT
+    trace_id,
+    COALESCE(business_unit, '__unowned__') AS bu_key,
+    (
+      is_turn IS TRUE
+      AND last_span_arrival_time <= TIMESTAMP_SUB(p_to_time, INTERVAL ${SETTLE_MINUTES} MINUTE)
+    ) AS is_settled_turn
+  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(
+    TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
+    p_to_time
+  );
+
+  CREATE OR REPLACE TEMP TABLE _tmp_lb_rest_traces AS
+  SELECT
+    trace_id,
+    business_unit AS raw_business_unit,
+    tenant_id,
+    (
+      is_turn IS TRUE
+      AND last_span_arrival_time <= TIMESTAMP_SUB(p_to_time, INTERVAL ${SETTLE_MINUTES} MINUTE)
+    ) AS is_settled_turn
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(
+    TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
+    p_to_time
+  );
+
+  CREATE OR REPLACE TEMP TABLE _tmp_eff_ot_all AS
   SELECT ot.*
   FROM `agent_eval.gold_effective_outcome_traces`(
     TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
     p_to_time
   ) AS ot
+  INNER JOIN _tmp_active_outcomes_all AS ao ON ot.outcome_id = ao.outcome_id;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_outcome_scope AS
+  WITH obus AS (
+    SELECT
+      ot.outcome_id,
+      COALESCE(
+        lt.bu_key,
+        IF(ot.business_unit = 'unassigned_bu', '__unowned__', COALESCE(ot.business_unit, '__unowned__'))
+      ) AS bu_key
+    FROM _tmp_eff_ot_all AS ot
+    LEFT JOIN _tmp_lb_open_traces AS lt ON ot.trace_id = lt.trace_id
+    UNION DISTINCT
+    SELECT
+      oo.outcome_id,
+      oo.business_unit AS bu_key
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(
+      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
+      p_to_time
+    ) AS oo
+    INNER JOIN _tmp_active_outcomes_all AS ao ON oo.outcome_id = ao.outcome_id
+    WHERE oo.business_unit IS NOT NULL
+    UNION DISTINCT
+    SELECT
+      oo.outcome_id,
+      '__unowned__' AS bu_key
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(
+      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
+      p_to_time
+    ) AS oo
+    INNER JOIN _tmp_active_outcomes_all AS ao ON oo.outcome_id = ao.outcome_id
+    WHERE oo.business_unit IS NULL
+      AND NOT EXISTS (SELECT 1 FROM _tmp_eff_ot_all AS ot WHERE ot.outcome_id = oo.outcome_id)
+  )
+  SELECT
+    o.outcome_id,
+    COUNTIF(u.business_unit IS NOT NULL) AS entitled_bu_cnt,
+    COUNTIF(u.business_unit IS NULL) AS other_bu_cnt
+  FROM obus AS o
+  LEFT JOIN _tmp_full_units AS u ON o.bu_key = u.business_unit
+  GROUP BY o.outcome_id;
+
+  SET v_cross_bu_cnt = (
+    SELECT COUNT(*)
+    FROM _tmp_outcome_scope
+    WHERE entitled_bu_cnt > 0 AND other_bu_cnt > 0
+  );
+  IF v_cross_bu_cnt > 0 THEN
+    RAISE USING MESSAGE = CONCAT(
+      'refresh_gold_restricted_staging refused: ',
+      CAST(v_cross_bu_cnt AS STRING),
+      ' active outcome(s) span business units outside caller entitlements'
+    );
+  END IF;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_peer_bu_outcomes AS
+  SELECT DISTINCT outcome_id
+  FROM _tmp_outcome_scope
+  WHERE other_bu_cnt > 0
+    AND outcome_id IS NOT NULL;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_active_outcomes AS
+  SELECT outcome_id
+  FROM _tmp_outcome_scope
+  WHERE entitled_bu_cnt > 0 AND other_bu_cnt = 0;
+
+  SET v_lb_missing_cnt = (
+    SELECT COUNT(DISTINCT ot.trace_id)
+    FROM _tmp_eff_ot_all AS ot
+    INNER JOIN _tmp_active_outcomes AS ao ON ot.outcome_id = ao.outcome_id
+    INNER JOIN _tmp_lb_open_traces AS lo ON ot.trace_id = lo.trace_id AND lo.is_settled_turn IS TRUE
+    LEFT JOIN _tmp_lb_rest_traces AS lr ON ot.trace_id = lr.trace_id AND lr.is_settled_turn IS TRUE
+    WHERE lr.trace_id IS NULL
+  );
+  IF v_lb_missing_cnt > 0 THEN
+    RAISE USING MESSAGE = CONCAT(
+      'refresh_gold_restricted_staging refused: ',
+      CAST(v_lb_missing_cnt AS STRING),
+      ' settled outcome trace(s) visible in silver_open are missing from silver_restricted'
+    );
+  END IF;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_eff_ot AS
+  SELECT ot.*
+  FROM _tmp_eff_ot_all AS ot
   INNER JOIN _tmp_active_outcomes AS ao ON ot.outcome_id = ao.outcome_id;
 
   CREATE OR REPLACE TEMP TABLE _tmp_out_tenant AS
@@ -295,17 +406,10 @@ BEGIN
       p_to_time
     )
   ),
-  lb_tr_tenant AS (
-    SELECT trace_id, business_unit AS raw_business_unit, tenant_id
-    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(
-      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-      p_to_time
-    )
-  ),
   raw_t AS (
     SELECT ot.outcome_id, tt.raw_business_unit AS bu, tt.tenant_id
     FROM _tmp_eff_ot AS ot
-    LEFT JOIN lb_tr_tenant AS tt ON ot.trace_id = tt.trace_id
+    LEFT JOIN _tmp_lb_rest_traces AS tt ON ot.trace_id = tt.trace_id
     UNION ALL
     SELECT
       COALESCE(ll.linked_outcome_id, e.outcome_id) AS outcome_id,
@@ -368,9 +472,83 @@ BEGIN
   LEFT JOIN _tmp_out_tenant AS tn ON ot.outcome_id = tn.outcome_id;
 
   BEGIN TRANSACTION;
+    DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
+    WHERE COALESCE(business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+      AND (
+        (trace_start_time >= p_from_time AND trace_start_time < p_to_time)
+        OR (
+          trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+          AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+          AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_staged_trace_eval)
+        )
+      );
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` (
+      trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
+      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
+      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
+      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
+    )
+    SELECT
+      trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
+      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
+      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
+      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
+    FROM _tmp_staged_trace_eval;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND COALESCE(business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+      AND (
+        (trace_start_time >= p_from_time AND trace_start_time < p_to_time)
+        OR (
+          trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+          AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+          AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_staged_trace_eval)
+        )
+      );
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval` (
+      source_region, window_from_time, window_to_time,
+      trace_id, apphub_application_id, business_unit, effective_risk_tier, risk_tier,
+      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
+      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
+      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      trace_id, apphub_application_id, business_unit, effective_risk_tier, risk_tier,
+      outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
+      primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
+      agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
+    FROM _tmp_staged_trace_eval;
+
     DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes`
-    WHERE (activity_time >= p_from_time AND activity_time < p_to_time)
-       OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes);
+    WHERE (
+        COALESCE(business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+        OR (business_unit IS NULL AND outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes))
+      )
+      AND outcome_id NOT IN (SELECT outcome_id FROM _tmp_peer_bu_outcomes)
+      AND (
+        (activity_time >= p_from_time AND activity_time < p_to_time)
+        OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes)
+      );
 
     INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcomes` (
       outcome_id, apphub_application_id, business_unit, tenant_id, source_mode, agent_name,
@@ -386,8 +564,15 @@ BEGIN
     FROM _tmp_outcomes;
 
     DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcome_traces`
-    WHERE (activity_time >= p_from_time AND activity_time < p_to_time)
-       OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes);
+    WHERE (
+        COALESCE(business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+        OR (business_unit IS NULL AND outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes))
+      )
+      AND outcome_id NOT IN (SELECT outcome_id FROM _tmp_peer_bu_outcomes)
+      AND (
+        (activity_time >= p_from_time AND activity_time < p_to_time)
+        OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes)
+      );
 
     INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_outcome_traces` (
       outcome_id, trace_id, business_unit, tenant_id, verdict_cost_share, activity_time, staged_at
@@ -396,31 +581,51 @@ BEGIN
       outcome_id, trace_id, business_unit, tenant_id, verdict_cost_share, activity_time, staged_at
     FROM _tmp_outcome_traces;
 
-    DELETE FROM `agent_eval.gold_handoff_outcomes`
-    WHERE (activity_time >= p_from_time AND activity_time < p_to_time)
-       OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes);
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND (
+        COALESCE(business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+        OR (business_unit IS NULL AND outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes))
+      )
+      AND outcome_id NOT IN (SELECT outcome_id FROM _tmp_peer_bu_outcomes)
+      AND (
+        (activity_time >= p_from_time AND activity_time < p_to_time)
+        OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes)
+      );
 
-    INSERT INTO `agent_eval.gold_handoff_outcomes` (
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes` (
+      source_region, window_from_time, window_to_time,
       outcome_id, apphub_application_id, business_unit, source_mode, agent_name,
       outcome_status, is_verified, activity_time, trace_count, span_count, input_tokens,
       output_tokens, thinking_tokens, unpriced_spans, model_cost_usd, span_judge_cost_usd,
       ai_cost_usd, infra_cost_usd, staged_at
     )
     SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       outcome_id, apphub_application_id, business_unit, source_mode, agent_name,
       outcome_status, is_verified, activity_time, trace_count, span_count, input_tokens,
       output_tokens, thinking_tokens, unpriced_spans, model_cost_usd, span_judge_cost_usd,
       ai_cost_usd, infra_cost_usd, staged_at
     FROM _tmp_outcomes;
 
-    DELETE FROM `agent_eval.gold_handoff_outcome_traces`
-    WHERE (activity_time >= p_from_time AND activity_time < p_to_time)
-       OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes);
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcome_traces`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND (
+        COALESCE(business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+        OR (business_unit IS NULL AND outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes))
+      )
+      AND outcome_id NOT IN (SELECT outcome_id FROM _tmp_peer_bu_outcomes)
+      AND (
+        (activity_time >= p_from_time AND activity_time < p_to_time)
+        OR outcome_id IN (SELECT outcome_id FROM _tmp_active_outcomes)
+      );
 
-    INSERT INTO `agent_eval.gold_handoff_outcome_traces` (
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcome_traces` (
+      source_region, window_from_time, window_to_time,
       outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at
     )
     SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at
     FROM _tmp_outcome_traces;
   COMMIT TRANSACTION;

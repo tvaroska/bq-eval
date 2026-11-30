@@ -1,0 +1,13 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier stamping which spoke produced this query job row."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "job_id", "type": "STRING", "mode": "REQUIRED", "description": "BigQuery job identifier reconciled from INFORMATION_SCHEMA.JOBS_BY_PROJECT."},
+  {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Attributed application identifier from job labels or tool calls."},
+  {"name": "outcome_id", "type": "STRING", "mode": "NULLABLE", "description": "Optional business outcome identifier from job labels or tool calls."},
+  {"name": "total_bytes_billed", "type": "INT64", "mode": "REQUIRED", "description": "Bytes billed for on-demand query pricing."},
+  {"name": "total_slot_ms", "type": "INT64", "mode": "REQUIRED", "description": "Slot milliseconds consumed for capacity-slot pricing."},
+  {"name": "pricing_mode", "type": "STRING", "mode": "REQUIRED", "description": "BigQuery query pricing mode (on_demand or capacity_slot)."},
+  {"name": "query_cost_usd", "type": "FLOAT64", "mode": "REQUIRED", "description": "Attributed BigQuery execution cost in USD."},
+  {"name": "created_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC BigQuery job creation timestamp."}
+]

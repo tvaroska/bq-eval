@@ -284,3 +284,13 @@ SELECT
   cache_read_input_tokens, cache_write_input_tokens, reasoning_output_tokens, open_labels AS labels
 FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.traces_base`(from_time, to_time)
 );
+
+-- 2-hop caller-scoped entitlement summary so Gold staging can scope writes without reading `silver_internal` directly (`ADR-055`).
+CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.caller_entitlements`() AS (
+SELECT
+  business_unit,
+  LOGICAL_OR(tenant_id = '*') AS has_full_unit_access
+FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.unit_entitlements`
+WHERE LOWER(principal_email) = LOWER(SESSION_USER())
+GROUP BY business_unit
+);

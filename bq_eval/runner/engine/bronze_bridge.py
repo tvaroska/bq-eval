@@ -52,6 +52,7 @@ SILVER_BOOT_ORDER: tuple[str, ...] = (
 
 GOLD_BOOT_ORDER: tuple[str, ...] = (
     "core/ddl.sql",
+    "core/gold_handoff_ddl.sql",
     "core/pricing_seed.sql",
     "core/gold_cost_views.sql",
     "core/gold_eval_gates.sql",

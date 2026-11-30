@@ -78,23 +78,28 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
         elif mode == "gold-hub":
             assert not any(label.startswith("silver/") for label, _ in stmts)
             for expected in (
+                "agent_eval_handoff",
                 "v_eval_verdicts_text_free",
                 "gold_handoff_trace_eval",
                 "gold_handoff_outcomes",
+                "gold_handoff_eval_verdicts",
                 "CREATE OR REPLACE VIEW `cold-proj-01.agent_eval.v_agent_eval_and_finops_summary`",
                 "CREATE OR REPLACE VIEW `cold-proj-01.agent_eval.v_hub_cost_per_verified_outcome`",
                 "v_step3_paired_run_comparison",
                 "v_step3_policy_nfr_gate",
             ):
                 assert expected in joined
+            joined_no_literals = re.sub(r"'(?:\\.|[^'])*'", "''", joined)
             for forbidden in (
                 "silver_restricted",
                 "silver_internal",
                 "agent_eval_internal",
                 "AI.GENERATE_TABLE",
+                "eval_results",
             ):
                 assert forbidden not in joined
-            assert "tenant_id" not in joined.lower()
+            assert "reasoning_trace" not in joined_no_literals.lower()
+            assert "tenant_id" not in joined_no_literals.lower()
         else:
             assert "MERGE INTO `cold-proj-01.agent_eval.rubrics`" in joined
             assert (

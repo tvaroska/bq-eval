@@ -23,6 +23,11 @@ output "eval_internal_dataset_id" {
   value       = local.effective_eval_internal_dataset_id
 }
 
+output "eval_handoff_dataset_id" {
+  description = "Effective dedicated BigQuery dataset ID for text-free region-to-hub Gold hand-off tables."
+  value       = local.effective_eval_handoff_dataset_id
+}
+
 output "vertex_connection_name" {
   description = "Effective BigQuery Cloud Resource connection name."
   value       = local.effective_connection_name
@@ -36,6 +41,11 @@ output "scheduled_judge_disabled" {
 output "scheduled_staging_disabled" {
   description = "Whether the Split-SA Open and Restricted 15-minute Gold staging schedules are paused."
   value       = local.scheduled_staging_disabled
+}
+
+output "scheduled_handoff_transfer_disabled" {
+  description = "Whether the per-region Hub hand-off transfer scheduled query is paused."
+  value       = local.scheduled_handoff_transfer_disabled
 }
 
 output "silver_dataset_ids" {

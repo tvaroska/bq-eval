@@ -299,6 +299,13 @@ class OfflineSqlRunner:
         if self._live_stage_sigs:
             self._stage_snapshot = self._current_stage_snapshot()
 
+    def set_session_user(self, session_user: str) -> None:
+        """Switch active `SESSION_USER()` identity on this warehouse and invalidate cached stages."""
+        self.config = self.config.model_copy(update={"session_user": session_user})
+        self.conn.create_function("BQ_SESSION_USER", 0, lambda u=session_user: u)
+        self.conn.create_function("SESSION_USER", 0, lambda u=session_user: u)
+        self.clear_temp_stages()
+
     def clear_temp_stages(self) -> None:
         """Drop any cached temporary TVF/view stage tables from this SQLite connection."""
         for drop_sql in reversed(self._live_temp_drops):

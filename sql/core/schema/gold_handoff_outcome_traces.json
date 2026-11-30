@@ -1,0 +1,11 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier stamping which spoke produced this hand-off row."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the settled staging or transfer window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the settled staging or transfer window."},
+  {"name": "outcome_id", "type": "STRING", "mode": "REQUIRED", "description": "Effective business outcome identifier after M:N outcome_links expansion."},
+  {"name": "trace_id", "type": "STRING", "mode": "REQUIRED", "description": "W3C trace identifier participating in the effective outcome."},
+  {"name": "business_unit", "type": "STRING", "mode": "NULLABLE", "description": "Owning business unit (NULL fail-closed when outcome spans multiple business units)."},
+  {"name": "verdict_cost_share", "type": "FLOAT64", "mode": "REQUIRED", "description": "Pro-rata share of trace-keyed judge verdict spend allocated to this outcome."},
+  {"name": "activity_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Earliest UTC span or event timestamp linking this trace to the outcome."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when in-region staging materialized this row."}
+]

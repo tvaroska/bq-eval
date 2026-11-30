@@ -1,96 +1,7 @@
--- Gold Region-to-Hub Text-Free Hand-Off, Shared Verdict/Calibration Views, and Hub CPVO (`ADR-054`).
+-- Gold Shared Priced Text-Free Verdict & SME Calibration Views (`ADR-054`, `ADR-055`).
+-- Hand-off table DDL lives in `sql/core/gold_handoff_ddl.sql` under `${GOLD_HANDOFF_DATASET}`.
 -- Strict open-only boundary: zero references to `silver_restricted`, `silver_internal`,
 -- `agent_eval_internal`, Bronze landing tables, restricted tenant identifiers, or judge rationale text.
-
-CREATE TABLE IF NOT EXISTS `agent_eval.gold_handoff_trace_eval` (
-  trace_id STRING NOT NULL,
-  apphub_application_id STRING NOT NULL,
-  business_unit STRING,
-  effective_risk_tier STRING,
-  risk_tier STRING,
-  outcome_id STRING,
-  outcome_owner STRING,
-  conversation_id STRING,
-  previous_interaction_id STRING,
-  trace_start_time TIMESTAMP NOT NULL,
-  trace_end_time TIMESTAMP,
-  trace_latency_ms FLOAT64,
-  span_count INT64,
-  model_call_count INT64,
-  tool_call_count INT64,
-  tool_error_count INT64,
-  http_429_count INT64,
-  content_missing_call_count INT64,
-  platform_guardrail_blocks INT64,
-  rule0_pass BOOL,
-  is_loop_or_error_tail BOOL,
-  is_healthy_slow_tail BOOL,
-  primary_traffic_type STRING,
-  weighted_burndown_tokens FLOAT64,
-  production_inference_usd FLOAT64,
-  conflict_escalation_usd FLOAT64,
-  agent_gym_eval_usd FLOAT64,
-  span_autorater_judge_usd FLOAT64,
-  optimize_usd FLOAT64,
-  unclassified_usd FLOAT64,
-  unpriced_spans INT64,
-  trace_span_cost_usd FLOAT64,
-  sampling_mode STRING,
-  sampling_probability FLOAT64,
-  scaled_trace_weight FLOAT64,
-  cache_hit_ratio FLOAT64,
-  has_trace_payload BOOL NOT NULL,
-  empty_prior_history BOOL NOT NULL,
-  payload_read_incomplete BOOL NOT NULL,
-  prior_turn_matched BOOL NOT NULL,
-  staged_at TIMESTAMP NOT NULL
-)
-PARTITION BY DATE(trace_start_time)
-CLUSTER BY business_unit, apphub_application_id, trace_id
-OPTIONS (
-  description = 'Text-free, tenant-free trace-grain region-to-hub Gold hand-off (omits restricted tenant identifier per Silver open boundary).'
-);
-
-CREATE TABLE IF NOT EXISTS `agent_eval.gold_handoff_outcomes` (
-  outcome_id STRING NOT NULL,
-  apphub_application_id STRING NOT NULL,
-  business_unit STRING,
-  source_mode STRING,
-  agent_name STRING,
-  outcome_status STRING,
-  is_verified BOOL NOT NULL,
-  activity_time TIMESTAMP NOT NULL,
-  trace_count INT64,
-  span_count INT64,
-  input_tokens INT64,
-  output_tokens INT64,
-  thinking_tokens INT64,
-  unpriced_spans INT64,
-  model_cost_usd FLOAT64,
-  span_judge_cost_usd FLOAT64,
-  ai_cost_usd FLOAT64,
-  infra_cost_usd FLOAT64,
-  staged_at TIMESTAMP NOT NULL
-)
-PARTITION BY DATE(activity_time)
-CLUSTER BY business_unit, apphub_application_id, outcome_id
-OPTIONS (
-  description = 'Text-free, tenant-free link-split outcome-slice region-to-hub Gold hand-off (omits restricted tenant identifier per Silver open boundary).'
-);
-
-CREATE TABLE IF NOT EXISTS `agent_eval.gold_handoff_outcome_traces` (
-  outcome_id STRING NOT NULL,
-  trace_id STRING NOT NULL,
-  business_unit STRING,
-  verdict_cost_share FLOAT64 NOT NULL,
-  activity_time TIMESTAMP NOT NULL,
-  staged_at TIMESTAMP NOT NULL
-)
-PARTITION BY DATE(activity_time)
-CLUSTER BY business_unit, outcome_id, trace_id
-OPTIONS (
-  description = 'Text-free, tenant-free effective-outcome to trace membership bridge carrying pro-rata trace-verdict cost shares across linked and multi-outcome traces.'
-);
 
 -- Deduplicated, priced judge verdicts reading exclusively through `v_eval_verdicts_text_free`.
 CREATE OR REPLACE VIEW `agent_eval.v_eval_verdict_priced` AS
@@ -187,7 +98,7 @@ WITH ssc AS (
       COUNTIF(NOT human_pass AND NOT judge_pass) AS tn,
       COUNTIF(human_pass) AS hp,
       COUNTIF(NOT human_pass) AS hn
-    FROM `agent_eval.sme_labels`
+    FROM `${SME_LABELS_RELATION}`
     WHERE rule0_pass = TRUE
       AND sampling_stratum IS NOT NULL
       AND human_pass IS NOT NULL
@@ -236,7 +147,7 @@ so AS (
       AVG(IF(s.human_ordinal_score = 2, 0.5, 0.0) + IF(s.judge_ordinal_score = 2, 0.5, 0.0)) AS p2,
       AVG(IF(s.human_ordinal_score = 3, 0.5, 0.0) + IF(s.judge_ordinal_score = 3, 0.5, 0.0)) AS p3,
       AVG(IF(s.human_ordinal_score = 4, 0.5, 0.0) + IF(s.judge_ordinal_score = 4, 0.5, 0.0)) AS p4
-    FROM `agent_eval.sme_labels` AS s
+    FROM `${SME_LABELS_RELATION}` AS s
     LEFT JOIN `agent_eval.rubrics` AS r ON s.rubric_id = r.rubric_id
     WHERE s.rule0_pass = TRUE
       AND s.human_ordinal_score BETWEEN 1 AND 4
@@ -261,7 +172,7 @@ sd AS (
       AVG(IF(rater_a_score = 2, 0.5, 0.0) + IF(rater_b_score = 2, 0.5, 0.0)) AS p2,
       AVG(IF(rater_a_score = 3, 0.5, 0.0) + IF(rater_b_score = 3, 0.5, 0.0)) AS p3,
       AVG(IF(rater_a_score = 4, 0.5, 0.0) + IF(rater_b_score = 4, 0.5, 0.0)) AS p4
-    FROM `agent_eval.sme_labels`
+    FROM `${SME_LABELS_RELATION}`
     WHERE rule0_pass = TRUE
       AND rater_a_score BETWEEN 1 AND 4
       AND rater_b_score BETWEEN 1 AND 4
@@ -296,7 +207,7 @@ scm AS (
       MAX(rubric_version) AS srv
     FROM (
       SELECT *, (human_pass IS NOT NULL AND judge_pass IS NOT NULL) AS hj
-      FROM `agent_eval.sme_labels`
+      FROM `${SME_LABELS_RELATION}`
       WHERE rule0_pass = TRUE
     )
     GROUP BY 1, 2

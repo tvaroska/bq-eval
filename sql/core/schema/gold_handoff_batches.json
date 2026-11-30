@@ -1,0 +1,15 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for the transferred batch."},
+  {"name": "batch_id", "type": "STRING", "mode": "REQUIRED", "description": "Deterministic batch identifier for idempotent Hub transfer auditing."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transferred window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transferred window."},
+  {"name": "transport_mode", "type": "STRING", "mode": "REQUIRED", "description": "Adapter transport used (bq_same_location, gcs_bridge, or offline)."},
+  {"name": "trace_eval_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_trace_eval."},
+  {"name": "outcome_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_outcomes."},
+  {"name": "outcome_trace_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_outcome_traces."},
+  {"name": "eval_verdict_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_eval_verdicts."},
+  {"name": "sme_label_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_sme_labels."},
+  {"name": "bq_query_job_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_bq_query_jobs."},
+  {"name": "manifest_sha256", "type": "STRING", "mode": "REQUIRED", "description": "SHA-256 integrity digest over canonical transferred batch counts and keys."},
+  {"name": "transferred_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when the Hub committed this transfer batch."}
+]

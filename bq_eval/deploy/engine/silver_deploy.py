@@ -333,6 +333,7 @@ def build_silver_routine_authorizations(  # noqa: PLR0913
         (project_id, silver_restricted_dataset, "traces"),
         (project_id, silver_restricted_dataset, "trace_payloads"),
         (project_id, silver_restricted_dataset, "outcomes"),
+        (project_id, silver_restricted_dataset, "caller_entitlements"),
     )
     auth_lists: dict[str, list[tuple[str, str, str]]] = {}
 
@@ -431,6 +432,8 @@ def render_silver_params(  # noqa: PLR0913
     silver_open_dataset: str = "silver_open",
     silver_restricted_dataset: str = "silver_restricted",
     gold_internal_dataset: str = "agent_eval_internal",
+    gold_handoff_dataset: str = "agent_eval_handoff",
+    source_region: str = "local",
     traces_dataset_id: str = "obs_traces",
     platform_traces_dataset_id: str = "silver_internal",
     platform_traces_table_id: str = "platform_spans",
@@ -451,11 +454,14 @@ def render_silver_params(  # noqa: PLR0913
     """Validate and return deploy-time template constants for `sql/silver/*.sql` (`ADR-048`)."""
     if not _LOCATION_RE.fullmatch(location.strip()):
         raise ValueError(f"Invalid location: {location!r}")
+    if not _LOCATION_RE.fullmatch(source_region.strip()):
+        raise ValueError(f"Invalid source_region: {source_region!r}")
     _validate_silver_identifiers(
         single_idents=(
             ("silver_internal_dataset", silver_internal_dataset),
             ("silver_restricted_dataset", silver_restricted_dataset),
             ("gold_internal_dataset", gold_internal_dataset),
+            ("gold_handoff_dataset", gold_handoff_dataset),
             ("platform_traces_table_id", platform_traces_table_id),
             ("platform_logs_table_id", platform_logs_table_id),
         ),
@@ -499,6 +505,8 @@ def render_silver_params(  # noqa: PLR0913
         "SILVER_OPEN_DATASET": silver_open_dataset.strip(),
         "SILVER_RESTRICTED_DATASET": silver_restricted_dataset.strip(),
         "GOLD_INTERNAL_DATASET": gold_internal_dataset.strip(),
+        "GOLD_HANDOFF_DATASET": gold_handoff_dataset.strip(),
+        "SOURCE_REGION": source_region.strip(),
         "TRACES_DATASET_ID": traces_dataset_id.strip(),
         "PLATFORM_TRACES_DATASET_ID": platform_traces_dataset_id.strip(),
         "PLATFORM_TRACES_TABLE_ID": platform_traces_table_id.strip(),

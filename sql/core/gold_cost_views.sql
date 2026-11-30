@@ -347,7 +347,7 @@ WITH rj AS (
   SELECT apphub_application_id, job_id, total_bytes_billed, total_slot_ms,
     COALESCE(NULLIF(query_cost_usd, 0.0), IF(pricing_mode = 'capacity_slot', (total_slot_ms / 3600000.0) * 0.04, (total_bytes_billed / 1099511627776.0) * 6.25)) AS job_cost_usd,
     FALSE AS is_uf
-  FROM `agent_eval.bq_query_jobs`
+  FROM `${BQ_QUERY_JOBS_RELATION}`
 ),
 ut AS (
   SELECT COALESCE(tc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
@@ -356,7 +356,7 @@ ut AS (
     IF(COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0, (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) / 1099511627776.0) * 6.25, (COALESCE(tc.slot_ms, 0) / 3600000.0) * 0.04) AS job_cost_usd,
     TRUE AS is_uf
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) AS tc
-  LEFT JOIN `agent_eval.bq_query_jobs` AS j ON tc.job_id IS NOT NULL AND tc.job_id = j.job_id
+  LEFT JOIN `${BQ_QUERY_JOBS_RELATION}` AS j ON tc.job_id IS NOT NULL AND tc.job_id = j.job_id
   WHERE j.job_id IS NULL AND (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0 OR COALESCE(tc.slot_ms, 0) > 0)
 )
 SELECT apphub_application_id, COUNT(*) AS query_job_count, COUNTIF(is_uf) AS unlinked_tool_query_count,

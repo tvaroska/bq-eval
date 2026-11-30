@@ -160,6 +160,16 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
         help="Hidden Gold staging dataset ID read only via Authorized Views (default: agent_eval_internal).",
     )
     boot_p.add_argument(
+        "--gold-handoff-dataset",
+        default="agent_eval_handoff",
+        help="Dedicated text-free Gold hand-off dataset ID (default: agent_eval_handoff).",
+    )
+    boot_p.add_argument(
+        "--source-region",
+        default="local",
+        help="Regional perimeter identifier stamped onto hand-off rows (default: local).",
+    )
+    boot_p.add_argument(
         "--project-id",
         default=None,
         help="Target GCP project ID (required for --dry-run or --apply; defaults to showcase-project offline).",
@@ -310,6 +320,8 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
         silver_open_dataset=args.silver_open_dataset,
         silver_restricted_dataset=args.silver_restricted_dataset,
         gold_internal_dataset=getattr(args, "gold_internal_dataset", "agent_eval_internal"),
+        gold_handoff_dataset=getattr(args, "gold_handoff_dataset", "agent_eval_handoff"),
+        source_region=getattr(args, "source_region", "local"),
         read_margin_minutes=args.read_margin_minutes,
         settle_minutes=args.settle_minutes,
         outcome_lookback_days=args.outcome_lookback_days,

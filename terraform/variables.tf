@@ -31,6 +31,46 @@ variable "eval_internal_dataset_id" {
   default     = "agent_eval_internal"
 }
 
+variable "eval_handoff_dataset_id" {
+  description = "Dedicated text-free BigQuery dataset ID hosting region-to-hub Gold hand-off tables."
+  type        = string
+  default     = "agent_eval_handoff"
+}
+
+variable "source_region" {
+  description = "Regional perimeter identifier stamped onto hand-off rows (defaults to var.region when empty)."
+  type        = string
+  default     = ""
+}
+
+variable "hub_project_id" {
+  description = "Optional consolidated Gold Hub GCP project ID; when set, provisions the scheduled per-region hand-off transfer query."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.hub_project_id == "" || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.hub_project_id))
+    error_message = "hub_project_id must be empty or a valid 6-30 character lowercase GCP project ID."
+  }
+}
+
+variable "hub_handoff_dataset_id" {
+  description = "Target hand-off dataset ID inside hub_project_id."
+  type        = string
+  default     = "agent_eval_handoff"
+}
+
+variable "handoff_transfer_schedule" {
+  description = "BigQuery Data Transfer schedule expression for per-region hand-off transfers into hub_project_id."
+  type        = string
+  default     = "every 15 minutes"
+}
+
+variable "handoff_transfer_service_account_email" {
+  description = "Optional service account email running the scheduled per-region hand-off transfer query."
+  type        = string
+  default     = ""
+}
+
 variable "manage_apis" {
   description = "Whether this module enables required Google Cloud APIs (set false when APIs are managed externally)."
   type        = bool

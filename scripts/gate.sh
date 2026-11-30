@@ -58,6 +58,8 @@ if [[ $# -eq 0 ]]; then
   grep -q "PASS" "${RUN_TMP}/boot_gold_hub.md"
   uv run --no-sync bq-eval bootstrap --mode gold --project-id demo-proj > "${RUN_TMP}/boot_gold.md"
   grep -q "PASS" "${RUN_TMP}/boot_gold.md"
+  uv run --no-sync bq-eval transfer-handoff --source-region us-central1 --from-time 2026-11-25T09:00:00Z --to-time 2026-11-25T11:00:00Z --source-project demo-region --hub-project demo-hub --sql-out "${RUN_TMP}/handoff_xfer.sql" > "${RUN_TMP}/handoff_xfer.md"
+  grep -q "BQ Eval Hub Transfer Plan" "${RUN_TMP}/handoff_xfer.md" && test -s "${RUN_TMP}/handoff_xfer.sql"
   uv run --no-sync bq-eval capacity-export --corpus m2-live > "${RUN_TMP}/capacity.json"
   grep -q '"three_pool_chargeback"' "${RUN_TMP}/capacity.json"
   uv run --no-sync python -m bq_eval.runner.engine.loader --manifest tests/fixtures/silver/manifest.json --max-seconds 5.0 > "${RUN_TMP}/loader.json"

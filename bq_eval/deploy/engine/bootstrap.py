@@ -15,6 +15,12 @@ from bq_eval.core.engine.sql_eval import (
     summary_bindings_for_mode,
 )
 from bq_eval.deploy.contract.bootstrap import BootstrapMode, BootstrapValidationReport
+from bq_eval.deploy.engine.handoff_contract import (
+    check_gold_hub_statement_safety,
+    hub_relation_overrides,
+    should_include_gold_hub_statement,
+    validate_handoff_contracts,
+)
 from bq_eval.deploy.engine.silver_deploy import (
     SILVER_SQL_ORDER,
     render_silver_params,
@@ -26,6 +32,7 @@ DEFAULT_SQL_DIR = resolve_packaged_data("sql")
 
 GOLD_SQL_ORDER: tuple[str, ...] = (
     "core/ddl.sql",
+    "core/gold_handoff_ddl.sql",
     "core/pricing_seed.sql",
     "core/gold_cost_views.sql",
     "core/gold_eval_gates.sql",
@@ -43,6 +50,7 @@ GOLD_SQL_ORDER: tuple[str, ...] = (
 
 REGIONAL_EVAL_GOLD_SQL_ORDER: tuple[str, ...] = (
     "core/ddl.sql",
+    "core/gold_handoff_ddl.sql",
     "core/pricing_seed.sql",
     "core/gold_cost_views.sql",
     "core/gold_eval_gates.sql",
@@ -58,6 +66,7 @@ REGIONAL_EVAL_GOLD_SQL_ORDER: tuple[str, ...] = (
 
 GOLD_HUB_SQL_ORDER: tuple[str, ...] = (
     "core/ddl.sql",
+    "core/gold_handoff_ddl.sql",
     "core/pricing_seed.sql",
     "core/step2_stateless_eval.sql",
     "core/step3_saved_results.sql",
@@ -71,6 +80,7 @@ GOLD_HUB_SQL_ORDER: tuple[str, ...] = (
 
 _OPEN_ONLY_GOLD_FILES: frozenset[str] = frozenset(
     {
+        "core/gold_handoff_ddl.sql",
         "core/gold_cost_views.sql",
         "core/gold_staging_open.sql",
         "core/gold_hub_handoff.sql",
@@ -303,6 +313,9 @@ def substitute_sql_parameters(  # noqa: PLR0913
     silver_open_dataset: str = "silver_open",
     silver_restricted_dataset: str = "silver_restricted",
     gold_internal_dataset: str = "agent_eval_internal",
+    gold_handoff_dataset: str = "agent_eval_handoff",
+    source_region: str = "local",
+    hub_mode: bool = False,
     read_margin_minutes: int = 60,
     settle_minutes: int = 5,
     outcome_lookback_days: int = 30,
@@ -337,6 +350,8 @@ def substitute_sql_parameters(  # noqa: PLR0913
         silver_open_dataset=silver_open_dataset,
         silver_restricted_dataset=silver_restricted_dataset,
         gold_internal_dataset=gold_internal_dataset,
+        gold_handoff_dataset=gold_handoff_dataset,
+        source_region=source_region,
         traces_dataset_id=valid_traces,
         platform_traces_dataset_id=platform_traces_dataset_id,
         platform_traces_table_id=platform_traces_table_id,
@@ -355,13 +370,10 @@ def substitute_sql_parameters(  # noqa: PLR0913
         outcome_lookback_days=outcome_lookback_days,
     )
     rendered = sql
-    for key, val in silver_params.items():
+    for key, val in hub_relation_overrides(hub_mode).items():
         rendered = rendered.replace(f"${{{key}}}", val)
     rendered = (
-        rendered.replace("${DATASET_ID}", valid_dataset)
-        .replace("${PREFIX}", valid_prefix)
-        .replace("${GOLD_LOOKBACK_HOURS}", str(gold_lookback_hours))
-        .replace("${SUMMARY_TRACES_RELATION}", SUMMARY_BINDING_HUB.traces_relation)
+        rendered.replace("${SUMMARY_TRACES_RELATION}", SUMMARY_BINDING_HUB.traces_relation)
         .replace("${SUMMARY_OUTCOMES_RELATION}", SUMMARY_BINDING_HUB.outcomes_relation)
         .replace("${SUMMARY_VERDICTS_RELATION}", SUMMARY_BINDING_HUB.verdicts_relation)
         .replace("${OUTCOME_SLICES_RELATION}", OUTCOME_BINDING_HUB.slices_relation)
@@ -369,6 +381,13 @@ def substitute_sql_parameters(  # noqa: PLR0913
         .replace("${OUTCOME_VERDICTS_RELATION}", OUTCOME_BINDING_HUB.verdicts_relation)
         .replace("${OUTCOME_ROLLUP_RELATION}", OUTCOME_BINDING_HUB.rollup_view_name)
         .replace("${LIVE_OUTCOME_ROLLUP_RELATION}", OUTCOME_BINDING_HUB.rollup_view_name)
+    )
+    for key, val in silver_params.items():
+        rendered = rendered.replace(f"${{{key}}}", val)
+    rendered = (
+        rendered.replace("${DATASET_ID}", valid_dataset)
+        .replace("${PREFIX}", valid_prefix)
+        .replace("${GOLD_LOOKBACK_HOURS}", str(gold_lookback_hours))
         .replace("endpoint = 'gemini-3.8-flash'", f"endpoint = '{valid_flash_ep}'")
         .replace("endpoint = 'gemini-4-argon'", f"endpoint = '{valid_argon_ep}'")
     )
@@ -407,17 +426,6 @@ def _render_silver_sql_files(
     return ordered
 
 
-def _should_include_gold_hub_statement(rel_name: str, stmt: str) -> bool:
-    upper = stmt.upper()
-    if rel_name == "core/step2_stateless_eval.sql":
-        return upper.startswith(("CREATE TABLE", "ALTER TABLE", "MERGE INTO"))
-    if rel_name == "core/step3_saved_results.sql":
-        if upper.startswith(("CREATE TABLE", "ALTER TABLE")):
-            return True
-        return "REASONING_TRACE" not in upper or "EXCEPT (REASONING_TRACE)" in upper
-    return True
-
-
 def render_bootstrap_statements(  # noqa: PLR0913
     *,
     mode: BootstrapMode = "gold",
@@ -438,6 +446,8 @@ def render_bootstrap_statements(  # noqa: PLR0913
     silver_open_dataset: str = "silver_open",
     silver_restricted_dataset: str = "silver_restricted",
     gold_internal_dataset: str = "agent_eval_internal",
+    gold_handoff_dataset: str = "agent_eval_handoff",
+    source_region: str = "local",
     read_margin_minutes: int = 60,
     settle_minutes: int = 5,
     outcome_lookback_days: int = 30,
@@ -469,6 +479,8 @@ def render_bootstrap_statements(  # noqa: PLR0913
         silver_open_dataset=silver_open_dataset,
         silver_restricted_dataset=silver_restricted_dataset,
         gold_internal_dataset=gold_internal_dataset,
+        gold_handoff_dataset=gold_handoff_dataset,
+        source_region=source_region,
         traces_dataset_id=traces_dataset_id,
         platform_traces_dataset_id=platform_traces_dataset_id,
         platform_traces_table_id=platform_traces_table_id,
@@ -531,6 +543,9 @@ def render_bootstrap_statements(  # noqa: PLR0913
                 silver_open_dataset=silver_open_dataset,
                 silver_restricted_dataset=silver_restricted_dataset,
                 gold_internal_dataset=gold_internal_dataset,
+                gold_handoff_dataset=gold_handoff_dataset,
+                source_region=source_region,
+                hub_mode=(mode == "gold-hub"),
                 read_margin_minutes=read_margin_minutes,
                 settle_minutes=settle_minutes,
                 outcome_lookback_days=outcome_lookback_days,
@@ -545,7 +560,7 @@ def render_bootstrap_statements(  # noqa: PLR0913
             )
             for stmt in split_sql_statements_stdlib(rendered):
                 stmt_idx += 1
-                if mode == "gold-hub" and not _should_include_gold_hub_statement(rel_name, stmt):
+                if mode == "gold-hub" and not should_include_gold_hub_statement(rel_name, stmt):
                     continue
                 ordered.append((f"{rel_name}#{stmt_idx}", stmt))
     return ordered
@@ -596,34 +611,6 @@ def _detect_view_cycles(views: dict[str, str]) -> list[str]:
     return sorted(view_names - visited)
 
 
-def _check_gold_hub_statement_safety(label: str, stmt: str) -> list[str]:
-    errs: list[str] = []
-    upper = stmt.upper()
-    view_match = _VIEW_NAME_RE.match(stmt)
-    view_name = view_match.group(1).split(".")[-1].lower() if view_match else ""
-    if upper.startswith("CREATE MODEL") or "AI.GENERATE_TABLE" in upper:
-        errs.append(
-            f"{label}: gold-hub mode must exclude remote judge models and AI.GENERATE_TABLE"
-        )
-    if (
-        view_match is not None
-        and "REASONING_TRACE" in upper
-        and "EXCEPT (REASONING_TRACE)" not in upper
-    ):
-        errs.append(f"{label}: gold-hub view must never project raw reasoning_trace")
-    if "TENANT_ID" in upper:
-        errs.append(f"{label}: gold-hub SQL must never carry restricted tenant_id")
-    if (
-        view_match is not None
-        and ".EVAL_RESULTS`" in upper
-        and view_name != "v_eval_verdicts_text_free"
-    ):
-        errs.append(
-            f"{label}: gold-hub views must read verdicts through v_eval_verdicts_text_free, not eval_results"
-        )
-    return errs
-
-
 def _validate_gold_statements_offline(  # noqa: PLR0913
     gold_stmts: Sequence[tuple[str, str]],
     *,
@@ -661,7 +648,7 @@ def _validate_gold_statements_offline(  # noqa: PLR0913
                 if forbidden in stmt
             )
         if enforce_all_open_only:
-            errors.extend(_check_gold_hub_statement_safety(label, stmt))
+            errors.extend(check_gold_hub_statement_safety(label, stmt))
     cycles = _detect_view_cycles(views)
     if cycles:
         errors.append(f"Cyclic view dependency detected: {cycles}")
@@ -688,6 +675,8 @@ def validate_bootstrap_offline(  # noqa: PLR0913
     silver_open_dataset: str = "silver_open",
     silver_restricted_dataset: str = "silver_restricted",
     gold_internal_dataset: str = "agent_eval_internal",
+    gold_handoff_dataset: str = "agent_eval_handoff",
+    source_region: str = "local",
     read_margin_minutes: int = 60,
     settle_minutes: int = 5,
     outcome_lookback_days: int = 30,
@@ -722,6 +711,8 @@ def validate_bootstrap_offline(  # noqa: PLR0913
         silver_open_dataset=silver_open_dataset,
         silver_restricted_dataset=silver_restricted_dataset,
         gold_internal_dataset=gold_internal_dataset,
+        gold_handoff_dataset=gold_handoff_dataset,
+        source_region=source_region,
         read_margin_minutes=read_margin_minutes,
         settle_minutes=settle_minutes,
         outcome_lookback_days=outcome_lookback_days,
@@ -776,6 +767,10 @@ def validate_bootstrap_offline(  # noqa: PLR0913
                 enforce_all_open_only=True,
             )
         )
+        handoff_cols, handoff_errs = validate_handoff_contracts(
+            resolved_sql_dir, stmts, require_staging_writers=False
+        )
+        gold_errors.extend(handoff_errs)
         return (
             BootstrapValidationReport(
                 mode="gold-hub",
@@ -786,7 +781,7 @@ def validate_bootstrap_offline(  # noqa: PLR0913
                 statement_count=len(stmts),
                 checked_count=checked,
                 skipped_count=skipped,
-                schema_column_count=0,
+                schema_column_count=handoff_cols,
                 unresolved_placeholders=tuple(sorted(unresolved)),
                 errors=tuple(gold_errors),
             ),
@@ -826,6 +821,10 @@ def validate_bootstrap_offline(  # noqa: PLR0913
             views=views,
         )
     )
+    _, handoff_errs = validate_handoff_contracts(
+        resolved_sql_dir, gold_stmts, require_staging_writers=True
+    )
+    gold_errors.extend(handoff_errs)
     report = BootstrapValidationReport(
         mode=mode,
         project_id=project_id,

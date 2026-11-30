@@ -19,6 +19,7 @@ from bq_eval.deploy.engine.bootstrap import (
 )
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
+from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans, seed_sme_confusion
 
@@ -80,9 +81,12 @@ def _assert_hub_resilience_and_orphan_guard(
 ) -> None:
     """Verify Stage-2 retry updates CPVO immediately, untraced zero-cost outcomes stay non-NULL, and orphans fail closed."""
     hub.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_handoff.gold_handoff_eval_verdicts",
         [
             {
+                "source_region": "local",
+                "window_from_time": "2026-11-25T09:00:00+00:00",
+                "window_to_time": "2026-11-25T11:00:00+00:00",
                 **row,
                 "eval_id": f"{row['eval_id']}-retry",
                 "eval_run_id": "run-hub-retry",
@@ -102,9 +106,12 @@ def _assert_hub_resilience_and_orphan_guard(
     assert int(str(retried_cpvo["verified_outcomes"])) == 3
 
     hub.load_rows(
-        "agent_eval.gold_handoff_outcomes",
+        "agent_eval_handoff.gold_handoff_outcomes",
         [
             {
+                "source_region": "local",
+                "window_from_time": "2026-11-25T09:00:00+00:00",
+                "window_to_time": "2026-11-25T11:00:00+00:00",
                 "outcome_id": "out-untraced-zero",
                 "apphub_application_id": "hub-parity-app",
                 "business_unit": "operations",
@@ -129,9 +136,12 @@ def _assert_hub_resilience_and_orphan_guard(
     assert untraced_cpvo["cost_per_verified_outcome_usd"] is not None
 
     hub.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_handoff.gold_handoff_eval_verdicts",
         [
             {
+                "source_region": "local",
+                "window_from_time": "2026-11-25T09:00:00+00:00",
+                "window_to_time": "2026-11-25T11:00:00+00:00",
                 "eval_id": "ev-orphan-1",
                 "eval_run_id": "run-hub-orphan",
                 "trace_id": "tr-missing-from-handoff",
@@ -169,26 +179,35 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
     created = set(
         re.findall(
             r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE\s+FUNCTION|TABLE|VIEW|PROCEDURE)\s+"
-            r"(?:IF\s+NOT\s+EXISTS\s+)?`hub-proj\.agent_eval\.([a-zA-Z0-9_]+)`",
+            r"(?:IF\s+NOT\s+EXISTS\s+)?`hub-proj\.((?:agent_eval|agent_eval_handoff)\.[a-zA-Z0-9_]+)`",
             joined,
             re.IGNORECASE,
         )
     )
-    referenced = set(re.findall(r"`hub-proj\.agent_eval\.([a-zA-Z0-9_]+)`", joined))
+    referenced = set(
+        re.findall(r"`hub-proj\.((?:agent_eval|agent_eval_handoff)\.[a-zA-Z0-9_]+)`", joined)
+    )
     assert sorted(referenced - created) == [], f"Dangling hub refs: {sorted(referenced - created)}"
+    assert "eval_results" not in joined.lower()
+    joined_no_literals = re.sub(r"'(?:\\.|[^'])*'", "''", joined)
+    assert "reasoning_trace" not in joined_no_literals.lower()
     assert {
-        "gold_handoff_trace_eval",
-        "gold_handoff_outcomes",
-        "gold_handoff_outcome_traces",
-        "v_eval_verdicts_text_free",
-        "v_eval_verdict_priced",
-        "v_eval_calibration_metrics",
-        "v_hub_outcome_rollup",
-        "v_hub_app_outcomes",
-        "v_hub_cost_per_verified_outcome",
-        "v_agent_eval_and_finops_summary",
-        "v_step3_paired_run_comparison",
-        "v_step3_policy_nfr_gate",
+        "agent_eval_handoff.gold_handoff_trace_eval",
+        "agent_eval_handoff.gold_handoff_outcomes",
+        "agent_eval_handoff.gold_handoff_outcome_traces",
+        "agent_eval_handoff.gold_handoff_eval_verdicts",
+        "agent_eval_handoff.gold_handoff_sme_labels",
+        "agent_eval_handoff.gold_handoff_bq_query_jobs",
+        "agent_eval_handoff.gold_handoff_batches",
+        "agent_eval.v_eval_verdicts_text_free",
+        "agent_eval.v_eval_verdict_priced",
+        "agent_eval.v_eval_calibration_metrics",
+        "agent_eval.v_hub_outcome_rollup",
+        "agent_eval.v_hub_app_outcomes",
+        "agent_eval.v_hub_cost_per_verified_outcome",
+        "agent_eval.v_agent_eval_and_finops_summary",
+        "agent_eval.v_step3_paired_run_comparison",
+        "agent_eval.v_step3_policy_nfr_gate",
     }.issubset(created)
 
     # Positive controls: tenant_id or direct eval_results view read in gold-hub MUST fail validation.
@@ -365,10 +384,10 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
                 "2026-11-25T11:00:00+00:00",
             )
 
-        handoff_traces = region.query("SELECT * FROM `agent_eval.gold_handoff_trace_eval`")
-        handoff_outcomes = region.query("SELECT * FROM `agent_eval.gold_handoff_outcomes`")
+        handoff_traces = region.query("SELECT * FROM `agent_eval_handoff.gold_handoff_trace_eval`")
+        handoff_outcomes = region.query("SELECT * FROM `agent_eval_handoff.gold_handoff_outcomes`")
         handoff_outcome_traces = region.query(
-            "SELECT * FROM `agent_eval.gold_handoff_outcome_traces`"
+            "SELECT * FROM `agent_eval_handoff.gold_handoff_outcome_traces`"
         )
         text_free_verdicts = region.query("SELECT * FROM `agent_eval.v_eval_verdicts_text_free`")
         assert len(handoff_traces.rows) == 24
@@ -392,27 +411,27 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
             "SELECT * FROM `agent_eval.v_hub_agent_eval_and_finops_summary` "
             "WHERE apphub_application_id = 'hub-parity-app'"
         ).rows[0]
-
-        sme_rows = region.query("SELECT * FROM `agent_eval.sme_labels`").rows
         app_reg_rows = region.query("SELECT * FROM `silver_ref.app_registry`").rows
-        bq_job_rows = region.query("SELECT * FROM `agent_eval.bq_query_jobs`").rows
 
-    # Transfer ONLY text-free, tenant-free hand-off tables & verdicts into an isolated `gold-hub` runner.
-    with _open_isolated_gold_hub_runner() as hub:
-        hub.load_rows("agent_eval.gold_handoff_trace_eval", handoff_traces.rows, append=False)
-        hub.load_rows("agent_eval.gold_handoff_outcomes", handoff_outcomes.rows, append=False)
-        hub.load_rows(
-            "agent_eval.gold_handoff_outcome_traces",
-            handoff_outcome_traces.rows,
-            append=False,
-        )
-        hub.load_rows("agent_eval.eval_results", text_free_verdicts.rows, append=False)
-        hub.load_rows("agent_eval.sme_labels", sme_rows, append=False)
-        hub.load_rows("silver_ref.app_registry", app_reg_rows, append=False)
-        hub.load_rows("agent_eval.bq_query_jobs", bq_job_rows, append=False)
-        _assert_isolated_hub_parity(
-            hub, live_sum, staged_sum, colocated_hub_sum, text_free_verdicts.rows
-        )
+        # Feed an isolated `gold-hub` strictly through the Hub Transfer Port adapter.
+        with _open_isolated_gold_hub_runner() as hub:
+            hub.load_rows("silver_ref.app_registry", app_reg_rows, append=False)
+            receipt = transfer_region_to_hub_offline(
+                region,
+                hub,
+                source_region="local",
+                from_time="2026-11-25T09:00:00+00:00",
+                to_time="2026-11-25T11:00:00+00:00",
+            )
+            assert receipt.trace_eval_count == 24
+            assert receipt.outcome_count == 4
+            assert receipt.outcome_trace_count == 24
+            assert receipt.eval_verdict_count == 24
+            assert receipt.sme_label_count > 0
+            assert receipt.bq_query_job_count == 1
+            _assert_isolated_hub_parity(
+                hub, live_sum, staged_sum, colocated_hub_sum, text_free_verdicts.rows
+            )
 
 
 def _assert_isolated_hub_parity(

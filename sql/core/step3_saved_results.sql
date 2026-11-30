@@ -86,7 +86,7 @@ SELECT
   target_clause_id,
   is_synthetic,
   evaluated_at
-FROM `agent_eval.eval_results`;
+FROM `${VERDICTS_SOURCE_RELATION}`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_step3_eval_runs` AS
 WITH normalized_results AS (

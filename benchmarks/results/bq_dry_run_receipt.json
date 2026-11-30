@@ -1,5 +1,5 @@
 {
-  "checked": 132,
+  "checked": 137,
   "generated_statements": [
     "build_ai_generate_table_judge_sql",
     "build_ai_evaluate_agent_sql"
@@ -27,10 +27,15 @@
       "skipped": 0,
       "total": 9
     },
+    "core/gold_handoff_ddl.sql": {
+      "checked": 7,
+      "skipped": 1,
+      "total": 8
+    },
     "core/gold_hub_handoff.sql": {
-      "checked": 5,
+      "checked": 2,
       "skipped": 0,
-      "total": 5
+      "total": 2
     },
     "core/gold_outcome_rollup.sql": {
       "checked": 5,
@@ -143,9 +148,9 @@
       "total": 1
     },
     "silver/traces.sql": {
-      "checked": 3,
+      "checked": 4,
       "skipped": 0,
-      "total": 3
+      "total": 4
     },
     "silver/workflow_events.sql": {
       "checked": 3,
@@ -172,5 +177,5 @@
     "CREATE ROW ACCESS POLICY",
     "ALTER TABLE"
   ],
-  "skipped": 24
+  "skipped": 25
 }

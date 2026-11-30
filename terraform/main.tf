@@ -70,6 +70,38 @@ locals {
     : data.google_bigquery_dataset.agent_eval_internal[0].dataset_id
   )
 
+  effective_eval_handoff_dataset_id = (
+    var.create_eval_dataset
+    ? google_bigquery_dataset.agent_eval_handoff[0].dataset_id
+    : data.google_bigquery_dataset.agent_eval_handoff[0].dataset_id
+  )
+
+  effective_source_region = var.source_region != "" ? var.source_region : var.region
+
+  handoff_cols = {
+    for tbl in [
+      "gold_handoff_trace_eval",
+      "gold_handoff_outcomes",
+      "gold_handoff_outcome_traces",
+      "gold_handoff_eval_verdicts",
+      "gold_handoff_sme_labels",
+      "gold_handoff_bq_query_jobs",
+      "gold_handoff_batches",
+    ] :
+    tbl => [for col in jsondecode(file("${path.module}/../sql/core/schema/${tbl}.json")) : col.name]
+  }
+  handoff_non_prov_cols = {
+    for tbl in [
+      "gold_handoff_eval_verdicts",
+      "gold_handoff_sme_labels",
+      "gold_handoff_bq_query_jobs",
+    ] :
+    tbl => [
+      for name in local.handoff_cols[tbl] : name
+      if !contains(["source_region", "window_from_time", "window_to_time"], name)
+    ]
+  }
+
   effective_connection_name = (
     var.create_vertex_connection
     ? google_bigquery_connection.vertex_ai[0].name
@@ -102,8 +134,9 @@ locals {
     deployment_profile = var.deployment_profile
   })
 
-  scheduled_judge_disabled   = var.power_policy != "active" || !var.enable_scheduled_judge
-  scheduled_staging_disabled = var.power_policy != "active" || !var.enable_scheduled_gold_staging
+  scheduled_judge_disabled            = var.power_policy != "active" || !var.enable_scheduled_judge
+  scheduled_staging_disabled          = var.power_policy != "active" || !var.enable_scheduled_gold_staging
+  scheduled_handoff_transfer_disabled = var.power_policy != "active" || !var.enable_scheduled_gold_staging || var.hub_project_id == ""
 
   effective_lister_role = (
     var.create_shared_bucket_lister_role
@@ -252,6 +285,27 @@ resource "google_bigquery_dataset" "agent_eval_internal" {
   depends_on = [google_project_service.apis]
 }
 
+resource "google_bigquery_dataset" "agent_eval_handoff" {
+  count = var.create_eval_dataset ? 1 : 0
+
+  project                    = var.project_id
+  dataset_id                 = var.eval_handoff_dataset_id
+  friendly_name              = "BQ Eval Region-to-Hub Hand-Off (Gold)"
+  description                = "Dedicated text-free, tenant-free region-to-hub Gold hand-off dataset keyed by source_region and window (ADR-055)."
+  location                   = var.dataset_location
+  delete_contents_on_destroy = !var.deletion_protection
+  labels                     = local.effective_labels
+
+  dynamic "default_encryption_configuration" {
+    for_each = var.kms_key_name != "" ? [1] : []
+    content {
+      kms_key_name = var.kms_key_name
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
 data "google_bigquery_dataset" "agent_eval" {
   count = var.create_eval_dataset ? 0 : 1
 
@@ -264,6 +318,13 @@ data "google_bigquery_dataset" "agent_eval_internal" {
 
   project    = var.project_id
   dataset_id = var.eval_internal_dataset_id
+}
+
+data "google_bigquery_dataset" "agent_eval_handoff" {
+  count = var.create_eval_dataset ? 0 : 1
+
+  project    = var.project_id
+  dataset_id = var.eval_handoff_dataset_id
 }
 
 resource "google_bigquery_connection" "vertex_ai" {
@@ -473,5 +534,100 @@ resource "google_bigquery_data_transfer_config" "refresh_gold_restricted_staging
 
   params = {
     query = "CALL `${var.project_id}.${local.effective_eval_internal_dataset_id}.refresh_gold_restricted_staging`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR), CURRENT_TIMESTAMP());"
+  }
+}
+
+resource "google_bigquery_data_transfer_config" "hub_handoff_transfer" {
+  count = var.hub_project_id != "" && var.enable_scheduled_gold_staging ? 1 : 0
+
+  project                = var.hub_project_id
+  display_name           = "bq-eval-hub-handoff-transfer-${local.effective_source_region}"
+  location               = var.dataset_location
+  data_source_id         = "scheduled_query"
+  schedule               = var.handoff_transfer_schedule
+  disabled               = local.scheduled_handoff_transfer_disabled
+  destination_dataset_id = var.hub_handoff_dataset_id
+  service_account_name   = var.handoff_transfer_service_account_email != "" ? var.handoff_transfer_service_account_email : null
+
+  params = {
+    query = <<-EOT
+      DECLARE v_from TIMESTAMP DEFAULT TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR);
+      DECLARE v_to TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
+      DECLARE v_batch STRING DEFAULT CONCAT('xfer-${local.effective_source_region}-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_from), '-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_to));
+      CREATE OR REPLACE TEMP TABLE _xfer_trace_eval AS
+      SELECT ${join(", ", local.handoff_cols["gold_handoff_trace_eval"])}
+      FROM `${var.project_id}.${local.effective_eval_handoff_dataset_id}.gold_handoff_trace_eval`
+      WHERE source_region = '${local.effective_source_region}'
+        AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (trace_start_time >= v_from AND trace_start_time < v_to));
+      CREATE OR REPLACE TEMP TABLE _xfer_outcomes AS
+      SELECT ${join(", ", local.handoff_cols["gold_handoff_outcomes"])}
+      FROM `${var.project_id}.${local.effective_eval_handoff_dataset_id}.gold_handoff_outcomes`
+      WHERE source_region = '${local.effective_source_region}'
+        AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (activity_time >= v_from AND activity_time < v_to));
+      CREATE OR REPLACE TEMP TABLE _xfer_outcome_traces AS
+      SELECT ${join(", ", local.handoff_cols["gold_handoff_outcome_traces"])}
+      FROM `${var.project_id}.${local.effective_eval_handoff_dataset_id}.gold_handoff_outcome_traces`
+      WHERE source_region = '${local.effective_source_region}'
+        AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (activity_time >= v_from AND activity_time < v_to)
+          OR outcome_id IN (SELECT DISTINCT outcome_id FROM _xfer_outcomes));
+      CREATE OR REPLACE TEMP TABLE _xfer_verdicts AS
+      SELECT '${local.effective_source_region}' AS source_region, v_from AS window_from_time, v_to AS window_to_time, ${join(", ", local.handoff_non_prov_cols["gold_handoff_eval_verdicts"])}
+      FROM `${var.project_id}.${local.effective_eval_dataset_id}.v_eval_verdicts_text_free`
+      WHERE (evaluated_at >= v_from AND evaluated_at < v_to)
+         OR trace_id IN (SELECT DISTINCT trace_id FROM _xfer_trace_eval)
+         OR outcome_id IN (SELECT DISTINCT outcome_id FROM _xfer_outcomes);
+      CREATE OR REPLACE TEMP TABLE _xfer_sme_labels AS
+      SELECT '${local.effective_source_region}' AS source_region, v_from AS window_from_time, v_to AS window_to_time, ${join(", ", local.handoff_non_prov_cols["gold_handoff_sme_labels"])}
+      FROM `${var.project_id}.${local.effective_eval_dataset_id}.sme_labels`;
+      CREATE OR REPLACE TEMP TABLE _xfer_bq_jobs AS
+      SELECT '${local.effective_source_region}' AS source_region, v_from AS window_from_time, v_to AS window_to_time, ${join(", ", local.handoff_non_prov_cols["gold_handoff_bq_query_jobs"])}
+      FROM `${var.project_id}.${local.effective_eval_dataset_id}.bq_query_jobs`
+      WHERE (created_at >= v_from AND created_at < v_to)
+         OR apphub_application_id IN (SELECT DISTINCT apphub_application_id FROM _xfer_trace_eval)
+         OR outcome_id IN (SELECT DISTINCT outcome_id FROM _xfer_outcomes);
+      BEGIN TRANSACTION;
+        DELETE FROM `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_trace_eval`
+        WHERE source_region = '${local.effective_source_region}' AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (trace_start_time >= v_from AND trace_start_time < v_to) OR trace_id IN (SELECT DISTINCT trace_id FROM _xfer_trace_eval));
+        INSERT INTO `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_trace_eval` (${join(", ", local.handoff_cols["gold_handoff_trace_eval"])})
+        SELECT ${join(", ", local.handoff_cols["gold_handoff_trace_eval"])} FROM _xfer_trace_eval;
+        DELETE FROM `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_outcomes`
+        WHERE source_region = '${local.effective_source_region}' AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (activity_time >= v_from AND activity_time < v_to) OR outcome_id IN (SELECT DISTINCT outcome_id FROM _xfer_outcomes));
+        INSERT INTO `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_outcomes` (${join(", ", local.handoff_cols["gold_handoff_outcomes"])})
+        SELECT ${join(", ", local.handoff_cols["gold_handoff_outcomes"])} FROM _xfer_outcomes;
+        DELETE FROM `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_outcome_traces`
+        WHERE source_region = '${local.effective_source_region}' AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (activity_time >= v_from AND activity_time < v_to) OR outcome_id IN (SELECT DISTINCT outcome_id FROM _xfer_outcome_traces));
+        INSERT INTO `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_outcome_traces` (${join(", ", local.handoff_cols["gold_handoff_outcome_traces"])})
+        SELECT ${join(", ", local.handoff_cols["gold_handoff_outcome_traces"])} FROM _xfer_outcome_traces;
+        DELETE FROM `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_eval_verdicts`
+        WHERE source_region = '${local.effective_source_region}' AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (evaluated_at >= v_from AND evaluated_at < v_to) OR eval_id IN (SELECT DISTINCT eval_id FROM _xfer_verdicts));
+        INSERT INTO `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_eval_verdicts` (${join(", ", local.handoff_cols["gold_handoff_eval_verdicts"])})
+        SELECT ${join(", ", local.handoff_cols["gold_handoff_eval_verdicts"])} FROM _xfer_verdicts;
+        DELETE FROM `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_sme_labels`
+        WHERE source_region = '${local.effective_source_region}';
+        INSERT INTO `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_sme_labels` (${join(", ", local.handoff_cols["gold_handoff_sme_labels"])})
+        SELECT ${join(", ", local.handoff_cols["gold_handoff_sme_labels"])} FROM _xfer_sme_labels;
+        DELETE FROM `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_bq_query_jobs`
+        WHERE source_region = '${local.effective_source_region}' AND ((window_from_time >= v_from AND window_to_time <= v_to) OR (created_at >= v_from AND created_at < v_to) OR job_id IN (SELECT DISTINCT job_id FROM _xfer_bq_jobs));
+        INSERT INTO `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_bq_query_jobs` (${join(", ", local.handoff_cols["gold_handoff_bq_query_jobs"])})
+        SELECT ${join(", ", local.handoff_cols["gold_handoff_bq_query_jobs"])} FROM _xfer_bq_jobs;
+        DELETE FROM `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_batches`
+        WHERE source_region = '${local.effective_source_region}' AND batch_id = v_batch;
+        INSERT INTO `${var.hub_project_id}.${var.hub_handoff_dataset_id}.gold_handoff_batches` (${join(", ", local.handoff_cols["gold_handoff_batches"])})
+        SELECT
+          '${local.effective_source_region}' AS source_region,
+          v_batch AS batch_id,
+          v_from AS window_from_time,
+          v_to AS window_to_time,
+          'bq_same_location' AS transport_mode,
+          (SELECT COUNT(*) FROM _xfer_trace_eval) AS trace_eval_count,
+          (SELECT COUNT(*) FROM _xfer_outcomes) AS outcome_count,
+          (SELECT COUNT(*) FROM _xfer_outcome_traces) AS outcome_trace_count,
+          (SELECT COUNT(*) FROM _xfer_verdicts) AS eval_verdict_count,
+          (SELECT COUNT(*) FROM _xfer_sme_labels) AS sme_label_count,
+          (SELECT COUNT(*) FROM _xfer_bq_jobs) AS bq_query_job_count,
+          TO_HEX(SHA256(CONCAT('${local.effective_source_region}|', v_batch, '|', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', v_from), '|', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', v_to), '|', CAST((SELECT COUNT(*) FROM _xfer_trace_eval) AS STRING), '|', CAST((SELECT COUNT(*) FROM _xfer_outcomes) AS STRING), '|', CAST((SELECT COUNT(*) FROM _xfer_outcome_traces) AS STRING), '|', CAST((SELECT COUNT(*) FROM _xfer_verdicts) AS STRING), '|', CAST((SELECT COUNT(*) FROM _xfer_sme_labels) AS STRING), '|', CAST((SELECT COUNT(*) FROM _xfer_bq_jobs) AS STRING)))) AS manifest_sha256,
+          CURRENT_TIMESTAMP() AS transferred_at;
+      COMMIT TRANSACTION;
+    EOT
   }
 }

@@ -203,9 +203,11 @@ run "standalone_parquet_shape3_manual_cache_and_gold_internal" {
       google_bigquery_table.shape3_payloads[0].external_data_configuration[0].metadata_cache_mode == "MANUAL"
       && google_bigquery_table.shape3_payloads[0].max_staleness == "0-0 0 0:30:0"
       && length(google_bigquery_dataset.agent_eval_internal) == 1
+      && length(google_bigquery_dataset.agent_eval_handoff) == 1
       && output.eval_internal_dataset_id == "agent_eval_internal"
+      && output.eval_handoff_dataset_id == "agent_eval_handoff"
     )
-    error_message = "Parquet Shape-3 must default to MANUAL metadata cache (30m staleness) and provision agent_eval_internal."
+    error_message = "Parquet Shape-3 must default to MANUAL metadata cache (30m staleness) and provision agent_eval_internal and agent_eval_handoff."
   }
 }
 
@@ -220,6 +222,8 @@ run "standalone_regulated_prod_locks_worm_and_schedules_split_sa_staging" {
     storage_kms_key_name                     = "projects/demo-bq-eval-regprod/locations/us-central1/keyRings/gcs/cryptoKeys/regional-gcs"
     open_staging_service_account_email       = "open-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
     restricted_staging_service_account_email = "restricted-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
+    hub_project_id                           = "demo-bq-eval-hub"
+    handoff_transfer_service_account_email   = "handoff-xfer@demo-bq-eval-hub.iam.gserviceaccount.com"
   }
 
   assert {
@@ -227,6 +231,7 @@ run "standalone_regulated_prod_locks_worm_and_schedules_split_sa_staging" {
       google_storage_bucket.gold_worm_archive[0].retention_policy[0].is_locked == true
       && length(google_kms_crypto_key.rtbf_subject_dek_template) == 1
       && google_bigquery_dataset.agent_eval[0].default_encryption_configuration[0].kms_key_name == "projects/demo-bq-eval-regprod/locations/us/keyRings/bq/cryptoKeys/multi-region-bq"
+      && google_bigquery_dataset.agent_eval_handoff[0].default_encryption_configuration[0].kms_key_name == "projects/demo-bq-eval-regprod/locations/us/keyRings/bq/cryptoKeys/multi-region-bq"
       && google_storage_bucket.gold_worm_archive[0].encryption[0].default_kms_key_name == "projects/demo-bq-eval-regprod/locations/us-central1/keyRings/gcs/cryptoKeys/regional-gcs"
     )
     error_message = "regulated_prod profile must lock WORM retention, provision RTBF KMS DEKs, and allow separate multi-region BQ vs regional GCS CMEK keys."
@@ -238,8 +243,13 @@ run "standalone_regulated_prod_locks_worm_and_schedules_split_sa_staging" {
       && google_bigquery_data_transfer_config.refresh_gold_restricted_staging[0].disabled == false
       && google_bigquery_data_transfer_config.refresh_gold_open_staging[0].service_account_name == "open-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
       && google_bigquery_data_transfer_config.refresh_gold_restricted_staging[0].service_account_name == "restricted-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
+      && length(google_bigquery_data_transfer_config.hub_handoff_transfer) == 1
+      && google_bigquery_data_transfer_config.hub_handoff_transfer[0].disabled == false
+      && google_bigquery_data_transfer_config.hub_handoff_transfer[0].project == "demo-bq-eval-hub"
+      && google_bigquery_data_transfer_config.hub_handoff_transfer[0].service_account_name == "handoff-xfer@demo-bq-eval-hub.iam.gserviceaccount.com"
       && output.scheduled_staging_disabled == false
+      && output.scheduled_handoff_transfer_disabled == false
     )
-    error_message = "Active regulated_prod profile must enable Split-SA Open and Restricted Gold staging transfer schedules."
+    error_message = "Active regulated_prod profile must enable Split-SA staging and per-region Hub hand-off transfer schedules."
   }
 }

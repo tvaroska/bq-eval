@@ -81,11 +81,23 @@ def qualify_project_datasets(  # noqa: PLR0913
         .replace("${SHAPE3_FORMAT}", "JSON")
         .replace("${SHAPE3_CACHE_OPTIONS}", "")
         .replace("${GOLD_INTERNAL_DATASET}", "agent_eval_internal")
-        .replace("${SUMMARY_TRACES_RELATION}", "agent_eval.gold_handoff_trace_eval")
+        .replace("${GOLD_HANDOFF_DATASET}", "agent_eval_handoff")
+        .replace("${SOURCE_REGION}", "local")
+        .replace("${VERDICTS_SOURCE_RELATION}", "agent_eval.eval_results")
+        .replace("${SME_LABELS_RELATION}", "agent_eval.sme_labels")
+        .replace("${BQ_QUERY_JOBS_RELATION}", "agent_eval.bq_query_jobs")
+        .replace(
+            "${SUMMARY_TRACES_RELATION}", f"{project_id}.agent_eval_handoff.gold_handoff_trace_eval"
+        )
         .replace("${SUMMARY_OUTCOMES_RELATION}", "agent_eval.v_hub_app_outcomes")
         .replace("${SUMMARY_VERDICTS_RELATION}", "agent_eval.v_eval_verdict_priced")
-        .replace("${OUTCOME_SLICES_RELATION}", "agent_eval.gold_handoff_outcomes")
-        .replace("${OUTCOME_TRACES_RELATION}", "agent_eval.gold_handoff_outcome_traces")
+        .replace(
+            "${OUTCOME_SLICES_RELATION}", f"{project_id}.agent_eval_handoff.gold_handoff_outcomes"
+        )
+        .replace(
+            "${OUTCOME_TRACES_RELATION}",
+            f"{project_id}.agent_eval_handoff.gold_handoff_outcome_traces",
+        )
         .replace("${OUTCOME_VERDICTS_RELATION}", "agent_eval.v_eval_verdict_priced")
         .replace("${OUTCOME_ROLLUP_RELATION}", "agent_eval.v_hub_outcome_rollup")
         .replace("${LIVE_OUTCOME_ROLLUP_RELATION}", "agent_eval.v_hub_outcome_rollup")

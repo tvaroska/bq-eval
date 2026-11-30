@@ -21,6 +21,7 @@ from bq_eval.runner.engine.bronze_bridge import (
     SHAPE3_EXTRA_COLS,
     populate_runner_from_spans,
 )
+from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import make_eval_result_row, make_span, seed_sme_confusion
 from tests.test_gold_hub_handoff import _open_isolated_gold_hub_runner
@@ -388,25 +389,6 @@ def _build_links_multi_outcome_fixture() -> tuple[
     )
 
 
-def _export_region_handoff(region: OfflineSqlRunner) -> dict[str, tuple[dict[str, Any], ...]]:
-    return {
-        "agent_eval.gold_handoff_trace_eval": region.query(
-            "SELECT * FROM `agent_eval.gold_handoff_trace_eval`"
-        ).rows,
-        "agent_eval.gold_handoff_outcomes": region.query(
-            "SELECT * FROM `agent_eval.gold_handoff_outcomes`"
-        ).rows,
-        "agent_eval.gold_handoff_outcome_traces": region.query(
-            "SELECT * FROM `agent_eval.gold_handoff_outcome_traces`"
-        ).rows,
-        "agent_eval.eval_results": region.query(
-            "SELECT * FROM `agent_eval.v_eval_verdicts_text_free`"
-        ).rows,
-        "silver_ref.app_registry": region.query("SELECT * FROM `silver_ref.app_registry`").rows,
-        "agent_eval.bq_query_jobs": region.query("SELECT * FROM `agent_eval.bq_query_jobs`").rows,
-    }
-
-
 def _assert_all_modes_equal(
     cols: Sequence[str],
     summary_by_mode: Mapping[str, Mapping[str, Mapping[str, Any]]],
@@ -478,28 +460,33 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
             expected_sj_model_usd + expected_sj_judge_usd, abs=1e-12
         )
 
-        handoff_payload = _export_region_handoff(region)
-
-    with _open_isolated_gold_hub_runner() as hub:
-        for table_name, table_rows in handoff_payload.items():
-            hub.load_rows(table_name, table_rows, append=False)
-        _, iso_hub_rows = _query_by_app(hub, "agent_eval.v_agent_eval_and_finops_summary")
-        iso_hub_cpvo = _query_hub_cpvo_by_app(hub)
-        _assert_all_modes_equal(
-            cols_live,
-            {
-                "live": live_rows,
-                "staged": staged_rows,
-                "coloc_hub": coloc_hub_rows,
-                "iso_hub": iso_hub_rows,
-            },
-            {
-                "live": live_rollup_cpvo,
-                "staged": staged_rollup_cpvo,
-                "coloc_hub": coloc_hub_cpvo,
-                "iso_hub": iso_hub_cpvo,
-            },
-        )
+        app_reg_rows = region.query("SELECT * FROM `silver_ref.app_registry`").rows
+        with _open_isolated_gold_hub_runner() as hub:
+            hub.load_rows("silver_ref.app_registry", app_reg_rows, append=False)
+            transfer_region_to_hub_offline(
+                region,
+                hub,
+                source_region="local",
+                from_time="2026-11-25T09:00:00+00:00",
+                to_time="2026-11-25T11:00:00+00:00",
+            )
+            _, iso_hub_rows = _query_by_app(hub, "agent_eval.v_agent_eval_and_finops_summary")
+            iso_hub_cpvo = _query_hub_cpvo_by_app(hub)
+            _assert_all_modes_equal(
+                cols_live,
+                {
+                    "live": live_rows,
+                    "staged": staged_rows,
+                    "coloc_hub": coloc_hub_rows,
+                    "iso_hub": iso_hub_rows,
+                },
+                {
+                    "live": live_rollup_cpvo,
+                    "staged": staged_rollup_cpvo,
+                    "coloc_hub": coloc_hub_cpvo,
+                    "iso_hub": iso_hub_cpvo,
+                },
+            )
 
 
 def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() -> None:
@@ -622,8 +609,13 @@ def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() 
             "2026-11-25T09:00:00+00:00",
             "2026-11-25T11:00:00+00:00",
         )
-        assert len(runner.query("SELECT * FROM `agent_eval.gold_handoff_trace_eval`").rows) == 17
-        assert len(runner.query("SELECT * FROM `agent_eval.gold_handoff_outcomes`").rows) == 17
+        assert (
+            len(runner.query("SELECT * FROM `agent_eval_handoff.gold_handoff_trace_eval`").rows)
+            == 17
+        )
+        assert (
+            len(runner.query("SELECT * FROM `agent_eval_handoff.gold_handoff_outcomes`").rows) == 17
+        )
 
         cols_live, live_rows = _query_by_app(runner, _SUMMARY_VIEWS[0])
         _, staged_rows = _query_by_app(runner, _SUMMARY_VIEWS[1])

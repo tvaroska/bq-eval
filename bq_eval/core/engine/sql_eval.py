@@ -527,8 +527,8 @@ class OutcomeRollupBinding:
 OUTCOME_BINDING_HUB = OutcomeRollupBinding(
     rollup_view_name="agent_eval.v_hub_outcome_rollup",
     app_outcomes_view_name="agent_eval.v_hub_app_outcomes",
-    slices_relation="agent_eval.gold_handoff_outcomes",
-    traces_relation="agent_eval.gold_handoff_outcome_traces",
+    slices_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes",
+    traces_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcome_traces",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
 )
 OUTCOME_BINDING_LIVE = OutcomeRollupBinding(
@@ -627,13 +627,13 @@ class SummaryViewBinding:
 
 SUMMARY_BINDING_HUB = SummaryViewBinding(
     view_name="agent_eval.v_agent_eval_and_finops_summary",
-    traces_relation="agent_eval.gold_handoff_trace_eval",
+    traces_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval",
     outcomes_relation="agent_eval.v_hub_app_outcomes",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
 )
 SUMMARY_BINDING_HUB_ALIAS = SummaryViewBinding(
     view_name="agent_eval.v_hub_agent_eval_and_finops_summary",
-    traces_relation="agent_eval.gold_handoff_trace_eval",
+    traces_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval",
     outcomes_relation="agent_eval.v_hub_app_outcomes",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
 )
