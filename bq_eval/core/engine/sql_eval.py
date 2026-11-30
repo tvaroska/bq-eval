@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from bq_eval.core.contract.pricing import (
     JUDGE_MODEL_ENDPOINTS,
@@ -13,9 +14,16 @@ from bq_eval.core.contract.pricing import (
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS, build_autorater_system_prompt
 
 __all__ = [
+    "SUMMARY_BINDING_HUB",
+    "SUMMARY_BINDING_HUB_ALIAS",
+    "SUMMARY_BINDING_LIVE",
+    "SUMMARY_BINDING_STAGED",
+    "SummaryViewBinding",
     "build_ai_evaluate_agent_sql",
     "build_ai_generate_table_judge_sql",
     "escape_sql_xml_expr",
+    "render_calibrated_summary_sql",
+    "summary_bindings_for_mode",
     "validate_sql_identifier",
 ]
 
@@ -497,3 +505,64 @@ FROM AI.EVALUATE_AGENT(
   ]
 );
 """  # noqa: S608
+
+
+@dataclass(frozen=True)
+class SummaryViewBinding:
+    """Target view name and open-schema relation bindings for `core/gold_calibrated_summary.sql`."""
+
+    view_name: str
+    traces_relation: str
+    outcomes_relation: str
+    verdicts_relation: str
+
+
+SUMMARY_BINDING_HUB = SummaryViewBinding(
+    view_name="agent_eval.v_agent_eval_and_finops_summary",
+    traces_relation="agent_eval.gold_handoff_trace_eval",
+    outcomes_relation="agent_eval.v_hub_app_outcomes",
+    verdicts_relation="agent_eval.v_eval_verdict_priced",
+)
+SUMMARY_BINDING_HUB_ALIAS = SummaryViewBinding(
+    view_name="agent_eval.v_hub_agent_eval_and_finops_summary",
+    traces_relation="agent_eval.gold_handoff_trace_eval",
+    outcomes_relation="agent_eval.v_hub_app_outcomes",
+    verdicts_relation="agent_eval.v_eval_verdict_priced",
+)
+SUMMARY_BINDING_LIVE = SummaryViewBinding(
+    view_name="agent_eval.v_agent_eval_and_finops_summary",
+    traces_relation="agent_eval.v_live_summary_trace_eval",
+    outcomes_relation="agent_eval.v_live_summary_app_outcomes",
+    verdicts_relation="agent_eval.v_eval_verdict_priced",
+)
+SUMMARY_BINDING_STAGED = SummaryViewBinding(
+    view_name="agent_eval.v_staged_agent_eval_and_finops_summary",
+    traces_relation="agent_eval.v_staged_trace_eval",
+    outcomes_relation="agent_eval.v_staged_app_outcomes",
+    verdicts_relation="agent_eval.v_staged_eval_verdict_priced",
+)
+
+
+def summary_bindings_for_mode(mode: str) -> tuple[SummaryViewBinding, ...]:
+    """Return ordered summary bindings rendered from the single calibrated summary SQL file."""
+    if mode == "gold-hub":
+        return (SUMMARY_BINDING_HUB,)
+    if mode == "regional-eval":
+        return (SUMMARY_BINDING_LIVE, SUMMARY_BINDING_STAGED)
+    if mode == "gold":
+        return (SUMMARY_BINDING_LIVE, SUMMARY_BINDING_STAGED, SUMMARY_BINDING_HUB_ALIAS)
+    return ()
+
+
+def render_calibrated_summary_sql(raw_sql: str, binding: SummaryViewBinding) -> str:
+    """Bind view name and input relations onto `core/gold_calibrated_summary.sql`."""
+    rendered = raw_sql.replace(
+        "CREATE OR REPLACE VIEW `agent_eval.v_agent_eval_and_finops_summary`",
+        f"CREATE OR REPLACE VIEW `{binding.view_name}`",
+        1,
+    )
+    return (
+        rendered.replace("${SUMMARY_TRACES_RELATION}", binding.traces_relation)
+        .replace("${SUMMARY_OUTCOMES_RELATION}", binding.outcomes_relation)
+        .replace("${SUMMARY_VERDICTS_RELATION}", binding.verdicts_relation)
+    )

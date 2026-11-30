@@ -55,11 +55,18 @@ def mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow:
 def hourly_burndown_rows(
     backend: EvalBackend | WarehouseEvalBackend,
     spans: Sequence[OTelGenAISpanRecord] = (),
+    *,
+    prefer_staged: bool = False,
 ) -> list[HourlyBurndownExportRow]:
-    """Return `v_capacity_hourly_burndown_export` rows via warehouse or offline evaluation port."""
+    """Return hourly burndown export rows via warehouse (live or Split-SA staged) or offline port."""
     if isinstance(backend, WarehouseEvalBackend):
+        view_name = (
+            "v_staged_capacity_hourly_burndown_export"
+            if prefer_staged
+            else "v_capacity_hourly_burndown_export"
+        )
         sql = (
-            f"SELECT * FROM `{backend.project_id}.{backend.dataset_id}.v_capacity_hourly_burndown_export` "  # noqa: S608
+            f"SELECT * FROM `{backend.project_id}.{backend.dataset_id}.{view_name}` "  # noqa: S608
             "ORDER BY timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
         )
         return [mapping_to_hourly_row(r) for r in backend.run_query(sql)]

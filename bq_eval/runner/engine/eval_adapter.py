@@ -627,7 +627,7 @@ def run_ci_only_eval(
     *,
     max_seconds: float = 5.0,
 ) -> dict[str, object]:
-    """Execute `< 5s` CPU `CI_ONLY` deterministic Rule-0 + Optimizer Gold export offline (`UC6`, `UC8`)."""
+    """Execute `< 5s` CPU `CI_ONLY` deterministic Rule-0 + Optimizer Gold export offline (`UC5`, `UC7`)."""
     t0 = time.perf_counter()
     c0 = time.process_time()
     if not spans:

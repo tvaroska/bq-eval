@@ -245,65 +245,30 @@ trace_eff_tier AS (
 ),
 judged_rubrics AS (
   SELECT DISTINCT apphub_application_id, rubric_id
-  FROM `agent_eval.eval_results`
+  FROM `agent_eval.v_eval_verdicts_text_free`
   WHERE COALESCE(judge_status, 'SCORED') = 'SCORED'
     AND binary_pass IS NOT NULL
     AND NOT COALESCE(is_synthetic, FALSE)
-),
-sme_ord_gov AS (
-  SELECT
-    s.apphub_application_id,
-    s.rubric_id,
-    COUNT(*) AS ord_pairs,
-    AVG(IF((s.human_ordinal_score >= COALESCE(rb.passing_score, 3)) = (s.judge_ordinal_score >= COALESCE(rb.passing_score, 3)), 1.0, 0.0)) AS binary_cutpoint_agreement,
-    AVG(1.0 - POW(CAST(s.human_ordinal_score - s.judge_ordinal_score AS FLOAT64) / 3.0, 2)) AS gwet_p_a,
-    (26.0 / 27.0) * (
-      ((AVG(IF(s.human_ordinal_score = 1, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 1, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(s.human_ordinal_score = 1, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 1, 1.0, 0.0))) / 2.0))
-      + ((AVG(IF(s.human_ordinal_score = 2, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 2, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(s.human_ordinal_score = 2, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 2, 1.0, 0.0))) / 2.0))
-      + ((AVG(IF(s.human_ordinal_score = 3, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 3, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(s.human_ordinal_score = 3, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 3, 1.0, 0.0))) / 2.0))
-      + ((AVG(IF(s.human_ordinal_score = 4, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 4, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(s.human_ordinal_score = 4, 1.0, 0.0)) + AVG(IF(s.judge_ordinal_score = 4, 1.0, 0.0))) / 2.0))
-    ) AS gwet_pe
-  FROM `agent_eval.sme_labels` AS s
-  LEFT JOIN `agent_eval.rubrics` AS rb ON s.rubric_id = rb.rubric_id
-  WHERE s.rule0_pass = TRUE AND s.human_ordinal_score BETWEEN 1 AND 4 AND s.judge_ordinal_score BETWEEN 1 AND 4
-  GROUP BY 1, 2
-),
-sme_dual_gov AS (
-  SELECT
-    apphub_application_id,
-    rubric_id,
-    COUNT(*) AS dual_pairs,
-    AVG(1.0 - POW(CAST(rater_a_score - rater_b_score AS FLOAT64) / 3.0, 2)) AS sme_p_a,
-    (26.0 / 27.0) * (
-      ((AVG(IF(rater_a_score = 1, 1.0, 0.0)) + AVG(IF(rater_b_score = 1, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(rater_a_score = 1, 1.0, 0.0)) + AVG(IF(rater_b_score = 1, 1.0, 0.0))) / 2.0))
-      + ((AVG(IF(rater_a_score = 2, 1.0, 0.0)) + AVG(IF(rater_b_score = 2, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(rater_a_score = 2, 1.0, 0.0)) + AVG(IF(rater_b_score = 2, 1.0, 0.0))) / 2.0))
-      + ((AVG(IF(rater_a_score = 3, 1.0, 0.0)) + AVG(IF(rater_b_score = 3, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(rater_a_score = 3, 1.0, 0.0)) + AVG(IF(rater_b_score = 3, 1.0, 0.0))) / 2.0))
-      + ((AVG(IF(rater_a_score = 4, 1.0, 0.0)) + AVG(IF(rater_b_score = 4, 1.0, 0.0))) / 2.0) * (1.0 - ((AVG(IF(rater_a_score = 4, 1.0, 0.0)) + AVG(IF(rater_b_score = 4, 1.0, 0.0))) / 2.0))
-    ) AS sme_pe
-  FROM `agent_eval.sme_labels`
-  WHERE rule0_pass = TRUE AND rater_a_score BETWEEN 1 AND 4 AND rater_b_score BETWEEN 1 AND 4
-  GROUP BY 1, 2
 ),
 rubric_irr_gov AS (
   SELECT
     tet.apphub_application_id,
     CASE
-      WHEN jr.rubric_id IS NULL OR COALESCE(so.ord_pairs, 0) = 0 THEN CAST(NULL AS FLOAT64)
-      WHEN ABS(1.0 - so.gwet_pe) < 1e-12 THEN 1.0
-      ELSE SAFE_DIVIDE(so.gwet_p_a - so.gwet_pe, 1.0 - so.gwet_pe)
+      WHEN jr.rubric_id IS NULL OR COALESCE(cm.opairs, 0) = 0 THEN CAST(NULL AS FLOAT64)
+      ELSE cm.gac2
     END AS gwet_ac2,
     CASE
-      WHEN jr.rubric_id IS NULL OR COALESCE(so.ord_pairs, 0) = 0 THEN CAST(NULL AS BOOL)
+      WHEN jr.rubric_id IS NULL OR COALESCE(cm.opairs, 0) = 0 THEN CAST(NULL AS BOOL)
       ELSE
-        so.ord_pairs >= IF(COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') = 'RL-1', 100, 10)
-        AND (CASE WHEN ABS(1.0 - so.gwet_pe) < 1e-12 THEN 1.0 ELSE SAFE_DIVIDE(so.gwet_p_a - so.gwet_pe, 1.0 - so.gwet_pe) END)
+        cm.opairs >= IF(COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') = 'RL-1', 100, 10)
+        AND cm.gac2
           >= CASE COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') WHEN 'RL-1' THEN 0.85 WHEN 'RL-2' THEN 0.85 WHEN 'RL-4' THEN 0.75 WHEN 'RL-5' THEN 0.75 ELSE 0.80 END
-        AND COALESCE(so.binary_cutpoint_agreement, 0.0) >= 0.85
+        AND COALESCE(cm.bca, 0.0) >= 0.85
         AND (
-          COALESCE(sd.dual_pairs, 0) = 0
+          COALESCE(cm.dpairs, 0) = 0
           OR (
-            sd.dual_pairs >= IF(COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') = 'RL-1', 100, 10)
-            AND COALESCE(CASE WHEN ABS(1.0 - sd.sme_pe) < 1e-12 THEN 1.0 ELSE SAFE_DIVIDE(sd.sme_p_a - sd.sme_pe, 1.0 - sd.sme_pe) END, 0.0)
+            cm.dpairs >= IF(COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') = 'RL-1', 100, 10)
+            AND COALESCE(cm.sac2, 0.0)
               >= CASE COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') WHEN 'RL-1' THEN 0.85 WHEN 'RL-2' THEN 0.85 WHEN 'RL-4' THEN 0.75 WHEN 'RL-5' THEN 0.75 ELSE 0.80 END
           )
         )
@@ -311,8 +276,8 @@ rubric_irr_gov AS (
   FROM trace_eff_tier AS tet
   LEFT JOIN active_apps AS aa ON tet.apphub_application_id = aa.app_id
   LEFT JOIN judged_rubrics AS jr ON tet.apphub_application_id = jr.apphub_application_id
-  LEFT JOIN sme_ord_gov AS so ON tet.apphub_application_id = so.apphub_application_id AND jr.rubric_id = so.rubric_id
-  LEFT JOIN sme_dual_gov AS sd ON tet.apphub_application_id = sd.apphub_application_id AND jr.rubric_id = sd.rubric_id
+  LEFT JOIN `agent_eval.v_eval_calibration_metrics` AS cm
+    ON tet.apphub_application_id = cm.app_id AND jr.rubric_id = cm.rubric_id
 ),
 app_irr AS (
   SELECT
@@ -449,7 +414,7 @@ lane_hourly AS (
     COALESCE(af.funded_gsus, 0.0) AS funded_gsus,
     CASE
       WHEN e.finops_traffic_type IN ('production_inference', 'conflict_escalation') THEN 'prod'
-      WHEN e.finops_traffic_type IN ('agent_gym_eval', 'autorater_judge') THEN 'eval'
+      WHEN e.finops_traffic_type IN ('agent_gym_eval', 'autorater_judge', 'shadow_eval') THEN 'eval'
       WHEN e.finops_traffic_type = 'optimize' THEN 'optimize'
       ELSE 'prod'
     END AS traffic_lane,

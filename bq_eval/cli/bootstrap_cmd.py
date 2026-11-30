@@ -1,4 +1,4 @@
-"""CLI handler for `bq-eval bootstrap --mode silver|gold [--dry-run|--apply]`."""
+"""CLI handler for `bq-eval bootstrap --mode silver|regional-eval|gold-hub|gold [--dry-run|--apply]`."""
 
 from __future__ import annotations
 
@@ -31,13 +31,16 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     """Attach the `bootstrap` subcommand to the root `bq-eval` CLI parser."""
     boot_p = sub.add_parser(
         "bootstrap",
-        help="Render, validate, or apply BigQuery SQL for Silver core (`silver`) or Silver + Gold (`gold`).",
+        help="Render, validate, or apply BigQuery SQL across Silver, per-region eval, Gold Hub, or all-in-one Gold.",
     )
     boot_p.add_argument(
         "--mode",
-        choices=("silver", "gold"),
+        choices=("silver", "regional-eval", "gold-hub", "gold"),
         default="gold",
-        help="Deploy mode: silver (4-dataset Silver core + capacity) or gold (Silver + Gold stack, default: gold).",
+        help=(
+            "Deploy mode: silver (4-dataset Silver core), regional-eval (in-region Silver + local judges/SME), "
+            "gold-hub (text-free Regional Gold Hub), or gold (all-in-one Silver + Gold, default: gold)."
+        ),
     )
     boot_p.add_argument(
         "--location",
@@ -145,6 +148,11 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
         type=int,
         default=30,
         help="BigLake max_staleness interval in minutes when metadata_cache_mode is enabled (default: 30).",
+    )
+    boot_p.add_argument(
+        "--shape3-iceberg-metadata-uri",
+        default="",
+        help="Optional explicit gs://.../*.json Iceberg metadata URI when --shape3-format=ICEBERG.",
     )
     boot_p.add_argument(
         "--gold-internal-dataset",
@@ -310,6 +318,7 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
         shape3_format=args.shape3_format,
         shape3_metadata_cache_mode=getattr(args, "shape3_metadata_cache_mode", ""),
         shape3_max_staleness_minutes=getattr(args, "shape3_max_staleness_minutes", 30),
+        shape3_iceberg_metadata_uri=getattr(args, "shape3_iceberg_metadata_uri", ""),
         flash_judge_endpoint=getattr(args, "flash_judge_endpoint", "gemini-3.8-flash"),
         argon_judge_endpoint=getattr(args, "argon_judge_endpoint", "gemini-4-argon"),
     )

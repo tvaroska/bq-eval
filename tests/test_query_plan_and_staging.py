@@ -1,4 +1,4 @@
-"""M20-0 query-plan scan budgets, Gold OOM/dedup/Shape-3 guards & Split-SA staging tests."""
+"""Silver query-plan scan budgets, Gold OOM/dedup/Shape-3 guards & Split-SA staging tests."""
 
 from __future__ import annotations
 
@@ -223,8 +223,8 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
         assert ev_view.rows == ev_tvf.rows and len(ev_tvf.rows) == 1
 
 
-def test_split_sa_gold_staging_zero_json_and_uc9_tenant_isolation() -> None:
-    """Open staged tables carry zero JSON columns; restricted 2-hop staging prevents UC9 cross-tenant leaks."""
+def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
+    """Open staged tables carry zero JSON columns; restricted 2-hop staging prevents UC4 cross-tenant leaks."""
     open_sql = (CORE_DIR / "gold_staging_open.sql").read_text(encoding="utf-8")
     for table_name in ("gold_staged_open_waterfall", "gold_staged_open_kpi"):
         m = re.search(
@@ -248,7 +248,7 @@ def test_split_sa_gold_staging_zero_json_and_uc9_tenant_isolation() -> None:
     view_auth = build_gold_view_authorizations(project_id="proj-x")
     for target_ds in ("agent_eval_internal", "silver_internal"):
         vnames = {tbl for _, _, tbl in view_auth[target_ds]}
-        assert vnames == {"v_staged_trace_eval", "v_staged_agent_eval_and_finops_summary"}
+        assert vnames == {"v_staged_trace_eval", "v_staged_outcomes"}
 
     # Execute 2-hop entitlement isolation on staged trace + outcome tables across two tenants in same BU.
     staged_traces = [
@@ -420,7 +420,7 @@ def test_split_sa_gold_staging_zero_json_and_uc9_tenant_isolation() -> None:
             append=True,
         )
 
-        # Tenant-scoped analyst sees ONLY tenant-acme-01 traces, spend, and outcomes (0 UC9 leakage).
+        # Tenant-scoped analyst sees ONLY tenant-acme-01 traces, spend, and outcomes (0 UC4 leakage).
         tr_rows = runner.query("SELECT trace_id, tenant_id FROM `agent_eval.v_staged_trace_eval`")
         assert tr_rows.rows == ({"trace_id": "tr-acme-1", "tenant_id": "tenant-acme-01"},)
 

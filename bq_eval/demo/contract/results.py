@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from bq_eval.core.contract.otel import FinOpsTrafficType, GenAISpanKind, OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix, SQLTraceEvalSummary
 from bq_eval.core.contract.types import FiniteFloat, NonNegFloat, PosFloat, UnitFloat
+from bq_eval.finops.contract.chargeback import ThreePoolChargebackSummary
 from bq_eval.finops.contract.results import (
     EvalFinOpsROI,
     FocusChargebackRow,
@@ -17,6 +18,13 @@ from bq_eval.finops.contract.results import (
     ParetoEvalResult,
     PrefixCacheDilutionReport,
 )
+
+CalibrationProvenance = Literal[
+    "human_sme_verified",
+    "model_vs_model_proxy",
+    "synthetic_seed",
+    "uncalibrated",
+]
 
 
 class GoldenSpanTemplate(BaseModel):
@@ -211,6 +219,7 @@ class ScenarioCorpusBundle(BaseModel):
     reserved_pt_capacity_tokens: PosFloat = 100_000_000.0
     reserved_pt_fixed_cost_usd: NonNegFloat = 120.0
     app_cost_centers: dict[str, str] = Field(default_factory=dict)
+    calibration_provenance: CalibrationProvenance = "uncalibrated"
     live_receipt: LiveFleetReceipt | None = None
 
 
@@ -226,7 +235,9 @@ class ShowcaseRunArtifacts(BaseModel):
     cache_dilution: PrefixCacheDilutionReport
     pareto: ParetoEvalResult
     focus_chargeback: tuple[FocusChargebackRow, ...]
+    three_pool_chargeback: ThreePoolChargebackSummary | None = None
     off_peak_plan: OffPeakSchedulePlan
+    calibration_provenance: CalibrationProvenance = "uncalibrated"
     finops_model_source: Literal["illustrative_reference", "derived_from_corpus"] = (
         "illustrative_reference"
     )

@@ -457,7 +457,7 @@ def test_policy_sha256_and_amended_clause_ids_in_judge_sql_and_ddl() -> None:
 def test_public_doc_hygiene_marks_evaluate_agent_preview() -> None:
     """All files citing `AI.EVALUATE_AGENT` explicitly note preview/non-public status."""
     for md_path in sorted(REPO_ROOT.rglob("*.md")):
-        if ".venv" in md_path.parts or md_path.name in {"roadmap.md", "roadmap-history.md"}:
+        if ".venv" in md_path.parts:
             continue
         lower = md_path.read_text(encoding="utf-8").lower()
         if "ai.evaluate_agent" in lower:

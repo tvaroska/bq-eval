@@ -7,6 +7,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from bq_eval.core.engine.resources import resolve_packaged_data
+from bq_eval.core.engine.sql_eval import (
+    SUMMARY_BINDING_HUB,
+    render_calibrated_summary_sql,
+    summary_bindings_for_mode,
+)
 from bq_eval.deploy.contract.bootstrap import BootstrapMode, BootstrapValidationReport
 from bq_eval.deploy.engine.silver_deploy import (
     SILVER_SQL_ORDER,
@@ -25,18 +30,53 @@ GOLD_SQL_ORDER: tuple[str, ...] = (
     "core/step2_stateless_eval.sql",
     "core/step3_saved_results.sql",
     "core/step3_daily_quota_guard.sql",
+    "core/gold_hub_handoff.sql",
     "core/summary_views.sql",
     "core/gold_staging_open.sql",
     "core/gold_staging_restricted.sql",
+    "core/gold_calibrated_summary.sql",
+    "finops/capacity_views.sql",
+)
+
+REGIONAL_EVAL_GOLD_SQL_ORDER: tuple[str, ...] = (
+    "core/ddl.sql",
+    "core/pricing_seed.sql",
+    "core/gold_cost_views.sql",
+    "core/gold_eval_gates.sql",
+    "core/step2_stateless_eval.sql",
+    "core/step3_saved_results.sql",
+    "core/step3_daily_quota_guard.sql",
+    "core/gold_hub_handoff.sql",
+    "core/summary_views.sql",
+    "core/gold_staging_restricted.sql",
+    "core/gold_calibrated_summary.sql",
+)
+
+GOLD_HUB_SQL_ORDER: tuple[str, ...] = (
+    "core/ddl.sql",
+    "core/pricing_seed.sql",
+    "core/step2_stateless_eval.sql",
+    "core/step3_saved_results.sql",
+    "core/gold_cost_views.sql",
+    "core/gold_staging_open.sql",
+    "core/gold_hub_handoff.sql",
+    "core/gold_calibrated_summary.sql",
     "finops/capacity_views.sql",
 )
 
 _OPEN_ONLY_GOLD_FILES: frozenset[str] = frozenset(
-    {"core/gold_cost_views.sql", "core/gold_staging_open.sql", "finops/capacity_views.sql"}
+    {
+        "core/gold_cost_views.sql",
+        "core/gold_staging_open.sql",
+        "core/gold_hub_handoff.sql",
+        "core/gold_calibrated_summary.sql",
+        "finops/capacity_views.sql",
+    }
 )
 
 _PROJECT_RE = re.compile(r"^[a-zA-Z0-9_-]{2,64}$")
 _DATASET_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
+_DATASET_PATH_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,127})?$")
 _CONNECTION_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,128}$")
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
 _PREFIX_RE = re.compile(r"^[a-zA-Z0-9_./-]*$")
@@ -265,6 +305,7 @@ def substitute_sql_parameters(  # noqa: PLR0913
     shape3_format: str = "JSON",
     shape3_metadata_cache_mode: str = "",
     shape3_max_staleness_minutes: int = 30,
+    shape3_iceberg_metadata_uri: str = "",
     flash_judge_endpoint: str = "gemini-3.8-flash",
     argon_judge_endpoint: str = "gemini-4-argon",
 ) -> str:
@@ -274,8 +315,8 @@ def substitute_sql_parameters(  # noqa: PLR0913
     valid_conn = _validate_param(connection_id, _CONNECTION_RE, "connection_id")
     valid_bucket = _validate_param(payload_bucket or valid_project, _BUCKET_RE, "payload_bucket")
     valid_prefix = normalize_payload_prefix(payload_prefix)
-    valid_traces = _validate_param(traces_dataset_id, _DATASET_RE, "traces_dataset_id")
-    valid_logs = _validate_param(logs_dataset_id, _DATASET_RE, "logs_dataset_id")
+    valid_traces = _validate_param(traces_dataset_id, _DATASET_PATH_RE, "traces_dataset_id")
+    valid_logs = _validate_param(logs_dataset_id, _DATASET_PATH_RE, "logs_dataset_id")
     valid_seed = _validate_param(seed_dataset_id, _DATASET_RE, "seed_dataset_id")
     valid_flash_ep = _validate_param(flash_judge_endpoint, _ENDPOINT_RE, "flash_judge_endpoint")
     valid_argon_ep = _validate_param(argon_judge_endpoint, _ENDPOINT_RE, "argon_judge_endpoint")
@@ -302,6 +343,7 @@ def substitute_sql_parameters(  # noqa: PLR0913
         shape3_format=shape3_format,
         shape3_metadata_cache_mode=shape3_metadata_cache_mode,
         shape3_max_staleness_minutes=shape3_max_staleness_minutes,
+        shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
         read_margin_minutes=read_margin_minutes,
         settle_minutes=settle_minutes,
         outcome_lookback_days=outcome_lookback_days,
@@ -313,6 +355,9 @@ def substitute_sql_parameters(  # noqa: PLR0913
         rendered.replace("${DATASET_ID}", valid_dataset)
         .replace("${PREFIX}", valid_prefix)
         .replace("${GOLD_LOOKBACK_HOURS}", str(gold_lookback_hours))
+        .replace("${SUMMARY_TRACES_RELATION}", SUMMARY_BINDING_HUB.traces_relation)
+        .replace("${SUMMARY_OUTCOMES_RELATION}", SUMMARY_BINDING_HUB.outcomes_relation)
+        .replace("${SUMMARY_VERDICTS_RELATION}", SUMMARY_BINDING_HUB.verdicts_relation)
         .replace("endpoint = 'gemini-3.8-flash'", f"endpoint = '{valid_flash_ep}'")
         .replace("endpoint = 'gemini-4-argon'", f"endpoint = '{valid_argon_ep}'")
     )
@@ -338,7 +383,7 @@ def _render_silver_sql_files(
                 "WITH CONNECTION `${PROJECT_ID}.${CONNECTION_ID}`\n"
                 "OPTIONS (\n"
                 "  format = 'ICEBERG',\n"
-                "  uris = ['gs://${PAYLOAD_BUCKET}/${SHAPE3_PREFIX}metadata/v1.metadata.json']"
+                "  uris = ['${SHAPE3_ICEBERG_METADATA_URI}']"
                 "${SHAPE3_CACHE_OPTIONS}\n"
                 ");\n"
             )
@@ -349,6 +394,17 @@ def _render_silver_sql_files(
         for idx, stmt in enumerate(split_sql_statements_stdlib(rendered), start=1):
             ordered.append((f"{rel_name}#{idx}", stmt))
     return ordered
+
+
+def _should_include_gold_hub_statement(rel_name: str, stmt: str) -> bool:
+    upper = stmt.upper()
+    if rel_name == "core/step2_stateless_eval.sql":
+        return upper.startswith(("CREATE TABLE", "ALTER TABLE", "MERGE INTO"))
+    if rel_name == "core/step3_saved_results.sql":
+        if upper.startswith(("CREATE TABLE", "ALTER TABLE")):
+            return True
+        return "REASONING_TRACE" not in upper or "EXCEPT (REASONING_TRACE)" in upper
+    return True
 
 
 def render_bootstrap_statements(  # noqa: PLR0913
@@ -379,13 +435,16 @@ def render_bootstrap_statements(  # noqa: PLR0913
     shape3_format: str = "JSON",
     shape3_metadata_cache_mode: str = "",
     shape3_max_staleness_minutes: int = 30,
+    shape3_iceberg_metadata_uri: str = "",
     flash_judge_endpoint: str = "gemini-3.8-flash",
     argon_judge_endpoint: str = "gemini-4-argon",
     sql_dir: Path | None = None,
 ) -> list[tuple[str, str]]:
-    """Build ordered `(label, sql_statement)` list for `silver` or `gold` deployment."""
-    if mode not in ("silver", "gold"):
-        raise ValueError(f"Unsupported bootstrap mode {mode!r}: expected silver or gold.")
+    """Build ordered `(label, sql_statement)` list for `silver`, `regional-eval`, `gold-hub`, or `gold`."""
+    if mode not in ("silver", "regional-eval", "gold-hub", "gold"):
+        raise ValueError(
+            f"Unsupported bootstrap mode {mode!r}: expected silver, regional-eval, gold-hub, or gold."
+        )
 
     resolved_sql_dir = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
     valid_project = _validate_param(project_id, _PROJECT_RE, "project_id")
@@ -411,49 +470,70 @@ def render_bootstrap_statements(  # noqa: PLR0913
         shape3_format=shape3_format,
         shape3_metadata_cache_mode=shape3_metadata_cache_mode,
         shape3_max_staleness_minutes=shape3_max_staleness_minutes,
+        shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
         read_margin_minutes=read_margin_minutes,
         settle_minutes=settle_minutes,
         outcome_lookback_days=outcome_lookback_days,
     )
-    ordered = _render_silver_sql_files(resolved_sql_dir, silver_params)
+    ordered = (
+        [] if mode == "gold-hub" else _render_silver_sql_files(resolved_sql_dir, silver_params)
+    )
     if mode == "silver":
         return ordered
 
     valid_dataset = _validate_param(dataset_id, _DATASET_RE, "dataset_id")
-    for rel_name in GOLD_SQL_ORDER:
+    gold_files = (
+        REGIONAL_EVAL_GOLD_SQL_ORDER
+        if mode == "regional-eval"
+        else GOLD_HUB_SQL_ORDER
+        if mode == "gold-hub"
+        else GOLD_SQL_ORDER
+    )
+    for rel_name in gold_files:
         raw = (resolved_sql_dir / rel_name).read_text(encoding="utf-8")
-        rendered = substitute_sql_parameters(
-            raw,
-            project_id=valid_project,
-            dataset_id=valid_dataset,
-            location=location,
-            connection_id=valid_conn,
-            payload_bucket=valid_bucket,
-            payload_prefix=payload_prefix,
-            traces_dataset_id=traces_dataset_id,
-            platform_traces_dataset_id=platform_traces_dataset_id,
-            platform_traces_table_id=platform_traces_table_id,
-            logs_dataset_id=logs_dataset_id,
-            platform_logs_dataset_id=platform_logs_dataset_id,
-            platform_logs_table_id=platform_logs_table_id,
-            silver_internal_dataset=silver_internal_dataset,
-            silver_ref_dataset=silver_ref_dataset,
-            silver_open_dataset=silver_open_dataset,
-            silver_restricted_dataset=silver_restricted_dataset,
-            gold_internal_dataset=gold_internal_dataset,
-            read_margin_minutes=read_margin_minutes,
-            settle_minutes=settle_minutes,
-            outcome_lookback_days=outcome_lookback_days,
-            gold_lookback_hours=gold_lookback_hours,
-            shape3_prefix=shape3_prefix,
-            shape3_format=shape3_format,
-            shape3_metadata_cache_mode=shape3_metadata_cache_mode,
-            shape3_max_staleness_minutes=shape3_max_staleness_minutes,
-            flash_judge_endpoint=flash_judge_endpoint,
-            argon_judge_endpoint=argon_judge_endpoint,
+        raw_variants = (
+            [render_calibrated_summary_sql(raw, b) for b in summary_bindings_for_mode(mode)]
+            if rel_name == "core/gold_calibrated_summary.sql"
+            else [raw]
         )
-        for idx, stmt in enumerate(split_sql_statements_stdlib(rendered), start=1):
-            ordered.append((f"{rel_name}#{idx}", stmt))
+        stmt_idx = 0
+        for variant in raw_variants:
+            rendered = substitute_sql_parameters(
+                variant,
+                project_id=valid_project,
+                dataset_id=valid_dataset,
+                location=location,
+                connection_id=valid_conn,
+                payload_bucket=valid_bucket,
+                payload_prefix=payload_prefix,
+                traces_dataset_id=traces_dataset_id,
+                platform_traces_dataset_id=platform_traces_dataset_id,
+                platform_traces_table_id=platform_traces_table_id,
+                logs_dataset_id=logs_dataset_id,
+                platform_logs_dataset_id=platform_logs_dataset_id,
+                platform_logs_table_id=platform_logs_table_id,
+                silver_internal_dataset=silver_internal_dataset,
+                silver_ref_dataset=silver_ref_dataset,
+                silver_open_dataset=silver_open_dataset,
+                silver_restricted_dataset=silver_restricted_dataset,
+                gold_internal_dataset=gold_internal_dataset,
+                read_margin_minutes=read_margin_minutes,
+                settle_minutes=settle_minutes,
+                outcome_lookback_days=outcome_lookback_days,
+                gold_lookback_hours=gold_lookback_hours,
+                shape3_prefix=shape3_prefix,
+                shape3_format=shape3_format,
+                shape3_metadata_cache_mode=shape3_metadata_cache_mode,
+                shape3_max_staleness_minutes=shape3_max_staleness_minutes,
+                shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
+                flash_judge_endpoint=flash_judge_endpoint,
+                argon_judge_endpoint=argon_judge_endpoint,
+            )
+            for stmt in split_sql_statements_stdlib(rendered):
+                stmt_idx += 1
+                if mode == "gold-hub" and not _should_include_gold_hub_statement(rel_name, stmt):
+                    continue
+                ordered.append((f"{rel_name}#{stmt_idx}", stmt))
     return ordered
 
 
@@ -502,6 +582,34 @@ def _detect_view_cycles(views: dict[str, str]) -> list[str]:
     return sorted(view_names - visited)
 
 
+def _check_gold_hub_statement_safety(label: str, stmt: str) -> list[str]:
+    errs: list[str] = []
+    upper = stmt.upper()
+    view_match = _VIEW_NAME_RE.match(stmt)
+    view_name = view_match.group(1).split(".")[-1].lower() if view_match else ""
+    if upper.startswith("CREATE MODEL") or "AI.GENERATE_TABLE" in upper:
+        errs.append(
+            f"{label}: gold-hub mode must exclude remote judge models and AI.GENERATE_TABLE"
+        )
+    if (
+        view_match is not None
+        and "REASONING_TRACE" in upper
+        and "EXCEPT (REASONING_TRACE)" not in upper
+    ):
+        errs.append(f"{label}: gold-hub view must never project raw reasoning_trace")
+    if "TENANT_ID" in upper:
+        errs.append(f"{label}: gold-hub SQL must never carry restricted tenant_id")
+    if (
+        view_match is not None
+        and ".EVAL_RESULTS`" in upper
+        and view_name != "v_eval_verdicts_text_free"
+    ):
+        errs.append(
+            f"{label}: gold-hub views must read verdicts through v_eval_verdicts_text_free, not eval_results"
+        )
+    return errs
+
+
 def _validate_gold_statements_offline(  # noqa: PLR0913
     gold_stmts: Sequence[tuple[str, str]],
     *,
@@ -512,6 +620,7 @@ def _validate_gold_statements_offline(  # noqa: PLR0913
     traces_dataset_id: str,
     logs_dataset_id: str,
     views: dict[str, str],
+    enforce_all_open_only: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     forbidden_open_refs = (
@@ -531,12 +640,14 @@ def _validate_gold_statements_offline(  # noqa: PLR0913
                     f"{label}: BigQuery routine body {body_bytes} B exceeds 32,768 B limit"
                 )
         rel_file = label.split("#", 1)[0]
-        if rel_file in _OPEN_ONLY_GOLD_FILES:
-            for forbidden in forbidden_open_refs:
-                if forbidden in stmt:
-                    errors.append(
-                        f"{label}: open-only Gold file must never reference {forbidden!r}"
-                    )
+        if enforce_all_open_only or rel_file in _OPEN_ONLY_GOLD_FILES:
+            errors.extend(
+                f"{label}: open-only Gold file must never reference {forbidden!r}"
+                for forbidden in forbidden_open_refs
+                if forbidden in stmt
+            )
+        if enforce_all_open_only:
+            errors.extend(_check_gold_hub_statement_safety(label, stmt))
     cycles = _detect_view_cycles(views)
     if cycles:
         errors.append(f"Cyclic view dependency detected: {cycles}")
@@ -571,11 +682,12 @@ def validate_bootstrap_offline(  # noqa: PLR0913
     shape3_format: str = "JSON",
     shape3_metadata_cache_mode: str = "",
     shape3_max_staleness_minutes: int = 30,
+    shape3_iceberg_metadata_uri: str = "",
     flash_judge_endpoint: str = "gemini-3.8-flash",
     argon_judge_endpoint: str = "gemini-4-argon",
     sql_dir: Path | None = None,
 ) -> tuple[BootstrapValidationReport, list[tuple[str, str]]]:
-    """Validate rendered `silver` or `gold` bootstrap SQL offline (zero GCP credentials)."""
+    """Validate rendered `silver`, `regional-eval`, `gold-hub`, or `gold` SQL offline (zero GCP credentials)."""
     resolved_sql_dir = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
     stmts = render_bootstrap_statements(
         mode=mode,
@@ -604,6 +716,7 @@ def validate_bootstrap_offline(  # noqa: PLR0913
         shape3_format=shape3_format,
         shape3_metadata_cache_mode=shape3_metadata_cache_mode,
         shape3_max_staleness_minutes=shape3_max_staleness_minutes,
+        shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
         flash_judge_endpoint=flash_judge_endpoint,
         argon_judge_endpoint=argon_judge_endpoint,
         sql_dir=resolved_sql_dir,
@@ -630,6 +743,42 @@ def validate_bootstrap_offline(  # noqa: PLR0913
             views[vm.group(1)] = stmt
 
     bucket = payload_bucket or project_id
+    clean_shape3 = shape3_prefix.strip().lstrip("/")
+    if clean_shape3 and not clean_shape3.endswith("/"):
+        clean_shape3 += "/"
+    payload_uri_pattern = f"gs://{bucket}/{clean_shape3}*"
+    if mode == "gold-hub":
+        gold_errors = list(errors)
+        gold_errors.extend(
+            _validate_gold_statements_offline(
+                stmts,
+                project_id=project_id,
+                silver_internal_dataset=silver_internal_dataset,
+                silver_restricted_dataset=silver_restricted_dataset,
+                gold_internal_dataset=gold_internal_dataset,
+                traces_dataset_id=traces_dataset_id,
+                logs_dataset_id=logs_dataset_id,
+                views=views,
+                enforce_all_open_only=True,
+            )
+        )
+        return (
+            BootstrapValidationReport(
+                mode="gold-hub",
+                project_id=project_id,
+                dataset_id=dataset_id,
+                connection_id=connection_id,
+                payload_uri_pattern=payload_uri_pattern,
+                statement_count=len(stmts),
+                checked_count=checked,
+                skipped_count=skipped,
+                schema_column_count=0,
+                unresolved_placeholders=tuple(sorted(unresolved)),
+                errors=tuple(gold_errors),
+            ),
+            stmts,
+        )
+
     silver_stmts = [pair for pair in stmts if pair[0].startswith("silver/")]
     silver_report = validate_silver_statements_offline(
         sql_dir=resolved_sql_dir,
@@ -664,7 +813,7 @@ def validate_bootstrap_offline(  # noqa: PLR0913
         )
     )
     report = BootstrapValidationReport(
-        mode="gold",
+        mode=mode,
         project_id=project_id,
         dataset_id=dataset_id,
         connection_id=connection_id,

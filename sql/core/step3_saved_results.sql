@@ -55,6 +55,39 @@ ALTER TABLE `agent_eval.eval_results`
   ADD COLUMN IF NOT EXISTS target_clause_id STRING,
   ADD COLUMN IF NOT EXISTS is_synthetic BOOL;
 
+CREATE OR REPLACE VIEW `agent_eval.v_eval_verdicts_text_free` AS
+SELECT
+  eval_id,
+  eval_run_id,
+  trace_id,
+  outcome_id,
+  apphub_application_id,
+  rubric_id,
+  rubric_version,
+  judge_model,
+  judge_model_snapshot_id,
+  judge_prompt_sha256,
+  seed,
+  sampling_stratum,
+  rule0_pass,
+  ordinal_score,
+  binary_pass,
+  judge_status,
+  judge_input_tokens,
+  judge_output_tokens,
+  judge_thinking_tokens,
+  case_id,
+  shadow_of_trace_id,
+  experiment_id,
+  variant_id,
+  eval_split,
+  policy_sha256,
+  amended_clause_ids,
+  target_clause_id,
+  is_synthetic,
+  evaluated_at
+FROM `agent_eval.eval_results`;
+
 CREATE OR REPLACE VIEW `agent_eval.v_step3_eval_runs` AS
 WITH normalized_results AS (
   SELECT
@@ -69,7 +102,7 @@ WITH normalized_results AS (
     COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) AS judge_status,
     COALESCE(e.is_synthetic, FALSE) AS is_synthetic,
     e.evaluated_at
-  FROM `agent_eval.eval_results` AS e
+  FROM `agent_eval.v_eval_verdicts_text_free` AS e
 ),
 deduped_results AS (
   SELECT *
@@ -116,12 +149,11 @@ WITH normalized_results AS (
     e.binary_pass,
     COALESCE(e.judge_status, 'SCORED') AS judge_status,
     (COALESCE(e.judge_status, 'SCORED') = 'SCORED' AND e.binary_pass IS NOT NULL) AS is_scored,
-    e.reasoning_trace,
     e.policy_sha256,
     e.amended_clause_ids,
     e.target_clause_id,
     e.evaluated_at
-  FROM `agent_eval.eval_results` AS e
+  FROM `agent_eval.v_eval_verdicts_text_free` AS e
   WHERE NOT COALESCE(e.is_synthetic, FALSE)
 ),
 deduped_results AS (
@@ -218,8 +250,7 @@ SELECT
       ) > 0
     )
   ) AS is_unamended_negative_flip,
-  (NOT base.binary_pass AND COALESCE(cand.is_scored, FALSE) AND cand.binary_pass) AS is_positive_flip,
-  cand.reasoning_trace AS candidate_reasoning
+  (NOT base.binary_pass AND COALESCE(cand.is_scored, FALSE) AND cand.binary_pass) AS is_positive_flip
 FROM run_pairs AS rp
 INNER JOIN deduped_results AS base
   ON base.apphub_application_id = rp.apphub_application_id

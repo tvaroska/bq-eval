@@ -16,6 +16,7 @@ from bq_eval.core.contract.otel import (
 )
 from bq_eval.core.contract.results import BqQueryCostRow
 from bq_eval.core.engine.resources import resolve_packaged_data
+from bq_eval.core.engine.sql_eval import render_calibrated_summary_sql, summary_bindings_for_mode
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.cache import (
     compute_sql_tree_fingerprint,
@@ -24,6 +25,7 @@ from bq_eval.runner.engine.cache import (
 )
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from bq_eval.runner.engine.procedures import StoredProcedureDef
+from bq_eval.runner.engine.silver_udfs import render_silver_sql
 from bq_eval.runner.engine.tvf import TableFunctionDef
 
 SILVER_BOOT_ORDER: tuple[str, ...] = (
@@ -52,9 +54,11 @@ GOLD_BOOT_ORDER: tuple[str, ...] = (
     "core/step2_stateless_eval.sql",
     "core/step3_saved_results.sql",
     "core/step3_daily_quota_guard.sql",
+    "core/gold_hub_handoff.sql",
     "core/summary_views.sql",
     "core/gold_staging_open.sql",
     "core/gold_staging_restricted.sql",
+    "core/gold_calibrated_summary.sql",
     "finops/capacity_views.sql",
 )
 
@@ -119,6 +123,23 @@ _TEMPLATE_CACHE: dict[str, _CachedWarehouseTemplate] = {}
 _TEMPLATE_LOCK = threading.Lock()
 
 
+def _register_boot_sql_file(
+    runner: OfflineSqlRunner,
+    sql_dir: Path,
+    rel: str,
+    *,
+    mode: str = "gold",
+) -> None:
+    if rel == "core/gold_calibrated_summary.sql":
+        raw = (sql_dir / rel).read_text(encoding="utf-8")
+        for binding in summary_bindings_for_mode(mode):
+            runner.register_sql(
+                render_silver_sql(render_calibrated_summary_sql(raw, binding), _TEMPLATE_PARAMS)
+            )
+        return
+    runner.register_silver_file(sql_dir / rel, params=_TEMPLATE_PARAMS)
+
+
 def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTemplate:
     sql_dir = Path(resolve_packaged_data("sql"))
     template_fp = compute_sql_tree_fingerprint(sql_dir, boot_files, _TEMPLATE_PARAMS)
@@ -151,7 +172,7 @@ def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTe
     runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
     runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
     for rel in boot_files:
-        runner.register_silver_file(sql_dir / rel, params=_TEMPLATE_PARAMS)
+        _register_boot_sql_file(runner, sql_dir, rel)
     runner.clear_temp_stages()
     reg_fp = runner.registry.content_fingerprint
     save_warehouse_template_disk(
@@ -203,7 +224,7 @@ def _hydrate_runner_from_template(
             sql_dir = Path(resolve_packaged_data("sql"))
             scratch = OfflineSqlRunner(RunnerConfig(default_dataset="agent_eval"))
             for rel in tmpl.boot_files:
-                scratch.register_silver_file(sql_dir / rel, params=_TEMPLATE_PARAMS)
+                _register_boot_sql_file(scratch, sql_dir, rel)
             tmpl.defs.update(scratch.registry._defs)
             tmpl.views.update(scratch.registry._views)
             tmpl.def_digests.update(scratch.registry._def_digests)

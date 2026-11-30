@@ -5,7 +5,7 @@ related:
 tags: [bq-eval, use-cases]
 ---
 
-# Use Case 6: Front-Office Advisory & Continual Optimization
+# Use Case 5: Front-Office Advisory & Continual Optimization
 
 > A multi-cloud / hybrid advisory agent (`RL-2`) supporting client-facing analysts and sales specialists across cloud and on-premises data tools, producing multi-part structured recommendations (`nudge_id`), capturing structured feedback and delayed `T+1` conversion signals, and feeding a closed-loop automated prompt/skill optimizer gated on `< 5s` offline search loops, authoritative `skill_registry` compliance pins, holdout accuracy, and prefix-cache stability.
 

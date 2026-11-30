@@ -208,3 +208,38 @@ run "standalone_parquet_shape3_manual_cache_and_gold_internal" {
     error_message = "Parquet Shape-3 must default to MANUAL metadata cache (30m staleness) and provision agent_eval_internal."
   }
 }
+
+run "standalone_regulated_prod_locks_worm_and_schedules_split_sa_staging" {
+  command = plan
+
+  variables {
+    project_id                               = "demo-bq-eval-regprod"
+    deployment_profile                       = "regulated_prod"
+    power_policy                             = "active"
+    kms_key_name                             = "projects/demo-bq-eval-regprod/locations/us/keyRings/bq/cryptoKeys/multi-region-bq"
+    storage_kms_key_name                     = "projects/demo-bq-eval-regprod/locations/us-central1/keyRings/gcs/cryptoKeys/regional-gcs"
+    open_staging_service_account_email       = "open-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
+    restricted_staging_service_account_email = "restricted-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
+  }
+
+  assert {
+    condition = (
+      google_storage_bucket.gold_worm_archive[0].retention_policy[0].is_locked == true
+      && length(google_kms_crypto_key.rtbf_subject_dek_template) == 1
+      && google_bigquery_dataset.agent_eval[0].default_encryption_configuration[0].kms_key_name == "projects/demo-bq-eval-regprod/locations/us/keyRings/bq/cryptoKeys/multi-region-bq"
+      && google_storage_bucket.gold_worm_archive[0].encryption[0].default_kms_key_name == "projects/demo-bq-eval-regprod/locations/us-central1/keyRings/gcs/cryptoKeys/regional-gcs"
+    )
+    error_message = "regulated_prod profile must lock WORM retention, provision RTBF KMS DEKs, and allow separate multi-region BQ vs regional GCS CMEK keys."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_data_transfer_config.refresh_gold_open_staging[0].disabled == false
+      && google_bigquery_data_transfer_config.refresh_gold_restricted_staging[0].disabled == false
+      && google_bigquery_data_transfer_config.refresh_gold_open_staging[0].service_account_name == "open-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
+      && google_bigquery_data_transfer_config.refresh_gold_restricted_staging[0].service_account_name == "restricted-staging@demo-bq-eval-regprod.iam.gserviceaccount.com"
+      && output.scheduled_staging_disabled == false
+    )
+    error_message = "Active regulated_prod profile must enable Split-SA Open and Restricted Gold staging transfer schedules."
+  }
+}

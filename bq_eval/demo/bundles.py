@@ -131,7 +131,7 @@ def build_retail_2app_bundle() -> ScenarioCorpusBundle:
     sme_pairs = tuple(zip(rater_a, rater_b, strict=True))
     return ScenarioCorpusBundle(
         corpus_id="retail-2app",
-        title="50-Trace Offline Reference Twin (order-support-agent + catalog-enrichment-agent)",
+        title="50-Trace Retail Reference Corpus (order-support-agent + catalog-enrichment-agent)",
         spans=tuple(spans),
         judge_outcomes=judge_outcomes,
         sme_confusion_by_app={"order-support-agent": confusion},
@@ -144,6 +144,7 @@ def build_retail_2app_bundle() -> ScenarioCorpusBundle:
             "order-support-agent": "CC-RETAIL-OPS",
             "catalog-enrichment-agent": "CC-MERCH-CATALOG",
         },
+        calibration_provenance="synthetic_seed",
     )
 
 
@@ -191,6 +192,7 @@ def build_golden_4app_bundle() -> ScenarioCorpusBundle:
             "claims-triage-langgraph": "CC-3200-CLM",
             "unregistered_app": "UNASSIGNED",
         },
+        calibration_provenance="synthetic_seed",
     )
 
 
@@ -235,4 +237,5 @@ def load_scenario_bundle(path: Path) -> ScenarioCorpusBundle:
 def load_m2_live_bundle() -> ScenarioCorpusBundle:
     """Verify SHA-256 and load the committed `m2-live-20261113b` multi-agent receipt bundle."""
     verify_receipt_sha256(DEFAULT_M2_RECEIPT_PATH, DEFAULT_M2_SHA256_PATH)
-    return load_scenario_bundle(DEFAULT_M2_RECEIPT_PATH)
+    loaded = load_scenario_bundle(DEFAULT_M2_RECEIPT_PATH)
+    return loaded.model_copy(update={"calibration_provenance": "model_vs_model_proxy"})

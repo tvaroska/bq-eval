@@ -270,7 +270,47 @@ variable "silver_shape3_max_staleness" {
 }
 
 variable "kms_key_name" {
-  description = "Optional Cloud KMS key resource name for CMEK encryption on Silver datasets, WORM archive, and GCS bucket."
+  description = "Optional Cloud KMS key resource name for CMEK encryption on BigQuery Silver/Gold datasets (and GCS buckets when storage_kms_key_name is unset)."
+  type        = string
+  default     = ""
+}
+
+variable "storage_kms_key_name" {
+  description = "Optional regional Cloud KMS key resource name for regional GCS buckets when dataset_location uses a multi-region KMS key."
+  type        = string
+  default     = ""
+}
+
+variable "deployment_profile" {
+  description = "Deployment governance profile: sandbox (lien-free defaults for scratch teardowns) or regulated_prod (enforces locked GCS WORM retention and RTBF KMS keyring)."
+  type        = string
+  default     = "sandbox"
+  validation {
+    condition     = contains(["sandbox", "regulated_prod"], var.deployment_profile)
+    error_message = "deployment_profile must be sandbox or regulated_prod."
+  }
+}
+
+variable "enable_scheduled_gold_staging" {
+  description = "Provision Split-SA Open and Restricted 15-minute Gold staging BigQuery Data Transfer schedules."
+  type        = bool
+  default     = true
+}
+
+variable "gold_staging_schedule" {
+  description = "BigQuery Data Transfer schedule expression for Split-SA Open and Restricted Gold staging refreshes."
+  type        = string
+  default     = "every 15 minutes"
+}
+
+variable "open_staging_service_account_email" {
+  description = "Optional Open-SA email running refresh_gold_open_staging over silver_open and silver_ref."
+  type        = string
+  default     = ""
+}
+
+variable "restricted_staging_service_account_email" {
+  description = "Optional Restricted-SA email running refresh_gold_restricted_staging into agent_eval_internal."
   type        = string
   default     = ""
 }

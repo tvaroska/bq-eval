@@ -47,7 +47,7 @@ def _setup_caller_runner(session_user: str) -> OfflineSqlRunner:
 
 
 def test_caller_filter_rows() -> None:
-    """Every restricted TVF filters by `unit_entitlements` (BU, UC9 tenant, `__unowned__`, deny-default)."""
+    """Every restricted TVF filters by `unit_entitlements` (BU, UC4 tenant, `__unowned__`, deny-default)."""
     # Unauthorized caller gets 0 rows on ALL 5 restricted TVFs, while open views still work.
     restricted_queries: tuple[tuple[str, str], ...] = (
         (
@@ -118,7 +118,7 @@ def test_caller_filter_rows() -> None:
         )
         assert not any(r["trace_owner_app_id"] == "wealth-advisor-uc9" for r in ev.rows)
 
-    # UC9 tenant-scoped analyst sees ONLY wealth + tenant-acme-01 across all 5 restricted TVFs.
+    # UC4 tenant-scoped analyst sees ONLY wealth + tenant-acme-01 across all 5 restricted TVFs.
     with _setup_caller_runner("analyst-tenant-a@example.invalid") as runner:
         runner.load_rows(
             "obs_traces._AllSpans",
@@ -193,11 +193,11 @@ def test_caller_filter_rows() -> None:
             "aaaa0000000000000000000000000001",
             "aaaa0000000000000000000000000002",
         }
-        tc_uc9 = runner.query(
+        tc_uc4 = runner.query(
             "SELECT trace_id, tenant_id FROM `showcase-project.silver_restricted.tool_calls`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
         )
-        assert tc_uc9.rows and not any(
-            r["trace_id"] == "ffff0000000000000000000000000009" for r in tc_uc9.rows
+        assert tc_uc4.rows and not any(
+            r["trace_id"] == "ffff0000000000000000000000000009" for r in tc_uc4.rows
         )
         # Untrusted child span spoofing `tenant-acme-01` inside a `tenant-other-99` trace cannot leak events or outcomes.
         runner.load_rows(
@@ -224,14 +224,14 @@ def test_caller_filter_rows() -> None:
             ],
             append=True,
         )
-        ev_uc9 = runner.query(
+        ev_uc4 = runner.query(
             "SELECT trace_id, event_id, tenant_id FROM `showcase-project.silver_restricted.events`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
         )
-        assert not any(r["trace_id"] == "ffff0000000000000000000000000009" for r in ev_uc9.rows)
-        out_uc9 = runner.query(
+        assert not any(r["trace_id"] == "ffff0000000000000000000000000009" for r in ev_uc4.rows)
+        out_uc4 = runner.query(
             "SELECT outcome_id FROM `showcase-project.silver_restricted.outcomes`(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-12-01 00:00:00 UTC')"
         )
-        assert not any(r["outcome_id"] == "out-other-99" for r in out_uc9.rows)
+        assert not any(r["outcome_id"] == "out-other-99" for r in out_uc4.rows)
 
     # `__unowned__` admin/audit SA sees ONLY traces/events with NULL business_unit (`ADR-044`/`ADR-047`).
     with _setup_caller_runner(

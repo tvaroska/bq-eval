@@ -205,7 +205,7 @@ def test_demo_loadgen_sql_and_jsonl_emit_bronze_and_wire_columns(tmp_path: Path)
     }
     assert {
         "agent_eval_seed.app_registry",
-        "agent_eval_seed.workflow_events",
+        "agent_eval_seed.workflow_events_app",
         "agent_eval_seed._AllSpans",
     }.issubset(created_tables)
 

@@ -4,7 +4,7 @@
 CREATE SCHEMA IF NOT EXISTS `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}`
 OPTIONS (
   location = '${LOCATION}',
-  description = 'BQ Eval Silver internal base spans, Python JCS UDF, unit_entitlements, and workflow_events tables (ADR-048).'
+  description = 'BQ Eval Silver internal base spans, V8 JS JCS UDFs, unit_entitlements, and workflow_events tables (ADR-048).'
 );
 
 CREATE SCHEMA IF NOT EXISTS `${PROJECT_ID}.${SILVER_REF_DATASET}`

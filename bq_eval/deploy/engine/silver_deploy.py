@@ -28,7 +28,11 @@ SILVER_SQL_ORDER: tuple[str, ...] = (
 )
 
 _IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
+_DATASET_PATH_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,127})?$")
 _LOCATION_RE = re.compile(r"^[a-zA-Z0-9_-]{2,32}$")
+_GCS_METADATA_URI_RE = re.compile(
+    r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/[a-zA-Z0-9_./-]+\.json$"
+)
 _SHAPE3_FMT_ALLOWED = frozenset({"JSON", "PARQUET", "NEWLINE_DELIMITED_JSON", "ICEBERG"})
 _SHAPE3_CACHE_MODES = frozenset({"", "MANUAL", "AUTOMATIC"})
 _TOKEN_RE = re.compile(
@@ -333,9 +337,11 @@ def build_silver_routine_authorizations(  # noqa: PLR0913
     auth_lists: dict[str, list[tuple[str, str, str]]] = {}
 
     def _add(target_ds: str, routines: Sequence[tuple[str, str, str]]) -> None:
+        if "." in target_ds:
+            return
         bucket = auth_lists.setdefault(target_ds, [])
         for entry in routines:
-            if entry[1] == target_ds:
+            if "." in entry[1] or entry[1] == target_ds:
                 continue
             if entry not in bucket:
                 bucket.append(entry)
@@ -373,7 +379,7 @@ def build_gold_view_authorizations(
     """Return `{target_dataset: ((project_id, view_dataset, view_id), ...)}` for 2-hop Gold staging views."""
     staged_views = (
         (project_id, gold_dataset_id, "v_staged_trace_eval"),
-        (project_id, gold_dataset_id, "v_staged_agent_eval_and_finops_summary"),
+        (project_id, gold_dataset_id, "v_staged_outcomes"),
     )
     auth_lists: dict[str, list[tuple[str, str, str]]] = {}
     for target_ds in (gold_internal_dataset, silver_internal_dataset):
@@ -384,6 +390,33 @@ def build_gold_view_authorizations(
             if entry not in bucket:
                 bucket.append(entry)
     return {ds: tuple(entries) for ds, entries in auth_lists.items() if entries}
+
+
+def _validate_silver_identifiers(
+    single_idents: Sequence[tuple[str, str]],
+    dataset_paths: Sequence[tuple[str, str]],
+    positive_ints: Sequence[tuple[str, int]],
+) -> None:
+    for name, val in single_idents:
+        if not _IDENT_RE.fullmatch(val.strip()):
+            raise ValueError(f"Invalid {name}: {val!r}")
+    for name, val in dataset_paths:
+        cleaned_val = val.strip()
+        pattern = _DATASET_PATH_RE if "." in cleaned_val else _IDENT_RE
+        if not pattern.fullmatch(cleaned_val) or ".." in cleaned_val:
+            raise ValueError(f"Invalid {name}: {val!r}")
+    for name, num in positive_ints:
+        if num <= 0:
+            raise ValueError(f"{name} must be positive, got {num}")
+
+
+def _resolve_shape3_iceberg_uri(raw_uri: str, eff_bucket: str, clean_prefix: str) -> str:
+    cleaned = raw_uri.strip()
+    if not cleaned:
+        return f"gs://{eff_bucket}/{clean_prefix}metadata/v1.metadata.json"
+    if not _GCS_METADATA_URI_RE.fullmatch(cleaned) or ".." in cleaned:
+        raise ValueError(f"Invalid shape3_iceberg_metadata_uri: {raw_uri!r}")
+    return cleaned
 
 
 def render_silver_params(  # noqa: PLR0913
@@ -407,6 +440,7 @@ def render_silver_params(  # noqa: PLR0913
     shape3_format: str = "JSON",
     shape3_metadata_cache_mode: str = "",
     shape3_max_staleness_minutes: int = 30,
+    shape3_iceberg_metadata_uri: str = "",
     read_margin_minutes: int = 60,
     settle_minutes: int = 5,
     outcome_lookback_days: int = 30,
@@ -414,39 +448,40 @@ def render_silver_params(  # noqa: PLR0913
     """Validate and return deploy-time template constants for `sql/silver/*.sql` (`ADR-048`)."""
     if not _LOCATION_RE.fullmatch(location.strip()):
         raise ValueError(f"Invalid location: {location!r}")
-    for name, val in (
-        ("silver_internal_dataset", silver_internal_dataset),
-        ("silver_ref_dataset", silver_ref_dataset),
-        ("silver_open_dataset", silver_open_dataset),
-        ("silver_restricted_dataset", silver_restricted_dataset),
-        ("gold_internal_dataset", gold_internal_dataset),
-        ("traces_dataset_id", traces_dataset_id),
-        ("platform_traces_dataset_id", platform_traces_dataset_id),
-        ("platform_traces_table_id", platform_traces_table_id),
-        ("logs_dataset_id", logs_dataset_id),
-        ("platform_logs_dataset_id", platform_logs_dataset_id),
-        ("platform_logs_table_id", platform_logs_table_id),
-    ):
-        if not _IDENT_RE.fullmatch(val.strip()):
-            raise ValueError(f"Invalid {name}: {val!r}")
+    _validate_silver_identifiers(
+        single_idents=(
+            ("silver_internal_dataset", silver_internal_dataset),
+            ("silver_restricted_dataset", silver_restricted_dataset),
+            ("gold_internal_dataset", gold_internal_dataset),
+            ("platform_traces_table_id", platform_traces_table_id),
+            ("platform_logs_table_id", platform_logs_table_id),
+        ),
+        dataset_paths=(
+            ("silver_ref_dataset", silver_ref_dataset),
+            ("silver_open_dataset", silver_open_dataset),
+            ("traces_dataset_id", traces_dataset_id),
+            ("platform_traces_dataset_id", platform_traces_dataset_id),
+            ("logs_dataset_id", logs_dataset_id),
+            ("platform_logs_dataset_id", platform_logs_dataset_id),
+        ),
+        positive_ints=(
+            ("read_margin_minutes", read_margin_minutes),
+            ("settle_minutes", settle_minutes),
+            ("outcome_lookback_days", outcome_lookback_days),
+            ("shape3_max_staleness_minutes", shape3_max_staleness_minutes),
+        ),
+    )
     fmt = shape3_format.strip().upper()
     if fmt not in _SHAPE3_FMT_ALLOWED:
         raise ValueError(f"Invalid shape3_format: {shape3_format!r}")
-    raw_cache = shape3_metadata_cache_mode.strip().upper()
-    eff_cache = raw_cache or ("MANUAL" if fmt == "PARQUET" else "")
+    eff_cache = shape3_metadata_cache_mode.strip().upper() or ("MANUAL" if fmt == "PARQUET" else "")
     if eff_cache not in _SHAPE3_CACHE_MODES:
         raise ValueError(f"Invalid shape3_metadata_cache_mode: {shape3_metadata_cache_mode!r}")
-    for name, num in (
-        ("read_margin_minutes", read_margin_minutes),
-        ("settle_minutes", settle_minutes),
-        ("outcome_lookback_days", outcome_lookback_days),
-        ("shape3_max_staleness_minutes", shape3_max_staleness_minutes),
-    ):
-        if num <= 0:
-            raise ValueError(f"{name} must be positive, got {num}")
     clean_prefix = shape3_prefix.strip().lstrip("/")
     if clean_prefix and not clean_prefix.endswith("/"):
         clean_prefix += "/"
+    eff_bucket = (payload_bucket or project_id).strip()
+    iceberg_uri = _resolve_shape3_iceberg_uri(shape3_iceberg_metadata_uri, eff_bucket, clean_prefix)
     cache_options = (
         f",\n  metadata_cache_mode = '{eff_cache}',\n"
         f"  max_staleness = INTERVAL {shape3_max_staleness_minutes} MINUTE"
@@ -468,10 +503,11 @@ def render_silver_params(  # noqa: PLR0913
         "PLATFORM_LOGS_DATASET_ID": platform_logs_dataset_id.strip(),
         "PLATFORM_LOGS_TABLE_ID": platform_logs_table_id.strip(),
         "CONNECTION_ID": connection_id.strip(),
-        "PAYLOAD_BUCKET": (payload_bucket or project_id).strip(),
+        "PAYLOAD_BUCKET": eff_bucket,
         "SHAPE3_PREFIX": clean_prefix,
         "SHAPE3_FORMAT": fmt,
         "SHAPE3_CACHE_OPTIONS": cache_options,
+        "SHAPE3_ICEBERG_METADATA_URI": iceberg_uri,
         "READ_MARGIN_MINUTES": str(read_margin_minutes),
         "SETTLE_MINUTES": str(settle_minutes),
         "OUTCOME_LOOKBACK_DAYS": str(outcome_lookback_days),

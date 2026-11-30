@@ -5,17 +5,24 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
-import math
 import sqlite3
 from collections.abc import Callable, Mapping
 
+from bq_eval.core.engine.jcs import (
+    MAX_JCS_DEPTH as MAX_JCS_DEPTH,
+)
+from bq_eval.core.engine.jcs import (
+    MAX_JCS_INPUT_BYTES as MAX_JCS_INPUT_BYTES,
+)
+from bq_eval.core.engine.jcs import (
+    jcs_canonicalize_json,
+    jcs_tool_args_canonicalize,
+)
 from bq_eval.runner.engine.aggregates import SQLiteJsonArrayAgg
 
 JsonWalkFn = Callable[[str], list[str | int]]
 JsonStepFn = Callable[[object, list[str | int]], tuple[bool, object]]
 
-MAX_JCS_INPUT_BYTES = 65_532
-MAX_JCS_DEPTH = 64
 BQ_JSON_BOOL_TRUE = "__BQ_JSON_BOOL_TRUE__"
 BQ_JSON_BOOL_FALSE = "__BQ_JSON_BOOL_FALSE__"
 
@@ -43,6 +50,9 @@ DEFAULT_SILVER_SQL_PARAMS: Mapping[str, str] = {
     "DATASET_ID": "agent_eval",
     "GOLD_INTERNAL_DATASET": "agent_eval_internal",
     "GOLD_LOOKBACK_HOURS": "720",
+    "SUMMARY_TRACES_RELATION": "agent_eval.gold_handoff_trace_eval",
+    "SUMMARY_OUTCOMES_RELATION": "agent_eval.v_hub_app_outcomes",
+    "SUMMARY_VERDICTS_RELATION": "agent_eval.v_eval_verdict_priced",
 }
 
 SILVER_MANIFEST_TABLE_MAP: Mapping[str, str] = {
@@ -82,92 +92,9 @@ def _compact_json(value: object) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
 
 
-def _format_es6_number(value: int | float) -> str | None:
-    f = float(value)
-    if not math.isfinite(f):
-        return None
-    if f == 0.0:
-        return "0"
-    sign = "-" if f < 0 else ""
-    raw = repr(abs(f))
-    if "e" in raw or "E" in raw:
-        mantissa_s, exp_s = raw.lower().split("e", 1)
-        exp_val = int(exp_s)
-        digits = mantissa_s.replace(".", "")
-    else:
-        int_part, _, frac_part = raw.partition(".")
-        if int_part == "0":
-            stripped = frac_part.lstrip("0")
-            exp_val = -(len(frac_part) - len(stripped) + 1)
-            digits = stripped
-        else:
-            exp_val = len(int_part) - 1
-            digits = int_part + frac_part
-    digits = digits.rstrip("0") or "0"
-    if -6 <= exp_val < 21:
-        pos = exp_val + 1
-        if pos >= len(digits):
-            return sign + digits + ("0" * (pos - len(digits)))
-        if pos > 0:
-            return sign + digits[:pos] + "." + digits[pos:]
-        return sign + "0." + ("0" * (-pos)) + digits
-    exp_sign = "+" if exp_val >= 0 else "-"
-    mant = digits if len(digits) == 1 else f"{digits[0]}.{digits[1:]}"
-    return f"{sign}{mant}e{exp_sign}{abs(exp_val)}"
-
-
-def _has_lone_surrogate(text: str) -> bool:
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
-
-
-def _jcs_canonicalize_dict(mapping: dict[object, object], depth: int) -> str | None:
-    if depth > MAX_JCS_DEPTH:
-        return None
-    str_items: list[tuple[str, object]] = []
-    for k, v in mapping.items():
-        ks = str(k)
-        if _has_lone_surrogate(ks):
-            return None
-        str_items.append((ks, v))
-    items = sorted(str_items, key=lambda kv: kv[0].encode("utf-16-be"))
-    pairs: list[str] = []
-    for k, v in items:
-        cv = _jcs_canonicalize_obj(v, depth + 1)
-        if cv is None:
-            return None
-        pairs.append(f"{json.dumps(k, ensure_ascii=False)}:{cv}")
-    return "{" + ",".join(pairs) + "}"
-
-
-def _jcs_canonicalize_obj(value: object, depth: int = 0) -> str | None:
-    if depth > MAX_JCS_DEPTH:
-        return None
-    result: str | None = None
-    if value is None:
-        result = "null"
-    elif isinstance(value, bool):
-        result = "true" if value else "false"
-    elif isinstance(value, (int, float)):
-        result = _format_es6_number(value)
-    elif isinstance(value, str):
-        result = None if _has_lone_surrogate(value) else json.dumps(value, ensure_ascii=False)
-    elif isinstance(value, list):
-        parts = [_jcs_canonicalize_obj(item, depth + 1) for item in value]
-        if all(p is not None for p in parts):
-            result = "[" + ",".join(p for p in parts if p is not None) + "]"
-    elif isinstance(value, dict):
-        result = _jcs_canonicalize_dict(value, depth)
-    return result
-
-
 @functools.lru_cache(maxsize=4096)
 def _cached_jcs_canonicalize(raw_json: str) -> str | None:
-    try:
-        if _has_lone_surrogate(raw_json) or len(raw_json.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
-            return None
-        return _jcs_canonicalize_obj(json.loads(raw_json))
-    except Exception:  # noqa: BLE001
-        return None
+    return jcs_canonicalize_json(raw_json)
 
 
 def jcs_canonicalize_str(raw_json: object) -> str | None:
@@ -192,19 +119,7 @@ def jcs_sha256_str(raw_json: object) -> str | None:
 
 @functools.lru_cache(maxsize=4096)
 def _cached_jcs_tool_args_canonicalize(tool_name: str, raw_args: str) -> str | None:
-    try:
-        if (
-            _has_lone_surrogate(tool_name)
-            or _has_lone_surrogate(raw_args)
-            or len(raw_args.encode("utf-8")) > MAX_JCS_INPUT_BYTES
-        ):
-            return None
-        canon = _jcs_canonicalize_obj({"tool_name": tool_name, "args": json.loads(raw_args)})
-        if canon is None or len(canon.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
-            return None
-        return canon
-    except Exception:  # noqa: BLE001
-        return None
+    return jcs_tool_args_canonicalize(tool_name, raw_args)
 
 
 def jcs_tool_args_canonicalize_str(tool_name: object, raw_args: object) -> str | None:

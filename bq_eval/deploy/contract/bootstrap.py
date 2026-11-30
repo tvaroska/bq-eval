@@ -1,4 +1,4 @@
-"""Bootstrap mode (`silver` | `gold`) and offline validation report."""
+"""Bootstrap mode (`silver` | `regional-eval` | `gold-hub` | `gold`) and offline validation report."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-BootstrapMode = Literal["silver", "gold"]
+BootstrapMode = Literal["silver", "regional-eval", "gold-hub", "gold"]
 
 
 class BootstrapValidationReport(BaseModel):

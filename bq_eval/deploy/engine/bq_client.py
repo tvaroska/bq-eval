@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from bq_eval.deploy.engine.silver_deploy import (
     build_silver_routine_authorizations,
 )
 
+DEFAULT_MAX_BYTES_BILLED: int = 10_737_418_240
 _BQ_LABEL_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 _BQ_LABEL_VAL_RE = re.compile(r"^[a-z0-9_-]{0,63}$")
 _MAX_BATCH_SCRIPT_BYTES: int = 512_000
@@ -126,18 +128,35 @@ def format_bq_job_labels(extra_labels: Mapping[str, str] | None = None) -> tuple
     return tuple(f"--label={k}:{v}" for k, v in sorted(merged.items()))
 
 
-def bq_cli_query_runner(
+def _resolve_max_bytes_billed(explicit: int | None) -> int:
+    if explicit is not None:
+        if explicit < 0:
+            raise ValueError(f"maximum_bytes_billed must be >= 0, got {explicit}")
+        return explicit
+    raw_env = os.environ.get("BQ_EVAL_MAX_BYTES_BILLED", "").strip()
+    if not raw_env:
+        return DEFAULT_MAX_BYTES_BILLED
+    parsed = int(raw_env)
+    if parsed < 0:
+        raise ValueError(f"BQ_EVAL_MAX_BYTES_BILLED must be >= 0, got {parsed}")
+    return parsed
+
+
+def bq_cli_query_runner(  # noqa: PLR0913
     project_id: str,
     *,
     labels: Mapping[str, str] | None = None,
     max_rows: int = 100_000,
+    maximum_bytes_billed: int | None = None,
     which_fn: WhichFn = shutil.which,
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> QueryRunner:
-    """Return a `QueryRunner` that executes GoogleSQL via `bq` with explicit `--max_rows` fail-closed guard."""
+    """Return a `QueryRunner` executing GoogleSQL via `bq` with `--max_rows` and `--maximum_bytes_billed` guards."""
     valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
     if max_rows < 1:
         raise ValueError(f"max_rows must be >= 1, got {max_rows}")
+    eff_bytes_cap = _resolve_max_bytes_billed(maximum_bytes_billed)
+    bytes_flags = (f"--maximum_bytes_billed={eff_bytes_cap}",) if eff_bytes_cap > 0 else ()
     label_flags = format_bq_job_labels(labels)
 
     def _run(sql: str) -> Sequence[Mapping[str, object]]:
@@ -153,6 +172,7 @@ def bq_cli_query_runner(
                 "--use_legacy_sql=false",
                 "--format=json",
                 f"--max_rows={max_rows}",
+                *bytes_flags,
                 *label_flags,
             ],
             input=sql,
@@ -473,7 +493,7 @@ def apply_bootstrap_statements(  # noqa: PLR0913
     if bq_bin is None:
         raise ValueError("`bq` CLI not found on PATH; install Google Cloud SDK to use --apply.")
 
-    if ensure_traces_link and mode in ("silver", "gold"):
+    if ensure_traces_link and mode in ("silver", "regional-eval", "gold"):
         link_errors = ensure_observability_traces_link(
             valid_project,
             location=valid_loc,
@@ -494,8 +514,9 @@ def apply_bootstrap_statements(  # noqa: PLR0913
     ]
 
     def _run_reauth() -> list[str]:
-        if mode not in ("silver", "gold") or not apply_silver_routine_auth:
+        if mode not in ("silver", "regional-eval", "gold") or not apply_silver_routine_auth:
             return []
+        has_gold_routines = mode in ("regional-eval", "gold")
         auth_map = build_silver_routine_authorizations(
             project_id=valid_project,
             silver_internal_dataset=silver_internal_dataset,
@@ -506,7 +527,7 @@ def apply_bootstrap_statements(  # noqa: PLR0913
             platform_traces_dataset_id=platform_traces_dataset_id,
             logs_dataset_id=logs_dataset_id,
             platform_logs_dataset_id=platform_logs_dataset_id,
-            gold_dataset_id=valid_dataset if mode == "gold" else None,
+            gold_dataset_id=valid_dataset if has_gold_routines else None,
         )
         view_auth_map = (
             build_gold_view_authorizations(
@@ -515,7 +536,7 @@ def apply_bootstrap_statements(  # noqa: PLR0913
                 gold_internal_dataset=gold_internal_dataset,
                 silver_internal_dataset=silver_internal_dataset,
             )
-            if mode == "gold"
+            if has_gold_routines
             else None
         )
         return apply_dataset_routine_authorizations(

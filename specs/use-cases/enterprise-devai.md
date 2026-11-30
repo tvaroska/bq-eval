@@ -5,7 +5,7 @@ related:
 tags: [bq-eval, use-cases]
 ---
 
-# Use Case 8: Enterprise DevAI & Ephemeral Coding Containers
+# Use Case 7: Enterprise DevAI & Ephemeral Coding Containers
 
 > Coding agents (across multiple SDKs including `Claude Agent SDK` and IDE/CLI harnesses) operating inside ephemeral developer containers to edit repositories, run builds/tests, and clear CI/SAST gates at `300x/day` release velocity — requiring a `< 5s` Local/CI Eval Runner Port, zero-ceremony container Collector adapters, a clean split between workspace edits and regulated system-of-record writes, SDLC trajectory metrics, and container CPU/memory attribution.
 

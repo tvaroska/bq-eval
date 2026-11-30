@@ -10,7 +10,7 @@ output "worm_archive_bucket_name" {
 
 output "rtbf_kms_keyring_id" {
   description = "Optional Cloud KMS key ring ID for per-subject RTBF crypto-shredding."
-  value       = var.create_rtbf_kms_keyring ? google_kms_key_ring.rtbf_subject_keys[0].id : null
+  value       = local.effective_create_rtbf_kms ? google_kms_key_ring.rtbf_subject_keys[0].id : null
 }
 
 output "eval_dataset_id" {
@@ -31,6 +31,11 @@ output "vertex_connection_name" {
 output "scheduled_judge_disabled" {
   description = "Whether the daily quota-guarded judge scheduled query is paused (true when power_policy != active)."
   value       = local.scheduled_judge_disabled
+}
+
+output "scheduled_staging_disabled" {
+  description = "Whether the Split-SA Open and Restricted 15-minute Gold staging schedules are paused."
+  value       = local.scheduled_staging_disabled
 }
 
 output "silver_dataset_ids" {

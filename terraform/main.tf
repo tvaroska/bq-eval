@@ -24,8 +24,14 @@ locals {
     "observability.googleapis.com",
     "telemetry.googleapis.com",
   ]
+  effective_lock_worm_retention = var.lock_worm_retention || var.deployment_profile == "regulated_prod"
+  effective_create_rtbf_kms     = var.create_rtbf_kms_keyring || var.deployment_profile == "regulated_prod"
+  effective_storage_kms_key_name = (
+    var.storage_kms_key_name != "" ? var.storage_kms_key_name : var.kms_key_name
+  )
+
   required_apis = toset(
-    var.create_rtbf_kms_keyring ? concat(local.base_apis, ["cloudkms.googleapis.com"]) : local.base_apis
+    local.effective_create_rtbf_kms ? concat(local.base_apis, ["cloudkms.googleapis.com"]) : local.base_apis
   )
 
   resolved_bucket_name = var.shared_bucket_name != "" ? var.shared_bucket_name : var.project_id
@@ -92,10 +98,12 @@ locals {
   }
 
   effective_labels = merge(var.labels, {
-    power_policy = var.power_policy
+    power_policy       = var.power_policy
+    deployment_profile = var.deployment_profile
   })
 
-  scheduled_judge_disabled = var.power_policy != "active" || !var.enable_scheduled_judge
+  scheduled_judge_disabled   = var.power_policy != "active" || !var.enable_scheduled_judge
+  scheduled_staging_disabled = var.power_policy != "active" || !var.enable_scheduled_gold_staging
 
   effective_lister_role = (
     var.create_shared_bucket_lister_role
@@ -129,9 +137,9 @@ resource "google_storage_bucket" "shared" {
   }
 
   dynamic "encryption" {
-    for_each = var.kms_key_name != "" ? [1] : []
+    for_each = local.effective_storage_kms_key_name != "" ? [1] : []
     content {
-      default_kms_key_name = var.kms_key_name
+      default_kms_key_name = local.effective_storage_kms_key_name
     }
   }
 
@@ -169,13 +177,13 @@ resource "google_storage_bucket" "gold_worm_archive" {
 
   retention_policy {
     retention_period = var.worm_retention_seconds
-    is_locked        = var.lock_worm_retention
+    is_locked        = local.effective_lock_worm_retention
   }
 
   dynamic "encryption" {
-    for_each = var.kms_key_name != "" ? [1] : []
+    for_each = local.effective_storage_kms_key_name != "" ? [1] : []
     content {
-      default_kms_key_name = var.kms_key_name
+      default_kms_key_name = local.effective_storage_kms_key_name
     }
   }
 
@@ -183,7 +191,7 @@ resource "google_storage_bucket" "gold_worm_archive" {
 }
 
 resource "google_kms_key_ring" "rtbf_subject_keys" {
-  count = var.create_rtbf_kms_keyring ? 1 : 0
+  count = local.effective_create_rtbf_kms ? 1 : 0
 
   project  = var.project_id
   name     = "bq-eval-rtbf-subjects"
@@ -193,7 +201,7 @@ resource "google_kms_key_ring" "rtbf_subject_keys" {
 }
 
 resource "google_kms_crypto_key" "rtbf_subject_dek_template" {
-  count = var.create_rtbf_kms_keyring ? 1 : 0
+  count = local.effective_create_rtbf_kms ? 1 : 0
 
   name                       = "subject-dek-template"
   key_ring                   = google_kms_key_ring.rtbf_subject_keys[0].id
@@ -431,5 +439,39 @@ resource "google_bigquery_data_transfer_config" "daily_quota_guarded_judge" {
 
   params = {
     query = "CALL `${var.project_id}.${local.effective_eval_dataset_id}.run_daily_quota_guarded_judge`('${var.judge_rubric_id}', ${var.judge_canary_sample_pct}, ${var.judge_max_output_tokens}, '${var.judge_thinking_level}', 24, '');"
+  }
+}
+
+resource "google_bigquery_data_transfer_config" "refresh_gold_open_staging" {
+  count = var.enable_scheduled_gold_staging ? 1 : 0
+
+  project                = var.project_id
+  display_name           = "bq-eval-refresh-gold-open-staging"
+  location               = var.dataset_location
+  data_source_id         = "scheduled_query"
+  schedule               = var.gold_staging_schedule
+  disabled               = local.scheduled_staging_disabled
+  destination_dataset_id = local.effective_eval_dataset_id
+  service_account_name   = var.open_staging_service_account_email != "" ? var.open_staging_service_account_email : null
+
+  params = {
+    query = "CALL `${var.project_id}.${local.effective_eval_dataset_id}.refresh_gold_open_staging`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR), CURRENT_TIMESTAMP());"
+  }
+}
+
+resource "google_bigquery_data_transfer_config" "refresh_gold_restricted_staging" {
+  count = var.enable_scheduled_gold_staging ? 1 : 0
+
+  project                = var.project_id
+  display_name           = "bq-eval-refresh-gold-restricted-staging"
+  location               = var.dataset_location
+  data_source_id         = "scheduled_query"
+  schedule               = var.gold_staging_schedule
+  disabled               = local.scheduled_staging_disabled
+  destination_dataset_id = local.effective_eval_internal_dataset_id
+  service_account_name   = var.restricted_staging_service_account_email != "" ? var.restricted_staging_service_account_email : null
+
+  params = {
+    query = "CALL `${var.project_id}.${local.effective_eval_internal_dataset_id}.refresh_gold_restricted_staging`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR), CURRENT_TIMESTAMP());"
   }
 }

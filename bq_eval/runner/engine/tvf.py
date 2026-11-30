@@ -42,11 +42,12 @@ def _extract_tvf_call_parts(table_node: exp.Table) -> tuple[str | None, str, lis
     if not isinstance(table_node.this, exp.Anonymous):
         return None
     anon = table_node.this
-    parts: list[str] = []
-    if table_node.catalog:
-        parts.append(table_node.catalog)
-    if table_node.db:
-        parts.append(table_node.db)
+    parts: list[str] = [p.name for p in table_node.parts if p.name and p is not anon]
+    if not parts:
+        if table_node.catalog:
+            parts.append(table_node.catalog)
+        if table_node.db:
+            parts.append(table_node.db)
     raw_fn = anon.name
     if raw_fn:
         parts.extend(p for p in raw_fn.replace("`", "").split(".") if p)

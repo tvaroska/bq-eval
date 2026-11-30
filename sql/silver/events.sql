@@ -474,7 +474,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
           CAST(NULL AS STRING)
         )
       ) AS business_unit,
-      -- Trace-level gateway/root tenant takes precedence over untrusted child spans (blocks UC9 cross-tenant spoofing).
+      -- Trace-level gateway/root tenant takes precedence over untrusted child spans (blocks UC4 cross-tenant spoofing).
       COALESCE(w.to_tenant_id, w.a_tenant_id, w.o_tenant_id, w.tenant_id) AS resolved_tenant_id,
       COALESCE(w.user_id, w.to_user_id) AS resolved_user_id,
       COALESCE(

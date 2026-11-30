@@ -1,8 +1,4 @@
-FROM python:3.12-slim AS base
-
-RUN apt-get update \
-  && apt-get upgrade -y --no-install-recommends \
-  && rm -rf /var/lib/apt/lists/*
+FROM python:3.12.8-slim-bookworm AS base
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.24 /uv /uvx /bin/
 
@@ -16,6 +12,7 @@ COPY sql/ sql/
 COPY benchmarks/results/m2_live_receipt.json \
      benchmarks/results/m16_live_cloud_proof.json \
      benchmarks/results/m16_anonymized_traces_100.jsonl \
+     benchmarks/results/m20_silver_gold_live_receipt.json \
      benchmarks/results/bq_dry_run_receipt.json \
      benchmarks/results/SHA256SUMS \
      benchmarks/results/

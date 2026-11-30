@@ -12,47 +12,41 @@ _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SAFE_PROJ_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
+def _require_ident(val: str, pattern: re.Pattern[str], label: str, raw_name: str) -> None:
+    if not pattern.fullmatch(val):
+        raise ValueError(f"Invalid {label} identifier in {raw_name!r}")
+
+
 def parse_qualified_parts(raw_name: str) -> tuple[str | None, str]:
-    """Return `(dataset, object_name)` after stripping optional project prefix and backticks."""
+    """Return `(dataset, object_name)` from 1..4-part BigQuery or `P.C.N.T` Lakehouse names (`ADR-046`)."""
     cleaned = raw_name.strip().replace("`", "")
     parts = [p for p in cleaned.split(".") if p]
-    if not parts or len(parts) > 3:
+    if not parts or len(parts) > 4:
         raise ValueError(f"Unsupported SQL object name: {raw_name!r}")
-    if len(parts) == 3:
-        proj, dataset, obj = parts
-        if not _SAFE_PROJ_RE.fullmatch(proj):
-            raise ValueError(f"Invalid project identifier in {raw_name!r}")
-        if not _SAFE_IDENT_RE.fullmatch(dataset) or not _SAFE_IDENT_RE.fullmatch(obj):
-            raise ValueError(f"Invalid dataset/object identifier in {raw_name!r}")
-        return dataset, obj
+    _require_ident(parts[-1], _SAFE_IDENT_RE, "object", raw_name)
+    if len(parts) == 1:
+        return None, parts[0]
+    _require_ident(parts[-2], _SAFE_IDENT_RE, "dataset", raw_name)
     if len(parts) == 2:
-        dataset, obj = parts
-        if not _SAFE_IDENT_RE.fullmatch(dataset) or not _SAFE_IDENT_RE.fullmatch(obj):
-            raise ValueError(f"Invalid dataset/object identifier in {raw_name!r}")
-        return dataset, obj
-    obj = parts[0]
-    if not _SAFE_IDENT_RE.fullmatch(obj):
-        raise ValueError(f"Invalid object identifier in {raw_name!r}")
-    return None, obj
+        return parts[0], parts[1]
+    _require_ident(parts[0], _SAFE_PROJ_RE, "project", raw_name)
+    if len(parts) == 3:
+        return parts[1], parts[2]
+    _require_ident(parts[1], _SAFE_PROJ_RE, "catalog", raw_name)
+    return f"{parts[1].replace('-', '_')}__{parts[2]}", parts[3]
 
 
 def sqlite_table_name(raw_name: str) -> str:
-    """Map `[project.]dataset.table` to `dataset__table` (or bare `table` if unqualified)."""
+    """Map `[project.[catalog.]]dataset.table` to `dataset__table` (or bare `table` if unqualified)."""
     dataset, obj = parse_qualified_parts(raw_name)
     return f"{dataset}__{obj}" if dataset else obj
 
 
 def extract_table_parts(table_node: exp.Table) -> tuple[str | None, str] | None:
-    """Extract `(dataset, object_name)` from a `sqlglot` Table node."""
+    """Extract `(dataset, object_name)` from a 1..4-part `sqlglot` Table node."""
     if isinstance(table_node.this, exp.Anonymous):
         return None
-    parts: list[str] = []
-    if table_node.catalog:
-        parts.append(table_node.catalog)
-    if table_node.db:
-        parts.append(table_node.db)
-    if table_node.name:
-        parts.append(table_node.name)
+    parts = [p.name for p in table_node.parts if p.name]
     if not parts:
         return None
     joined = ".".join(parts)

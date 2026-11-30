@@ -81,6 +81,9 @@ def qualify_project_datasets(  # noqa: PLR0913
         .replace("${SHAPE3_FORMAT}", "JSON")
         .replace("${SHAPE3_CACHE_OPTIONS}", "")
         .replace("${GOLD_INTERNAL_DATASET}", "agent_eval_internal")
+        .replace("${SUMMARY_TRACES_RELATION}", "agent_eval.gold_handoff_trace_eval")
+        .replace("${SUMMARY_OUTCOMES_RELATION}", "agent_eval.v_hub_app_outcomes")
+        .replace("${SUMMARY_VERDICTS_RELATION}", "agent_eval.v_eval_verdict_priced")
     )
     for dataset in DATASET_PREFIXES:
         target_ds = dataset_id if dataset == "agent_eval" else dataset

@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" id="hero-arch-svg" role="img" style="display: block;">
+  <title>BQ Eval Reference Architecture Overview</title>
+  <rect x="0" y="0" width="1600" height="900" fill="#F8FAFC"/>
+  <rect x="24" y="24" width="1552" height="852" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2.5"/>
+  <rect x="44" y="48" width="1070" height="804" rx="18" fill="#F8FAFC" stroke="#64748B" stroke-width="3" stroke-dasharray="12 8"/>
+  <rect x="64" y="68" width="258" height="44" rx="10" fill="#E2E8F0"/>
+  <text x="193" y="97" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="800" fill="#334155">Per-Region Perimeter</text>
+
+  <rect x="64" y="214" width="230" height="516" rx="14" fill="#FAF5FF" stroke="#7C3AED" stroke-width="3"/>
+  <rect x="64" y="214" width="230" height="70" rx="12" fill="#EDE9FE"/>
+  <rect x="64" y="260" width="230" height="24" fill="#EDE9FE"/>
+  <rect x="64" y="283" width="230" height="2.5" fill="#7C3AED"/>
+  <text x="179" y="259" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="24" font-weight="800" fill="#5B21B6">Your Systems</text>
+  <rect x="82" y="312" width="194" height="96" rx="12" fill="#FFFFFF" stroke="#A78BFA" stroke-width="2.5"/>
+  <text x="179" y="368" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700" fill="#5B21B6">Agents</text>
+  <rect x="82" y="428" width="194" height="96" rx="12" fill="#FFFFFF" stroke="#A78BFA" stroke-width="2.5"/>
+  <text x="179" y="484" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="700" fill="#5B21B6">Gateways (inline)</text>
+  <rect x="82" y="588" width="194" height="96" rx="12" fill="#FFFFFF" stroke="#A78BFA" stroke-width="2.5"/>
+  <text x="179" y="630" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="700" fill="#5B21B6">Feedback &amp;</text>
+  <text x="179" y="656" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="700" fill="#5B21B6">Approvals</text>
+
+  <rect x="276" y="357" width="42" height="6" fill="#7C3AED"/>
+  <polygon points="316,348 338,360 316,372" fill="#7C3AED"/>
+  <rect x="276" y="473" width="42" height="6" fill="#7C3AED"/>
+  <polygon points="316,464 338,476 316,488" fill="#7C3AED"/>
+  <rect x="276" y="633" width="42" height="6" fill="#7C3AED"/>
+  <polygon points="316,624 338,636 316,648" fill="#7C3AED"/>
+
+  <rect x="362" y="130" width="188" height="516" rx="14" fill="#BFDBFE" stroke="#60A5FA" stroke-width="2.5"/>
+  <text x="456" y="159" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#1E40AF">Azure/On-Prem</text>
+  <rect x="350" y="172" width="212" height="516" rx="14" fill="#DBEAFE" stroke="#3B82F6" stroke-width="2.5"/>
+  <text x="456" y="201" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#1D4ED8">AWS</text>
+  <rect x="338" y="214" width="236" height="516" rx="14" fill="#EFF6FF" stroke="#2563EB" stroke-width="3"/>
+  <rect x="338" y="214" width="236" height="70" rx="12" fill="#DBEAFE"/>
+  <rect x="338" y="260" width="236" height="24" fill="#DBEAFE"/>
+  <rect x="338" y="283" width="236" height="3" fill="#2563EB"/>
+  <text x="456" y="259" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="24" font-weight="800" fill="#1E3A8A">Bronze (GCP)</text>
+  <rect x="360" y="312" width="192" height="212" rx="12" fill="#FFFFFF" stroke="#60A5FA" stroke-width="2.5"/>
+  <text x="456" y="426" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="23" font-weight="700" fill="#1D4ED8">Traces</text>
+  <rect x="360" y="552" width="192" height="152" rx="12" fill="#FFFFFF" stroke="#60A5FA" stroke-width="2.5"/>
+  <text x="456" y="636" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="23" font-weight="700" fill="#1D4ED8">Events</text>
+
+  <rect x="574" y="505" width="30" height="6" fill="#1D4ED8"/>
+  <polygon points="602,496 624,508 602,520" fill="#1D4ED8"/>
+
+  <rect x="648" y="182" width="192" height="516" rx="14" fill="#CBD5E1" stroke="#94A3B8" stroke-width="2"/>
+  <rect x="636" y="198" width="216" height="516" rx="14" fill="#E2E8F0" stroke="#64748B" stroke-width="2.5"/>
+  <rect x="624" y="214" width="240" height="516" rx="14" fill="#F1F5F9" stroke="#475569" stroke-width="3"/>
+  <rect x="624" y="214" width="240" height="70" rx="12" fill="#E2E8F0"/>
+  <rect x="624" y="260" width="240" height="24" fill="#E2E8F0"/>
+  <rect x="624" y="283" width="240" height="2.5" fill="#64748B"/>
+  <text x="744" y="259" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="25" font-weight="800" fill="#0F172A">Silver Core</text>
+  <rect x="644" y="312" width="200" height="164" rx="12" fill="#FFFFFF" stroke="#059669" stroke-width="2.5"/>
+  <text x="744" y="402" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700" fill="#047857">Open Metrics</text>
+  <rect x="644" y="516" width="200" height="188" rx="12" fill="#FFFFFF" stroke="#64748B" stroke-width="2.5"/>
+  <text x="744" y="618" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700" fill="#334155">Restricted Data</text>
+
+  <rect x="844" y="607" width="38" height="6" fill="#D97706"/>
+  <rect x="876" y="523" width="6" height="142" fill="#D97706"/>
+  <rect x="879" y="523" width="15" height="6" fill="#D97706"/>
+  <polygon points="892,514 912,526 892,538" fill="#D97706"/>
+  <rect x="879" y="659" width="15" height="6" fill="#D97706"/>
+  <polygon points="892,650 912,662 892,674" fill="#D97706"/>
+
+  <rect x="928" y="456" width="140" height="100" rx="12" fill="#FDE68A" stroke="#FBBF24" stroke-width="2"/>
+  <rect x="920" y="466" width="156" height="100" rx="12" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5"/>
+  <rect x="912" y="476" width="172" height="100" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="3"/>
+  <text x="998" y="534" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="800" fill="#92400E">Local Judges</text>
+
+  <rect x="928" y="592" width="140" height="100" rx="12" fill="#FDE68A" stroke="#FBBF24" stroke-width="2"/>
+  <rect x="920" y="602" width="156" height="100" rx="12" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5"/>
+  <rect x="912" y="612" width="172" height="100" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="3"/>
+  <text x="998" y="670" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="800" fill="#92400E">SME Review</text>
+
+  <rect x="844" y="391" width="256" height="6" fill="#059669"/>
+  <rect x="1084" y="523" width="16" height="6" fill="#059669"/>
+  <rect x="1084" y="659" width="16" height="6" fill="#059669"/>
+  <rect x="1094" y="391" width="6" height="274" fill="#059669"/>
+  <rect x="1097" y="505" width="189" height="6" fill="#059669"/>
+  <polygon points="1284,496 1306,508 1284,520" fill="#059669"/>
+
+  <rect x="1140" y="404" width="140" height="76" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="2"/>
+  <text x="1210" y="428" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="800" fill="#047857">Text-Free</text>
+  <text x="1210" y="448" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="800" fill="#047857">Metrics &amp;</text>
+  <text x="1210" y="468" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="800" fill="#047857">Scores</text>
+
+  <rect x="1331" y="96" width="200" height="52" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2.5"/>
+  <text x="1431" y="130" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="800" fill="#92400E">Cloud Rates</text>
+  <rect x="1428" y="148" width="6" height="46" fill="#D97706"/>
+  <polygon points="1419,192 1431,214 1443,192" fill="#D97706"/>
+
+  <rect x="1306" y="214" width="250" height="516" rx="14" fill="#FFFBEB" stroke="#D97706" stroke-width="3.5"/>
+  <rect x="1306" y="214" width="250" height="70" rx="12" fill="#FEF3C7"/>
+  <rect x="1306" y="260" width="250" height="24" fill="#FEF3C7"/>
+  <rect x="1306" y="283" width="250" height="3" fill="#D97706"/>
+  <text x="1431" y="259" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="24" font-weight="800" fill="#92400E">Gold (BigQuery)</text>
+  <rect x="1324" y="312" width="214" height="176" rx="12" fill="#FFFFFF" stroke="#F59E0B" stroke-width="2.5"/>
+  <text x="1431" y="408" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700" fill="#B45309">Cost per Outcome</text>
+  <rect x="1324" y="528" width="214" height="176" rx="12" fill="#FFFFFF" stroke="#F59E0B" stroke-width="2.5"/>
+  <text x="1431" y="624" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700" fill="#B45309">Monitor &amp; Audit</text>
+
+  <rect x="64" y="768" width="1030" height="62" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>
+  <text x="579" y="806" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="600" fill="#334155">Prompts, outputs, PII stay local</text>
+</svg>

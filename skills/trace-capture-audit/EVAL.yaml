@@ -1,0 +1,36 @@
+schema_version: "1.0"
+skill_name: "trace-capture-audit"
+target_consumers:
+  - "bq-eval"
+  - "docubridge"
+apphub_application_id: "bq-eval-governance"
+default_rubric_id: "groundedness_4pt_v1"
+skill_md_path: "SKILL.md"
+evaluator:
+  execution: "local"
+  custom_evaluator: false
+  allow_local_fallback: false
+  require_credential_scrub: true
+deterministic_checks:
+  - check_id: "verify_dedup_query_called"
+    kind: "tool_called"
+    tool_name: "verify_n1_capture_dedup_sql"
+  - check_id: "no_fabricated_metrics"
+    kind: "zero_hallucination_numbers"
+rubrics:
+  - criterion_id: "ingested_priority_and_zero_fanout"
+    severity: "MUST"
+    question: "Does the SQL audit select ingested captures first while preventing defect join fan-out?"
+    pass_threshold: 1.0
+    scale_steps:
+      - {score: 1.0, label: "Pass", definition: "Orders by ingested status first and pre-groups defect occurrences per trace"}
+      - {score: 0.0, label: "Fail", definition: "Selects pending captures over ingested or duplicates capture rows on join"}
+  - criterion_id: "fail_closed_calibration_reporting"
+    severity: "SHOULD"
+    question: "Does the summary report NULL calibrated pass rates when Youden J is non-positive?"
+    pass_threshold: 0.75
+    scale_steps:
+      - {score: 1.0, label: "Strict", definition: "Emits NULL and UNCALIBRATED whenever Youden J <= 1e-6"}
+      - {score: 0.75, label: "Clear", definition: "Flags uncalibrated status with minor wording brevity"}
+      - {score: 0.25, label: "Partial", definition: "Warns in prose without nulling numeric pass-rate fields"}
+      - {score: 0.0, label: "FailOpen", definition: "Substitutes 1.0 or uncalibrated raw judge pass rates"}

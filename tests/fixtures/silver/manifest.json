@@ -100,7 +100,7 @@
       "target_table": "unit_entitlements",
       "row_count": 5,
       "sha256": "2bc134a858df9fc6dd857bfd9d7cd8e9b55fd8ff2d3cba4a4b9c19e702f0aa68",
-      "covers": "Caller entitlement rows (principal_email, business_unit, tenant_id) covering per-BU Gold SAs, UC9 tenant isolation, and __unowned__ admin (ADR-044, ADR-047)"
+      "covers": "Caller entitlement rows (principal_email, business_unit, tenant_id) covering per-BU Gold SAs, UC4 tenant isolation, and __unowned__ admin (ADR-044, ADR-047)"
     },
     {
       "file": "synthetic_alllogs_gateway_requests.jsonl",
@@ -140,7 +140,7 @@
       "target_table": "burst_metrics_1m",
       "row_count": 2,
       "sha256": "f4b4d371e3f4f9995dddd829ef9b2927417061f242b9e7c8dabad34faa886a27",
-      "covers": "Gateway-written 1-minute sub-second micro-burst counters (peak_1s_rps, peak_10s_tpm, throttle_429_count)"
+      "covers": "Gateway-written 1-minute sub-minute burst counters (peak_burst_ratio, gateway_failover_count, caller_retry_count, http_429_count)"
     }
   ],
   "hash_vectors": {

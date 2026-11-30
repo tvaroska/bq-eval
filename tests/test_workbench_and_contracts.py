@@ -33,6 +33,7 @@ from bq_eval.demo.pipeline import (
 from bq_eval.demo.render.renderer import render_html_scorecard, render_page_view_html
 from bq_eval.demo.render.view import build_showcase_page_view
 from bq_eval.finops.contract.results import FocusChargebackRow
+from bq_eval.finops.engine.chargeback_three_pool import traffic_lane_for_finops_type
 from bq_eval.finops.engine.spend import (
     allocate_focus_hourly_chargeback,
     diagnose_prefix_cache_dilution,
@@ -548,3 +549,26 @@ def test_ci_only_cold_subprocess_cpu_budget(tmp_path: Path) -> None:
     assert d2["count"] == 1
     assert d2["cache_mode"] == "disk_cached"
     assert float(d2["cpu_sec"]) < 5.0
+
+
+def test_workbench_three_pool_chargeback_provenance_and_unjudged_rubric_display() -> None:
+    """Workbench renders 3-pool FOCUS 1.2 chargeback, calibration provenance badges, and unjudged rubric cells."""
+    m2 = run_showcase_pipeline(corpus="m2-live")
+    assert m2.calibration_provenance == "model_vs_model_proxy"
+    assert m2.three_pool_chargeback is not None
+    html_doc = render_html_scorecard(m2, live_api=False)
+    assert "FOCUS 1.2 Three-Pool Provisioned Throughput Chargeback" in html_doc
+    assert "PROXY LABELS (0 SME SHEETS)" in html_doc
+    assert "— (unjudged)" in html_doc
+    md_doc = render_markdown_report(m2)
+    assert "## 4. FOCUS 1.2 Three-Pool Chargeback" in md_doc
+    assert "0 blind dual-human SME sheets" in md_doc
+
+    retail = run_showcase_pipeline(corpus="retail-2app")
+    assert retail.calibration_provenance == "synthetic_seed"
+    assert "Offline Reference Twin" not in render_html_scorecard(retail, live_api=False)
+
+    assert traffic_lane_for_finops_type("shadow_eval") == "eval"
+    assert traffic_lane_for_finops_type("unclassified") == "prod"
+    with pytest.raises(ValueError, match="Unsupported finops_traffic_type"):
+        traffic_lane_for_finops_type("bogus_lane")

@@ -57,7 +57,7 @@ Any writer of content by reference meets this contract:
 
 BQ Eval ships one reference asynchronous hook/adapter meeting this contract. The official helper's default `upload` hook drops silently without counters or Hive partitioning and does not meet it.
 
-### Gateway Inline-Artifact & Guardrail Port (`UC3`, `UC4`, `UC11`)
+### Gateway Inline-Artifact & Guardrail Port (`UC1`, `UC3`, `UC8`)
 
 Interactive multi-megabyte inline uploads (for example, `100 MB` attachments arriving directly at a central LLM gateway rather than pre-staged in object storage) **must never be buffered inside an in-process SDK telemetry hook**. Instead, the gateway implements a **Gateway Inline-Artifact & Guardrail Port**:
 - Streams raw attachments directly to storage via pre-signed private-connectivity URLs (emitting `media_uris`, `bq_eval.document.bytes`, `bq_eval.document.page_count`, and `bq_eval.attachment_sha256` on the span/request) when `payload_profile` permits storage.
@@ -70,6 +70,12 @@ Silver keeps its in-BigQuery SQL shape adapters capped at three (`ADR-011`), **a
 - **Coding-SDK & Container Collector Adapter:** Normalizes coding agents (including `Claude Agent SDK` and IDE/CLI agents running in ephemeral dev containers) into the General OTel GenAI shape while auto-injecting `user.id`, `gen_ai.response.id`, `workspace_session_id`, container compute (`sandbox.cpu_sec`, `sandbox.mem_gb_sec`), `outcome.*`, and execution-time `bq_eval.args_sha256` (`gen_ai.response.time_to_first_chunk` remains an application duty on streaming calls, `ADR-020`, `ADR-045`).
 
 Every supported framework or gateway setup requires a **live recorded trace** in the fixture suite before counting as verified.
+
+### Paved Road (`presets/`) vs. Open Bronze Ports (`ADR-052`)
+
+- **Paved road ([`presets/`](../presets/README.md)):** Version-pinned agent SDK setups (`presets/agents/`), turnkey gateway + Collector configs such as LiteLLM (`presets/gateways/`, mapping virtual keys/teams to `bq_eval.caller_app_id`, propagating `x-client-request-id`, and routing to the platform trace landing place — since a gateway sharing an application's `_AllSpans` table cannot self-declare `source_class = 'platform'`, `ADR-034`), and shared per-system Bronze adapters into `workflow_events_{sor,platform,app}` (`presets/events/`).
+- **Full use cases ([`examples/`](../examples/README.md)):** Reserved for complete end-to-end workload compositions combining presets, Silver, and Gold.
+- **Open Bronze escape hatch:** Any non-standard runtime, gateway, or System of Record targets the two stable Bronze Ports directly (one of the three accepted OTel trace shapes, or the fixed 20-column `workflow_events` schema) without modifying Silver SQL.
 
 ## Supported setups
 

@@ -44,16 +44,30 @@ SELECT * FROM UNNEST([
   )
 ]);
 
-CREATE OR REPLACE TABLE `agent_eval_seed.workflow_events` (
+CREATE OR REPLACE TABLE `agent_eval_seed.workflow_events_app` (
   event_id STRING NOT NULL,
-  event_name STRING NOT NULL,
   event_time TIMESTAMP NOT NULL,
+  event_type STRING NOT NULL,
+  source_system STRING,
   trace_id STRING,
   span_id STRING,
+  response_id STRING,
   outcome_id STRING,
+  conversation_id STRING,
+  action_id STRING,
+  nudge_id STRING,
+  control_id STRING,
+  control_layer STRING,
+  control_action STRING,
+  action_args STRING,
+  approved_expires_at TIMESTAMP,
+  user_id STRING,
+  tenant_id STRING,
   actor_id STRING,
-  attributes JSON
-);
+  payload_json JSON
+)
+PARTITION BY DATE(event_time)
+CLUSTER BY event_type, outcome_id, trace_id;
 
 CREATE OR REPLACE TABLE `agent_eval_seed._AllSpans`
 PARTITION BY DATE(start_time)
@@ -141,8 +155,8 @@ SELECT
     s.tool_name AS `gen_ai.tool.name`,
     IF(s.tool_name IS NULL, NULL, '{}') AS `gen_ai.tool.call.arguments`,
     IF(s.tool_name IS NULL, NULL, p.retrieved_context) AS `gen_ai.tool.call.result`,
-    IF(s.model_name IS NULL, NULL, [STRUCT('user' AS role, p.user_prompt AS text)]) AS `gen_ai.input.messages`,
-    IF(s.model_name IS NULL, NULL, [STRUCT('assistant' AS role, p.final_response AS text)]) AS `gen_ai.output.messages`,
+    IF(s.model_name IS NULL, NULL, [STRUCT('user' AS role, [STRUCT('text' AS type, p.user_prompt AS content)] AS parts, p.user_prompt AS text)]) AS `gen_ai.input.messages`,
+    IF(s.model_name IS NULL, NULL, [STRUCT('assistant' AS role, [STRUCT('text' AS type, p.final_response AS content)] AS parts, p.final_response AS text)]) AS `gen_ai.output.messages`,
     s.traffic_type AS `bq_eval.traffic_type`,
     'STANDARD' AS `bq_eval.serving_tier`,
     IF(s.app_failed, 'true', NULL) AS `bq_eval.app_failed`,

@@ -5,9 +5,9 @@ related:
 tags: [bq-eval, use-cases]
 ---
 
-# Use Case 7: Agentic SRE Root-Cause Analysis
+# Use Case 6: Agentic SRE Root-Cause Analysis
 
-> Incident-investigation agents querying multi-petabyte enterprise logging lakes and metric warehouses to diagnose Sev-1 outages and draft post-mortems — requiring authoritative `INFORMATION_SCHEMA.JOBS` warehouse-compute reconciliation, M:N incident correlation (`outcome_links`), bounded `enterprise` `MERGE` compaction, concrete slot circuit breakers during `5–10x` outage spikes, and delayed `T+7d..30d` post-mortem verification. *(Enterprise coding agents are covered separately in [Use Case 8](enterprise-devai.md).)*
+> Incident-investigation agents querying multi-petabyte enterprise logging lakes and metric warehouses to diagnose Sev-1 outages and draft post-mortems — requiring authoritative `INFORMATION_SCHEMA.JOBS` warehouse-compute reconciliation, M:N incident correlation (`outcome_links`), bounded `enterprise` `MERGE` compaction, concrete slot circuit breakers during `5–10x` outage spikes, and delayed `T+7d..30d` post-mortem verification. *(Enterprise coding agents are covered separately in [Use Case 7](enterprise-devai.md).)*
 
 ## Agent & Workload Profile
 

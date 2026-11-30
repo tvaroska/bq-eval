@@ -761,3 +761,34 @@ def test_bigquery_qualify_standins_and_strict_casts() -> None:
             "(SELECT k + 10 AS v FROM `obs_traces.tt_rows`);"
         )
         assert len(runner.query("SELECT v FROM `obs_traces.fn_shadow`(99)").rows) == 3
+
+
+def test_runner_supports_four_part_lakehouse_identifiers() -> None:
+    """`ADR-046`: Offline runner executes 4-part `Project.Catalog.Namespace.Table` tables, views, and TVFs."""
+    with OfflineSqlRunner(RunnerConfig(current_date_utc="2026-11-30")) as runner:
+        runner.load_rows(
+            "hub-proj.aws_catalog.silver_open.traces_open",
+            [
+                {"trace_id": "tr-aws-1", "trace_owner_app_id": "aws-agent", "total_tokens": 120},
+                {"trace_id": "tr-aws-2", "trace_owner_app_id": "aws-agent", "total_tokens": 80},
+            ],
+        )
+        runner.register_sql(
+            """
+            CREATE OR REPLACE TABLE FUNCTION `hub-proj.aws_catalog.silver_open.fn_app_tokens`(
+              owner_app STRING
+            ) AS (
+              SELECT trace_owner_app_id, SUM(total_tokens) AS sum_tokens
+              FROM `hub-proj.aws_catalog.silver_open.traces_open`
+              WHERE trace_owner_app_id = owner_app
+              GROUP BY trace_owner_app_id
+            );
+            CREATE OR REPLACE VIEW `hub-proj.agent_eval.v_federated_tokens` AS
+            SELECT trace_owner_app_id, sum_tokens
+            FROM `hub-proj.aws_catalog.silver_open.fn_app_tokens`('aws-agent');
+            """
+        )
+        res = runner.query(
+            "SELECT trace_owner_app_id, sum_tokens FROM `hub-proj.agent_eval.v_federated_tokens`"
+        )
+        assert res.rows == ({"trace_owner_app_id": "aws-agent", "sum_tokens": 200},)

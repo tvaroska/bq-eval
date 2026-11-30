@@ -217,9 +217,23 @@ def _assert_design_tree(design_files: list[Path]) -> None:
             assert (child.parent / str(design_meta[child].get("up", ""))).resolve() == md_path
 
 
+def _assert_markdown_size_caps(spec_files: list[Path], design_files: list[Path]) -> None:
+    assert (REPO_ROOT / "README.md").stat().st_size <= 12_000
+    assert (REPO_ROOT / "AGENTS.md").stat().st_size < 18_000
+    assert (REPO_ROOT / "CRITICAL.md").stat().st_size <= 5_000
+    assert (REPO_ROOT / "DECISIONS.md").stat().st_size <= 25_000
+    for md_path in (*spec_files, *design_files):
+        assert md_path.stat().st_size <= 35_000, f"{md_path.relative_to(REPO_ROOT)} exceeds 35 KB"
+    hero_svg = REPO_ROOT / "docs" / "assets" / "architecture_overview.svg"
+    assert hero_svg.is_file()
+    assert 'viewBox="0 0 1600 900"' in hero_svg.read_text(encoding="utf-8")
+
+
 def test_spec_and_design_front_matter_and_tree_contract() -> None:
     """`specs/` and `design/` carry valid bidirectional front-matter, stay status-free, and omit retired docs."""
     for retired in (
+        "docs/roadmap.md",
+        "docs/archive/roadmap-history.md",
         "docs/architecture-and-sql.md",
         "docs/bqaa-and-dual-path-architecture.md",
         "docs/finops-and-cost-management.md",
@@ -236,6 +250,7 @@ def test_spec_and_design_front_matter_and_tree_contract() -> None:
     spec_files = sorted((REPO_ROOT / "specs").rglob("*.md"))
     assert design_files and spec_files
     _assert_design_tree(design_files)
+    _assert_markdown_size_caps(spec_files, design_files)
 
     for md_path in spec_files:
         meta, body = _parse_front_matter(md_path)
@@ -257,7 +272,6 @@ def test_spec_and_design_front_matter_and_tree_contract() -> None:
         REPO_ROOT / "README.md",
         REPO_ROOT / "CRITICAL.md",
         REPO_ROOT / "AGENTS.md",
-        REPO_ROOT / "docs" / "roadmap.md",
     ):
         text = doc_path.read_text(encoding="utf-8")
         for stale_term in ("BigQueryAgentAnalyticsPlugin", "EVENT_ONLY", "sqlite_views"):
@@ -378,24 +392,24 @@ def _derive_repo_counts() -> dict[str, int]:
         "sme_sheets": len(list((REPO_ROOT / "benchmarks" / "results").glob("*rater*sheet*.csv"))),
         "smokes": len(re.findall(r"(?m)^\s*uv run --no-sync\b", smoke_block)),
         "tf_runs": tf_runs,
-        "jcs_parity": len(jcs_vec_data["vectors"]) + 2,
+        "jcs_vectors": len(jcs_vec_data["vectors"]),
     }
 
 
 def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) -> None:
-    """`T-22`: Derive and pin published figures in `README.md`, `AGENTS.md`, `docs/roadmap.md`, and receipts."""
+    """`T-22`: Derive and pin published figures in `README.md`, `AGENTS.md`, and live receipts."""
     collected = _collect_pytest_count()
     counts = _derive_repo_counts()
     readme_md = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    roadmap_md = (REPO_ROOT / "docs" / "roadmap.md").read_text(encoding="utf-8")
 
-    # Pin README.md figures (editing `22 -> 23` in README.md:19 or any other figure MUST fail).
+    # Pin README.md figures (editing `22 -> 23` in README.md or any other figure MUST fail).
     assert f"`{counts['schemas']}` JSON schemas" in readme_md
     assert "`< 10` base scans/view" in readme_md
     assert "`< 10`-scan rollups" in readme_md
     assert "`< 5s` CPU warm/disk-cached offline BigQuery-SQL runner" in readme_md
     assert f"`ADR-001`\u2013`ADR-{counts['max_adr']:03d}`" in readme_md
+    assert f"`{counts['jcs_vectors']}` spec vectors + `15` edge guards" in readme_md
     assert (
         f"`{counts['synth_fixtures']}` of `{counts['total_fixtures']}` Silver manifest fixtures"
         in readme_md
@@ -413,18 +427,7 @@ def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) ->
     assert f"`{len(DEFAULT_MODEL_SKUS)}` `DEFAULT_MODEL_SKUS`" in agents_md
     assert f"all {counts['smokes']} CLI / runner / blind-kit / example smoke runs" in agents_md
     assert f"`ADR-001` through `ADR-{counts['max_adr']:03d}`" in agents_md
-
-    # Pin docs/roadmap.md static counts and verify recorded pytest baseline is bounded by live collection.
-    assert f"`{counts['schemas']}` JSON schemas" in roadmap_md
-    assert (
-        f"`{counts['silver_sql']}` Silver `.sql` files + `{counts['gold_sql']}` Gold `.sql` files"
-        in roadmap_md
-    )
-    assert f"`{counts['tf_runs']}/{counts['tf_runs']}`" in roadmap_md
-    assert f"`{counts['jcs_parity']}/{counts['jcs_parity']}` V8 JS JCS parity" in roadmap_md
-    rm_py_m = re.search(r"`(\d+)/(\d+)` pytest", roadmap_md)
-    assert rm_py_m is not None and rm_py_m.group(1) == rm_py_m.group(2)
-    assert 227 <= int(rm_py_m.group(1)) <= collected
+    assert counts["tf_runs"] >= 12
 
     # Pin recomputable counts in m20_silver_gold_live_receipt.json and exercise committed receipt writer (`T-22`).
     res_dir = REPO_ROOT / "benchmarks" / "results"

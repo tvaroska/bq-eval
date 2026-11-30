@@ -22,6 +22,7 @@ from bq_eval.deploy.engine.bootstrap import (
     substitute_sql_parameters,
     validate_bootstrap_offline,
 )
+from bq_eval.deploy.engine.bq_client import DEFAULT_MAX_BYTES_BILLED, bq_cli_query_runner
 from bq_eval.deploy.engine.silver_deploy import validate_view_columns_ordered
 from scripts.empirical_proof import (
     BlindHumanLabelRow,
@@ -49,8 +50,8 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`bq-eval bootstrap --mode silver|gold` validates SQL, enforces open-only boundaries, and requires `--project-id` on `--dry-run`/`--apply`."""
-    for mode in ("silver", "gold"):
+    """`bq-eval bootstrap` validates all 4 modes (`silver|regional-eval|gold-hub|gold`) and enforces open-only boundaries."""
+    for mode in ("silver", "regional-eval", "gold-hub", "gold"):
         report, stmts = validate_bootstrap_offline(
             mode=mode,
             project_id="cold-proj-01",
@@ -69,6 +70,31 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
         if mode == "silver":
             assert all(label.startswith("silver/") for label, _ in stmts)
             assert any("silver/capacity/requests.sql" in label for label, _ in stmts)
+        elif mode == "regional-eval":
+            assert any(label.startswith("silver/") for label, _ in stmts)
+            assert any("core/gold_eval_gates.sql" in label for label, _ in stmts)
+            assert not any("finops/capacity_views.sql" in label for label, _ in stmts)
+            assert "v_eval_verdicts_text_free" in joined
+        elif mode == "gold-hub":
+            assert not any(label.startswith("silver/") for label, _ in stmts)
+            for expected in (
+                "v_eval_verdicts_text_free",
+                "gold_handoff_trace_eval",
+                "gold_handoff_outcomes",
+                "CREATE OR REPLACE VIEW `cold-proj-01.agent_eval.v_agent_eval_and_finops_summary`",
+                "CREATE OR REPLACE VIEW `cold-proj-01.agent_eval.v_hub_cost_per_verified_outcome`",
+                "v_step3_paired_run_comparison",
+                "v_step3_policy_nfr_gate",
+            ):
+                assert expected in joined
+            for forbidden in (
+                "silver_restricted",
+                "silver_internal",
+                "agent_eval_internal",
+                "AI.GENERATE_TABLE",
+            ):
+                assert forbidden not in joined
+            assert "tenant_id" not in joined.lower()
         else:
             assert "MERGE INTO `cold-proj-01.agent_eval.rubrics`" in joined
             assert (
@@ -224,7 +250,10 @@ def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
     assert ".venv/bin/ast-grep scan --rule specs/ast.rules.yaml" in gate_text
     assert "pytest -p no:cacheprovider -v -rs" in gate_text
     assert "bootstrap --mode silver --project-id demo-proj" in gate_text
+    assert "bootstrap --mode regional-eval --project-id demo-proj" in gate_text
+    assert "bootstrap --mode gold-hub --project-id demo-proj" in gate_text
     assert "bootstrap --mode gold --project-id demo-proj" in gate_text
+    assert 'variable "deployment_profile"' in tf_vars
     assert "blind_sme_kit.py export" in gate_text
     assert "hashicorp/terraform:" in cb_text
     assert "aquasec/trivy:" in cb_text
@@ -273,6 +302,7 @@ def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
             "bq_eval/_bundled/sql/finops/capacity_views.sql",
             "bq_eval/_bundled/benchmarks/results/m2_live_receipt.json",
             "bq_eval/_bundled/benchmarks/results/m16_live_cloud_proof.json",
+            "bq_eval/_bundled/benchmarks/results/m20_silver_gold_live_receipt.json",
             "bq_eval/_bundled/benchmarks/results/SHA256SUMS",
             "bq_eval/_bundled/benchmarks/results/bq_dry_run_receipt.json",
         ):
@@ -534,3 +564,42 @@ def test_dual_human_validation_unconfounded_cliff_and_wage_sensitivity() -> None
     assert len(curve) == 3
     assert curve[0].human_escalation_cost_per_verified_outcome_usd == pytest.approx(1.0, abs=1e-12)
     assert curve[2].fully_loaded_cpvo_usd == pytest.approx(0.10 + 0.01 + 0.005 + 5.0, abs=1e-12)
+
+
+def test_bq_cli_query_runner_max_bytes_billed_and_lakehouse_params() -> None:
+    """`bq_cli_query_runner` stamps `--maximum_bytes_billed` and bootstrap renders Lakehouse & Iceberg Shape-3 SQL."""
+    seen_cmds: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, '[{"ok": 1}]', "")
+
+    default_runner = bq_cli_query_runner(
+        "demo-proj",
+        which_fn=lambda _: "/usr/bin/bq",
+        run_cmd=_fake_run,
+    )
+    assert default_runner("SELECT 1") == [{"ok": 1}]
+    assert f"--maximum_bytes_billed={DEFAULT_MAX_BYTES_BILLED}" in seen_cmds[-1]
+
+    unbounded_runner = bq_cli_query_runner(
+        "demo-proj",
+        maximum_bytes_billed=0,
+        which_fn=lambda _: "/usr/bin/bq",
+        run_cmd=_fake_run,
+    )
+    unbounded_runner("SELECT 1")
+    assert not any(arg.startswith("--maximum_bytes_billed=") for arg in seen_cmds[-1])
+
+    report, stmts = validate_bootstrap_offline(
+        mode="silver",
+        project_id="cold-proj-01",
+        traces_dataset_id="aws_glue_catalog.otel_bronze",
+        shape3_format="ICEBERG",
+        shape3_iceberg_metadata_uri="gs://cold-proj-01/iceberg/metadata/v1.metadata.json",
+    )
+    assert report.passed, report.errors
+    joined = "\n;\n".join(s for _, s in stmts)
+    assert "`cold-proj-01.aws_glue_catalog.otel_bronze._AllSpans`" in joined
+    assert "format = 'ICEBERG'" in joined
+    assert "gs://cold-proj-01/iceberg/metadata/v1.metadata.json" in joined

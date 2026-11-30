@@ -1,0 +1,39 @@
+# Target OpenTelemetry Collector configuration for LiteLLM / LLM Gateways (ADR-034, ADR-052).
+# Routes gateway spans to the dedicated platform trace project (source_class = 'platform')
+# where application service accounts hold zero write IAM.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    send_batch_size: 512
+    timeout: 2s
+  attributes/caller_attribution:
+    actions:
+      - key: bq_eval.caller_app_id
+        from_attribute: litellm.metadata.user_api_key_team_alias
+        action: upsert
+      - key: http.request.header.x_client_request_id
+        from_attribute: litellm.metadata.client_request_id
+        action: upsert
+
+exporters:
+  googlecloud/platform_traces:
+    project: ${env:BQ_EVAL_PLATFORM_TRACE_PROJECT_ID}
+    trace:
+      attribute_mappings:
+        - key: bq_eval.caller_app_id
+          replacement: bq_eval.caller_app_id
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [attributes/caller_attribution, batch]
+      exporters: [googlecloud/platform_traces]

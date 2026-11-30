@@ -47,6 +47,7 @@ from bq_eval.demo.render.view import (
     format_irr_gate_verdict,
     format_raw_judge_pass,
 )
+from bq_eval.finops.contract.chargeback import ThreePoolChargebackSummary
 from bq_eval.finops.contract.results import (
     EvalFinOpsROI,
     FocusChargebackRow,
@@ -56,7 +57,13 @@ from bq_eval.finops.contract.results import (
     ParetoEvalResult,
 )
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows, mapping_to_hourly_row
-from bq_eval.finops.engine.chargeback_three_pool import contiguous_utc_hours, parse_utc_hour
+from bq_eval.finops.engine.chargeback_three_pool import (
+    TrafficLane,
+    allocate_focus_three_pool_hourly_chargeback,
+    contiguous_utc_hours,
+    parse_utc_hour,
+    traffic_lane_for_finops_type,
+)
 from bq_eval.finops.engine.spend import (
     allocate_focus_hourly_chargeback,
     compute_eval_finops_roi,
@@ -198,7 +205,9 @@ def _derive_dynamic_pareto_candidates(
         )
         fab_rate = (fab_count / judged_r0) if judged_r0 > 0 else (fab_count / n_traces)
         cal_rate = summary.calibrated_pass_rate
-        verified_est = max(1e-9, n_traces * max(0.01, rule0_rate) * max(0.01, cal_rate))
+        if rule0_rate <= 0.0 or cal_rate <= 0.0:
+            continue
+        verified_est = n_traces * rule0_rate * cal_rate
         cpvo_usd = spend_usd / verified_est
         latencies.sort()
         p95_idx = min(len(latencies) - 1, max(0, math.ceil(0.95 * len(latencies)) - 1))
@@ -220,7 +229,7 @@ def _compute_hourly_chargeback_and_schedule(
     bundle: ScenarioCorpusBundle,
     summaries: dict[str, SQLTraceEvalSummary],
     hourly_rows: list[HourlyBurndownExportRow],
-) -> tuple[list[FocusChargebackRow], OffPeakSchedulePlan]:
+) -> tuple[list[FocusChargebackRow], ThreePoolChargebackSummary, OffPeakSchedulePlan]:
     app_ids = sorted(summaries)
     raw_hours = [r.timestamp or r.usage_hour for r in hourly_rows]
     if raw_hours:
@@ -232,22 +241,41 @@ def _compute_hourly_chargeback_and_schedule(
 
     hour_index = {dt: idx for idx, dt in enumerate(grid)}
     hourly_by_app: dict[str, list[float]] = {app_id: [0.0] * len(grid) for app_id in app_ids}
+    hourly_by_app_lane: dict[tuple[str, TrafficLane], list[float]] = {
+        (app_id, "prod"): [0.0] * len(grid) for app_id in app_ids
+    }
     for row in hourly_rows:
         if row.apphub_application_id in hourly_by_app:
             idx = hour_index.get(parse_utc_hour(row.timestamp or row.usage_hour))
             if idx is not None:
                 hourly_by_app[row.apphub_application_id][idx] += row.weighted_burndown_tokens
+                lane = traffic_lane_for_finops_type(
+                    row.finops_traffic_type or "production_inference"
+                )
+                lane_series = hourly_by_app_lane.setdefault(
+                    (row.apphub_application_id, lane), [0.0] * len(grid)
+                )
+                lane_series[idx] += row.weighted_burndown_tokens
 
     hourly_reserved_pt = bundle.reserved_pt_capacity_tokens / len(grid)
     cost_centers = {
         app_id: bundle.app_cost_centers.get(app_id, "UNASSIGNED") for app_id in hourly_by_app
     }
+    funded_gsus = {app_id: (10.0 if app_id != "unregistered_app" else 0.0) for app_id in app_ids}
     focus_rows = allocate_focus_hourly_chargeback(
         hourly_burndown_by_app=hourly_by_app,
         app_cost_centers=cost_centers,
         hourly_reserved_pt_capacity_tokens=hourly_reserved_pt,
         reserved_pt_fixed_cost_usd=bundle.reserved_pt_fixed_cost_usd,
         payg_overflow_usd_per_1m_weighted=0.15,
+    )
+    three_pool = allocate_focus_three_pool_hourly_chargeback(
+        hourly_demand_by_app_lane=hourly_by_app_lane,
+        app_cost_centers=cost_centers,
+        funded_gsus_by_app=funded_gsus,
+        hourly_reserved_pt_capacity_tokens=hourly_reserved_pt,
+        reserved_pt_fixed_cost_usd=bundle.reserved_pt_fixed_cost_usd,
+        paygo_spillover_usd_per_1m_by_app=0.15,
     )
 
     hourly_totals = [sum(series[h] for series in hourly_by_app.values()) for h in range(len(grid))]
@@ -257,7 +285,7 @@ def _compute_hourly_chargeback_and_schedule(
         hourly_reserved_pt_capacity=hourly_reserved_pt,
         total_batch_eval_tokens=batch_eval_tokens,
     )
-    return focus_rows, off_peak_plan
+    return focus_rows, three_pool, off_peak_plan
 
 
 def _evaluate_bundle(
@@ -348,7 +376,7 @@ def _evaluate_bundle(
         if precomputed_hourly is not None
         else hourly_burndown_rows(active_backend, bundle.spans)
     )
-    focus_rows, off_peak_plan = _compute_hourly_chargeback_and_schedule(
+    focus_rows, three_pool, off_peak_plan = _compute_hourly_chargeback_and_schedule(
         bundle, summaries, hourly_rows
     )
 
@@ -360,7 +388,9 @@ def _evaluate_bundle(
         cache_dilution=cache_dilution,
         pareto=pareto,
         focus_chargeback=tuple(focus_rows),
+        three_pool_chargeback=three_pool,
         off_peak_plan=off_peak_plan,
+        calibration_provenance=bundle.calibration_provenance,
         finops_model_source=("derived_from_corpus" if dynamic_finops else "illustrative_reference"),
         live_receipt=bundle.live_receipt,
         offline_twin_summaries=offline_twin_summaries,
@@ -603,6 +633,17 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
         artifacts.gwet_ac2,
         primary_gate,
     )
+    provenance_note = ""
+    if primary_gate is True and artifacts.calibration_provenance != "human_sme_verified":
+        prov_label = (
+            "model-vs-model Flash/Argon proxy pairs"
+            if artifacts.calibration_provenance == "model_vs_model_proxy"
+            else "deterministic synthetic SME fixture"
+        )
+        provenance_note = (
+            f"\n- **Calibration Provenance:** `{artifacts.calibration_provenance}` ({prov_label}; "
+            "0 blind dual-human SME sheets collected yet; production gates stay fail-closed under `ADR-049`)"
+        )
 
     roi = artifacts.eval_roi
     dil = artifacts.cache_dilution
@@ -610,16 +651,42 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
     rec_line = (
         f"`{rec.config_id}` (`{rec.model_name}`, CPVO `${rec.cost_per_verified_outcome_usd:.4f}`)"
         if rec is not None
-        else "`none` (`NULL` — no candidate passed zero-fabrication and Rule-0 gates)"
+        else "`none` (`NULL` - no candidate passed zero-fabrication and Rule-0 gates)"
     )
 
-    focus_lines = "\n".join(
-        f"| `{row.apphub_application_id}` | `{row.cost_center}` | "
-        f"{row.weighted_burndown_tokens:,.0f} | {row.utilization_share * 100:.1f}% | "
-        f"${row.utilized_pt_cost_usd:.2f} | ${row.unutilized_idle_capacity_tax_usd:.2f} | "
-        f"${row.payg_overflow_cost_usd:.2f} | ${row.total_allocated_cost_usd:.2f} |"
-        for row in artifacts.focus_chargeback
-    )
+    if artifacts.three_pool_chargeback is not None:
+        tp = artifacts.three_pool_chargeback
+        chargeback_section = (
+            "## 4. FOCUS 1.2 Three-Pool Chargeback & Off-Peak PT Water-Filling\n\n"
+            "| Allocation Owner | Cost Center | Lane | Weighted Burndown | Pool 1 Active PT | "
+            "Pool 2 Backfill PT | Pool 2 Idle PT | Pool 3 Spillover | Total Allocated |\n"
+            "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+            + "\n".join(
+                f"| `{r.apphub_application_id}` | `{r.cost_center}` | `{r.traffic_lane}` | "
+                f"{r.weighted_burndown_tokens:,.0f} | ${r.pool1_active_pt_usd:.2f} | "
+                f"${r.pool2_waterfill_pt_usd:.2f} | ${r.pool2_unutilized_idle_usd:.2f} | "
+                f"${r.pool3_involuntary_spillover_usd + r.pool3_tenant_burst_spillover_usd:.2f} | "
+                f"${r.total_allocated_usd:.2f} |"
+                for r in tp.rows
+            )
+            + f"\n\n- **Three-Pool Reconciliation:** Fixed PT `${tp.reserved_pt_fixed_cost_usd:.2f}` + "
+            f"PayGo spillover `${tp.total_paygo_spillover_usd:.2f}` = `${tp.total_allocated_usd:.2f}` "
+            f"(drift `${tp.reconciliation_drift_usd:.4f}`)."
+        )
+    else:
+        focus_lines = "\n".join(
+            f"| `{row.apphub_application_id}` | `{row.cost_center}` | "
+            f"{row.weighted_burndown_tokens:,.0f} | {row.utilization_share * 100:.1f}% | "
+            f"${row.utilized_pt_cost_usd:.2f} | ${row.unutilized_idle_capacity_tax_usd:.2f} | "
+            f"${row.payg_overflow_cost_usd:.2f} | ${row.total_allocated_cost_usd:.2f} |"
+            for row in artifacts.focus_chargeback
+        )
+        chargeback_section = (
+            "## 4. FOCUS 1.2 Provisioned Throughput Chargeback & Off-Peak PT Water-Filling\n\n"
+            "| Allocation Owner | Cost Center | Weighted Burndown | Demand / Idle Ratio | "
+            "Utilized PT | Idle Capacity Tax | PAYG Overflow | Total Allocated |\n"
+            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |\n" + focus_lines
+        )
 
     live_section = (
         _render_live_receipt_markdown(artifacts.live_receipt)
@@ -640,7 +707,7 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
 | :--- | ---: | ---: | :--- | ---: | :--- | ---: | ---: | ---: |
 {summary_lines}
 
-- **Inter-Rater Reliability (`Gwet's AC2`):** `{irr_val}` ({irr_caption})
+- **Inter-Rater Reliability (`Gwet's AC2`):** `{irr_val}` ({irr_caption}){provenance_note}
 
 ## 2. 3-Tier Evaluation Funnel FinOps ROI (`{roi.total_production_traces:,}` Production Traces — {model_source_tag})
 
@@ -654,11 +721,7 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
 - **Action:** {dil.recommendation}
 - **Recommended Default Routing (`fabrication_rate = 0.0%` Gate):** {rec_line}
 
-## 4. FOCUS 1.2 Two-Pool Chargeback & Off-Peak PT Water-Filling
-
-| Allocation Owner | Cost Center | Weighted Burndown | Share | Utilized PT | Idle Capacity Tax | PAYG Overflow | Total Allocated |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-{focus_lines}
+{chargeback_section}
 
 - **Off-Peak PT Batch-Eval Coverage:** `{artifacts.off_peak_plan.zero_marginal_cost_coverage_pct:.1f}%` of `{artifacts.off_peak_plan.total_batch_eval_tokens_requested:,.0f}` batch eval tokens scheduled into zero-marginal-cost PT valleys (saving `${artifacts.off_peak_plan.avoided_payg_cost_usd:.2f}`).
 {live_section}"""

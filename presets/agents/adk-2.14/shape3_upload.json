@@ -1,0 +1,10 @@
+{
+  "bucket_uri": "gs://showcase-project/bq-eval/shape3",
+  "payload_profile": "regulated_worm",
+  "upload_format": "jsonl",
+  "max_queue_items": 256,
+  "max_queue_bytes": 67108864,
+  "enqueue_timeout_sec": 2.0,
+  "max_write_retries": 3,
+  "retry_backoff_sec": 0.1
+}

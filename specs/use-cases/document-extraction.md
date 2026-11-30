@@ -5,7 +5,7 @@ related:
 tags: [bq-eval, use-cases]
 ---
 
-# Use Case 4: High-Volume Document Extraction
+# Use Case 3: High-Volume Document Extraction
 
 > A pure document management and structured information-extraction workload running in batch or gateway-ingested pipelines over massive volumes of PDFs (from a few pages up to 250 pages) where total cost is the top constraint, using a primary-to-stronger-model escalation cascade, stratified LLM and confidence-gated human review, `>200K` long-context cliff tracking, and continuous evaluation of whether cheaper models lower total cost.
 

@@ -19,24 +19,52 @@ from bq_eval.finops.contract.results import HourlyBurndownExportRow
 TrafficLane = Literal["prod", "eval", "optimize"]
 
 _VALID_LANES: frozenset[str] = frozenset({"prod", "eval", "optimize"})
-_PROD_TRAFFIC_TYPES: frozenset[str] = frozenset({"production_inference", "conflict_escalation"})
+_EVAL_TRAFFIC_TYPES: frozenset[str] = frozenset(
+    {"agent_gym_eval", "autorater_judge", "shadow_eval"}
+)
+_PROD_TRAFFIC_TYPES: frozenset[str] = frozenset(
+    {"production_inference", "conflict_escalation", "unclassified"}
+)
 
 
 def traffic_lane_for_finops_type(finops_traffic_type: str) -> TrafficLane:
-    """Map canonical `FinOpsTrafficType` strings onto isolated `prod | eval | optimize` lanes."""
+    """Map canonical `FinOpsTrafficType` strings onto isolated `prod | eval | optimize` lanes.
+
+    `shadow_eval` maps onto `eval` alongside `agent_gym_eval` and `autorater_judge`.
+    `unclassified` stays in `prod` (live traffic without an eval/optimize header is never
+    assumed deferrable off-peak backfill); unrecognized strings fail closed with `ValueError`.
+    """
     norm = finops_traffic_type.strip().lower()
-    if norm in ("agent_gym_eval", "autorater_judge"):
+    if norm in _EVAL_TRAFFIC_TYPES:
         return "eval"
     if norm == "optimize":
         return "optimize"
-    return "prod"
+    if norm in _PROD_TRAFFIC_TYPES:
+        return "prod"
+    raise ValueError(
+        f"Unsupported finops_traffic_type {finops_traffic_type!r}: expected "
+        "production_inference, conflict_escalation, agent_gym_eval, autorater_judge, "
+        "shadow_eval, optimize, or unclassified."
+    )
 
 
 def _rate_for_app(
     rates: Mapping[str, float] | float,
     app_id: str,
+    *,
+    default_rate_usd_per_1m: float | None = 0.15,
 ) -> float:
-    val = rates.get(app_id, 0.15) if isinstance(rates, Mapping) else float(rates)
+    if isinstance(rates, Mapping):
+        if app_id in rates:
+            val = float(rates[app_id])
+        elif "*" in rates:
+            val = float(rates["*"])
+        elif default_rate_usd_per_1m is not None:
+            val = float(default_rate_usd_per_1m)
+        else:
+            raise ValueError(f"Missing PayGo spillover rate for application {app_id!r}.")
+    else:
+        val = float(rates)
     if not math.isfinite(val) or val < 0.0:
         raise ValueError(f"Invalid PayGo spillover rate for {app_id!r}: {val!r}")
     return float(val)
@@ -324,7 +352,8 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
         hour_dt = parse_utc_hour(raw_hour)
         matched_raw_hours.append(raw_hour)
         revenue_by_hour.setdefault(hour_dt, 0.0)
-        if row.finops_traffic_type in _PROD_TRAFFIC_TYPES:
+        lane = traffic_lane_for_finops_type(row.finops_traffic_type)
+        if lane == "prod":
             revenue_by_hour[hour_dt] += row.weighted_burndown_tokens / 60.0
         else:
             inferred_evergreen += row.weighted_burndown_tokens

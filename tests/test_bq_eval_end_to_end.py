@@ -50,7 +50,9 @@ def test_ddl_and_views_table_parity() -> None:
     gold_views_sql = (
         (REPO_ROOT / "sql" / "core" / "gold_cost_views.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "core" / "gold_eval_gates.sql").read_text(encoding="utf-8")
+        + (REPO_ROOT / "sql" / "core" / "gold_hub_handoff.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "core" / "summary_views.sql").read_text(encoding="utf-8")
+        + (REPO_ROOT / "sql" / "core" / "gold_calibrated_summary.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "finops" / "capacity_views.sql").read_text(encoding="utf-8")
     )
 
@@ -91,7 +93,13 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_step1_cost_per_outcome",
         "agent_eval.v_cost_per_verified_outcome",
         "agent_eval.v_skill_lineage_roi",
+        "agent_eval.v_eval_verdict_priced",
+        "agent_eval.v_eval_calibration_metrics",
+        "agent_eval.v_hub_app_outcomes",
+        "agent_eval.v_hub_cost_per_verified_outcome",
         "agent_eval.v_enterprise_cost_per_verified_outcome",
+        "agent_eval.v_live_summary_trace_eval",
+        "agent_eval.v_live_summary_app_outcomes",
         "agent_eval.v_agent_eval_and_finops_summary",
         "agent_eval.v_capacity_hourly_burndown_export",
         "agent_eval.v_inference_request_reconciliation",
@@ -538,4 +546,4 @@ def test_progressive_gold_sql_and_time_shift_loadgen(tmp_path: Path) -> None:
     )
     assert "CREATE OR REPLACE TABLE `agent_eval_seed._AllSpans`" in loadgen_sql
     assert "CREATE OR REPLACE TABLE `agent_eval_seed.app_registry`" in loadgen_sql
-    assert "CREATE OR REPLACE TABLE `agent_eval_seed.workflow_events`" in loadgen_sql
+    assert "CREATE OR REPLACE TABLE `agent_eval_seed.workflow_events_app`" in loadgen_sql
