@@ -11,12 +11,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from bq_eval.deploy.contract.bootstrap import BootstrapMode, BootstrapValidationReport
+from bq_eval.deploy.contract.bootstrap import (
+    BootstrapMode,
+    BootstrapValidationReport,
+    DeploySettings,
+)
 from bq_eval.deploy.engine.bootstrap import (
     should_skip_dry_run_statement,
     validate_bootstrap_offline,
 )
 from bq_eval.deploy.engine.bq_client import (
+    _clean_cli_detail,
     apply_bootstrap_statements,
     batch_bootstrap_statements,
     format_batch_error_label,
@@ -87,14 +92,24 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     boot_p.add_argument(
         "--outcome-lookback-days",
         type=int,
-        default=30,
-        help="Silver outcomes lookback window in days (default: 30).",
+        default=None,
+        help="Optional override for Silver outcomes lookback window in days (defaults to ceil(gold_lookback_hours / 24)).",
     )
     boot_p.add_argument(
         "--gold-lookback-hours",
         type=int,
         default=720,
         help="Gold fixed-window view lookback over Silver TVFs in hours (default: 720).",
+    )
+    boot_p.add_argument(
+        "--rap-grantee",
+        default="allAuthenticatedUsers",
+        help="IAM principal granted the caller Row Access Policy on unit_entitlements (e.g., allAuthenticatedUsers or domain:example.com).",
+    )
+    boot_p.add_argument(
+        "--rap-admin-grantee",
+        default="",
+        help="Optional admin principal granted FILTER USING (TRUE) on unit_entitlements for DML seeding under Domain Restricted Sharing.",
     )
     boot_p.add_argument(
         "--traces-dataset-id",
@@ -263,7 +278,7 @@ def _run_gcp_dry_run(
             check=False,
         )
         if proc.returncode != 0:
-            detail = (proc.stdout + "\n" + proc.stderr).strip()
+            detail = _clean_cli_detail(proc.stdout, proc.stderr)
             err_label = format_batch_error_label(batch_name, batch_labels)
             errors.append(f"{err_label}: bq --dry_run failed: {detail[:240]}")
     return errors
@@ -301,7 +316,7 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
         raise ValueError(f"{flag_name} requires an explicit --project-id.")
     effective_project = args.project_id or "showcase-project"
     mode = cast(BootstrapMode, args.mode)
-    report, stmts = validate_bootstrap_offline(
+    cfg = DeploySettings(
         mode=mode,
         project_id=effective_project,
         dataset_id=args.dataset_id,
@@ -333,7 +348,10 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
         shape3_iceberg_metadata_uri=getattr(args, "shape3_iceberg_metadata_uri", ""),
         flash_judge_endpoint=getattr(args, "flash_judge_endpoint", "gemini-3.8-flash"),
         argon_judge_endpoint=getattr(args, "argon_judge_endpoint", "gemini-4-argon"),
+        rap_grantee=getattr(args, "rap_grantee", "allAuthenticatedUsers"),
+        rap_admin_grantee=getattr(args, "rap_admin_grantee", ""),
     )
+    report, stmts = validate_bootstrap_offline(settings=cfg)
 
     extra_errors: list[str] = list(report.errors)
     live_dry_run = False
@@ -347,19 +365,8 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
             apply_bootstrap_statements(
                 effective_project,
                 stmts,
-                mode=mode,
-                dataset_id=args.dataset_id,
-                location=args.location,
+                settings=cfg,
                 ensure_traces_link=bool(args.ensure_observability_link),
-                silver_internal_dataset=args.silver_internal_dataset,
-                silver_ref_dataset=args.silver_ref_dataset,
-                silver_open_dataset=args.silver_open_dataset,
-                silver_restricted_dataset=args.silver_restricted_dataset,
-                gold_internal_dataset=getattr(args, "gold_internal_dataset", "agent_eval_internal"),
-                traces_dataset_id=args.traces_dataset_id,
-                platform_traces_dataset_id=args.platform_traces_dataset_id,
-                logs_dataset_id=args.logs_dataset_id,
-                platform_logs_dataset_id=args.platform_logs_dataset_id,
             )
         )
 

@@ -141,7 +141,10 @@ def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
         assert isinstance(cloud_backend, WarehouseEvalBackend)
         assert not isinstance(cloud_backend, EvalBackend)
 
-        cloud_res = cloud_backend.read_summaries(rubric_id="groundedness_4pt_v1")
+        cloud_res = cloud_backend.read_summaries(
+            rubric_id="groundedness_4pt_v1",
+            summary_view="v_agent_eval_and_finops_summary",
+        )
         local_hourly = hourly_burndown_rows(local_backend, spans)
         cloud_hourly = hourly_burndown_rows(cloud_backend, spans)
 

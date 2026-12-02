@@ -11,55 +11,55 @@ import tempfile
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Unpack
 
+from bq_eval.core.contract.sql_manifest import manifest_stage_for_path
 from bq_eval.core.engine.ports import QueryRunner
 from bq_eval.core.engine.sql_eval import validate_sql_identifier
-from bq_eval.deploy.contract.bootstrap import BootstrapMode
+from bq_eval.deploy.contract.bootstrap import (
+    DeploySettings,
+    DeploySettingsBodyOverrides,
+)
 from bq_eval.deploy.engine.silver_deploy import (
     build_gold_view_authorizations,
     build_silver_routine_authorizations,
+    resolve_deploy_settings,
 )
 
 DEFAULT_MAX_BYTES_BILLED: int = 10_737_418_240
 _BQ_LABEL_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 _BQ_LABEL_VAL_RE = re.compile(r"^[a-z0-9_-]{0,63}$")
 _MAX_BATCH_SCRIPT_BYTES: int = 512_000
-_SILVER_BASE_FILES: frozenset[str] = frozenset(
-    {"silver/reference.sql", "silver/workflow_events.sql"}
-)
-_GOLD_CORE_FILES: frozenset[str] = frozenset(
-    {
-        "core/ddl.sql",
-        "core/gold_handoff_ddl.sql",
-        "core/pricing_seed.sql",
-        "core/gold_cost_views.sql",
-        "core/gold_eval_gates.sql",
-        "core/step2_stateless_eval.sql",
-    }
-)
 _BENIGN_NON_JSON_PREFIXES: tuple[str, ...] = (
     "number of affected rows",
     "waiting on bqjob",
     "current status:",
+)
+_NOISY_WARNING_SUBSTRINGS: tuple[str, ...] = (
+    "requestsdependencywarning",
+    "warnings.warn(",
+    "urllib3 (",
 )
 
 SubprocessRunner = Callable[..., subprocess.CompletedProcess[str]]
 WhichFn = Callable[[str], str | None]
 
 
+def _clean_cli_detail(stdout: str, stderr: str) -> str:
+    """Strip benign Python/urllib3 warning lines so real BigQuery error text is never truncated."""
+    raw = (stdout + "\n" + stderr).strip()
+    if not raw:
+        return ""
+    kept = [
+        line
+        for line in raw.splitlines()
+        if line.strip() and not any(tok in line.lower() for tok in _NOISY_WARNING_SUBSTRINGS)
+    ]
+    return "\n".join(kept).strip() if kept else raw
+
+
 def _bootstrap_stage_for_label(label: str) -> str:
-    rel_file = label.split("#", 1)[0]
-    if rel_file in _SILVER_BASE_FILES:
-        return "silver_base"
-    if rel_file == "silver/shape3.sql":
-        return "silver_shape3"
-    if rel_file.startswith("silver/"):
-        return "silver_routines"
-    if rel_file in _GOLD_CORE_FILES:
-        return "gold_core"
-    if rel_file.startswith(("core/", "finops/")):
-        return "gold_summary_and_finops"
-    return "custom"
+    return manifest_stage_for_path(label.split("#", 1)[0])
 
 
 def format_batch_error_label(batch_name: str, labels: Sequence[str]) -> str:
@@ -182,7 +182,8 @@ def bq_cli_query_runner(  # noqa: PLR0913
             check=False,
         )
         if proc.returncode != 0:
-            raise OSError(f"BigQuery query failed: {(proc.stderr or proc.stdout).strip()}")
+            detail = _clean_cli_detail("", proc.stderr) or _clean_cli_detail(proc.stdout, "")
+            raise OSError(f"BigQuery query failed: {detail}")
         raw = proc.stdout.strip()
         if not raw:
             return []
@@ -369,7 +370,7 @@ def apply_dataset_routine_authorizations(
             check=False,
         )
         if show.returncode != 0:
-            detail = (show.stderr or show.stdout).strip()
+            detail = _clean_cli_detail(show.stdout, show.stderr)
             return [f"routine-auth show {valid_target} failed: {detail[:240]}"]
         try:
             meta = json.loads(show.stdout)
@@ -398,7 +399,7 @@ def apply_dataset_routine_authorizations(
         finally:
             tmp_path.unlink(missing_ok=True)
         if upd.returncode != 0:
-            detail = (upd.stderr or upd.stdout).strip()
+            detail = _clean_cli_detail(upd.stdout, upd.stderr)
             return [f"routine-auth update {valid_target} failed: {detail[:240]}"]
     return []
 
@@ -427,7 +428,7 @@ def _apply_empty_shape3_standin(
         check=False,
     )
     if fallback.returncode != 0:
-        detail = (fallback.stdout + "\n" + fallback.stderr).strip()
+        detail = _clean_cli_detail(fallback.stdout, fallback.stderr)
         return [f"silver/shape3.sql#1 (stand-in): bq apply failed: {detail[:240]}"]
     return []
 
@@ -464,40 +465,62 @@ def _handle_batch_failure(  # noqa: PLR0913
     return False, [f"{err_label}: bq apply failed: {detail[:240]}"]
 
 
+def _run_bootstrap_reauth(
+    cfg: DeploySettings,
+    *,
+    include_gold_routines: bool,
+    include_gold_views: bool,
+    which_fn: WhichFn,
+    run_cmd: SubprocessRunner,
+) -> list[str]:
+    if cfg.mode not in ("silver", "regional-eval", "gold"):
+        return []
+    has_gold = cfg.mode in ("regional-eval", "gold")
+    auth_map = build_silver_routine_authorizations(
+        settings=cfg,
+        gold_dataset_id=cfg.dataset_id if (has_gold and include_gold_routines) else None,
+    )
+    view_auth_map = (
+        build_gold_view_authorizations(
+            project_id=cfg.project_id,
+            gold_dataset_id=cfg.dataset_id,
+            gold_internal_dataset=cfg.gold_internal_dataset,
+            silver_internal_dataset=cfg.silver_internal_dataset,
+        )
+        if (has_gold and include_gold_views)
+        else None
+    )
+    return apply_dataset_routine_authorizations(
+        cfg.project_id,
+        auth_map,
+        view_authorizations=view_auth_map,
+        which_fn=which_fn,
+        run_cmd=run_cmd,
+    )
+
+
 def apply_bootstrap_statements(  # noqa: PLR0913
     project_id: str,
     stmts: Sequence[tuple[str, str]],
     *,
-    mode: BootstrapMode = "gold",
-    dataset_id: str = "agent_eval",
-    location: str = "us",
+    settings: DeploySettings | None = None,
     ensure_traces_link: bool = False,
     apply_silver_routine_auth: bool = True,
-    silver_internal_dataset: str = "silver_internal",
-    silver_ref_dataset: str = "silver_ref",
-    silver_open_dataset: str = "silver_open",
-    silver_restricted_dataset: str = "silver_restricted",
-    gold_internal_dataset: str = "agent_eval_internal",
-    traces_dataset_id: str = "obs_traces",
-    platform_traces_dataset_id: str = "silver_internal",
-    logs_dataset_id: str = "obs_logs",
-    platform_logs_dataset_id: str = "silver_internal",
     labels: Mapping[str, str] | None = None,
     which_fn: WhichFn = shutil.which,
     run_cmd: SubprocessRunner = subprocess.run,
+    **overrides: Unpack[DeploySettingsBodyOverrides],
 ) -> list[str]:
     """Execute rendered bootstrap DDL, functions, and views sequentially, stopping on first failure (`S-21`)."""
-    valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
-    valid_dataset = validate_sql_identifier(dataset_id, "dataset_id")
-    valid_loc = validate_sql_identifier(location, "location", allow_hyphen=True)
+    cfg = resolve_deploy_settings(settings, project_id=project_id, **overrides)
     bq_bin = which_fn("bq")
     if bq_bin is None:
         raise ValueError("`bq` CLI not found on PATH; install Google Cloud SDK to use --apply.")
 
-    if ensure_traces_link and mode in ("silver", "regional-eval", "gold"):
+    if ensure_traces_link and cfg.mode in ("silver", "regional-eval", "gold"):
         link_errors = ensure_observability_traces_link(
-            valid_project,
-            location=valid_loc,
+            cfg.project_id,
+            location=cfg.location,
             which_fn=which_fn,
             run_cmd=run_cmd,
         )
@@ -507,52 +530,17 @@ def apply_bootstrap_statements(  # noqa: PLR0913
     bq_cmd_base = [
         bq_bin,
         "query",
-        f"--project_id={valid_project}",
-        f"--location={valid_loc}",
+        f"--project_id={cfg.project_id}",
+        f"--location={cfg.location}",
         "--use_legacy_sql=false",
         "--format=none",
         *format_bq_job_labels(labels),
     ]
 
-    def _run_reauth() -> list[str]:
-        if mode not in ("silver", "regional-eval", "gold") or not apply_silver_routine_auth:
-            return []
-        has_gold_routines = mode in ("regional-eval", "gold")
-        auth_map = build_silver_routine_authorizations(
-            project_id=valid_project,
-            silver_internal_dataset=silver_internal_dataset,
-            silver_ref_dataset=silver_ref_dataset,
-            silver_open_dataset=silver_open_dataset,
-            silver_restricted_dataset=silver_restricted_dataset,
-            traces_dataset_id=traces_dataset_id,
-            platform_traces_dataset_id=platform_traces_dataset_id,
-            logs_dataset_id=logs_dataset_id,
-            platform_logs_dataset_id=platform_logs_dataset_id,
-            gold_dataset_id=valid_dataset if has_gold_routines else None,
-        )
-        view_auth_map = (
-            build_gold_view_authorizations(
-                project_id=valid_project,
-                gold_dataset_id=valid_dataset,
-                gold_internal_dataset=gold_internal_dataset,
-                silver_internal_dataset=silver_internal_dataset,
-            )
-            if has_gold_routines
-            else None
-        )
-        return apply_dataset_routine_authorizations(
-            valid_project,
-            auth_map,
-            view_authorizations=view_auth_map,
-            which_fn=which_fn,
-            run_cmd=run_cmd,
-        )
-
     batch_errors: list[str] = []
-    silver_applied = False
+    silver_routines_applied = False
+    gold_core_applied = False
     for batch_name, batch_labels, script_sql in batch_bootstrap_statements(stmts):
-        if batch_name.startswith("silver"):
-            silver_applied = True
         proc = run_cmd(
             bq_cmd_base,
             input=script_sql,
@@ -561,21 +549,33 @@ def apply_bootstrap_statements(  # noqa: PLR0913
             check=False,
         )
         if proc.returncode != 0:
-            detail = (proc.stdout + "\n" + proc.stderr).strip()
+            detail = _clean_cli_detail(proc.stdout, proc.stderr)
             keep_going, errs = _handle_batch_failure(
                 batch_name=batch_name,
                 batch_labels=batch_labels,
                 detail=detail,
                 bq_cmd_base=bq_cmd_base,
-                valid_project=valid_project,
-                silver_restricted_dataset=silver_restricted_dataset,
+                valid_project=cfg.project_id,
+                silver_restricted_dataset=cfg.silver_restricted_dataset,
                 run_cmd=run_cmd,
             )
             if keep_going:
                 continue
             batch_errors.extend(errs)
             break
+        silver_routines_applied = silver_routines_applied or batch_name == "silver_routines"
+        gold_core_applied = gold_core_applied or batch_name == "gold_core"
 
-    # `CREATE OR REPLACE TABLE FUNCTION` revokes dataset routine auth in BigQuery, so re-apply on every exit.
-    auth_errors = _run_reauth() if (not batch_errors or silver_applied) else []
+    # `CREATE OR REPLACE TABLE FUNCTION` revokes dataset routine auth in BigQuery, so re-apply only once routines exist.
+    auth_errors = (
+        _run_bootstrap_reauth(
+            cfg,
+            include_gold_routines=gold_core_applied or not batch_errors,
+            include_gold_views=not batch_errors,
+            which_fn=which_fn,
+            run_cmd=run_cmd,
+        )
+        if apply_silver_routine_auth and (not batch_errors or silver_routines_applied)
+        else []
+    )
     return [*batch_errors, *auth_errors]

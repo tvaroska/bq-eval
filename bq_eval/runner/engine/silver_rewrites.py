@@ -90,9 +90,17 @@ _JSON_RETURNING_ANONYMOUS: frozenset[str] = frozenset(
 )
 
 
-_JSON_LEAF_EXPRS = (exp.ParseJSON, exp.JSONExtract, exp.JSONObject, exp.JSONArray, exp.Struct)
+_JSON_LEAF_EXPRS = (
+    exp.ParseJSON,
+    exp.JSONExtract,
+    exp.JSONObject,
+    exp.JSONArray,
+    exp.JSONStripNulls,
+    exp.Struct,
+)
 _SIMPLE_JSON_AST_FNS: dict[type[exp.Expr], str] = {
     exp.ParseJSON: "BQ_PARSE_JSON",
+    exp.JSONStripNulls: "BQ_JSON_STRIP_NULLS",
     exp.ByteLength: "BQ_BYTE_LENGTH",
 }
 

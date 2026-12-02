@@ -249,7 +249,12 @@ run "standalone_regulated_prod_locks_worm_and_schedules_split_sa_staging" {
       && google_bigquery_data_transfer_config.hub_handoff_transfer[0].service_account_name == "handoff-xfer@demo-bq-eval-hub.iam.gserviceaccount.com"
       && output.scheduled_staging_disabled == false
       && output.scheduled_handoff_transfer_disabled == false
+      && strcontains(google_bigquery_data_transfer_config.refresh_gold_restricted_staging[0].params["query"], "gold_handoff_staging_runs")
+      && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "v_wm_from")
+      && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "gold_handoff_tombstones")
+      && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "gold_handoff_open_waterfall")
+      && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "gold_handoff_app_registry")
     )
-    error_message = "Active regulated_prod profile must enable Split-SA staging and per-region Hub hand-off transfer schedules."
+    error_message = "Active regulated_prod profile must enable Split-SA staging and single-template watermark Hub hand-off transfer schedules."
   }
 }

@@ -114,12 +114,11 @@ def _split_top_level_commas(text: str) -> list[str]:
 
 def canonical_procedure_key(name: str, default_dataset: str | None = None) -> str:
     """Normalize a BigQuery procedure name into lowercase `dataset.name` key."""
-    parts = parse_qualified_parts(name.replace("`", ""))
-    if len(parts) >= 2:
-        return f"{parts[-2]}.{parts[-1]}".lower()
-    if default_dataset:
-        return f"{default_dataset}.{parts[0]}".lower()
-    return parts[0].lower()
+    dataset, proc_name = parse_qualified_parts(name.replace("`", ""))
+    resolved_ds = dataset or default_dataset
+    if resolved_ds:
+        return f"{resolved_ds}.{proc_name}".lower()
+    return proc_name.lower()
 
 
 def parse_procedure_def(

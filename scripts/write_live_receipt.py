@@ -17,9 +17,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline  # noqa: E402
+from scripts.bq_dry_run import compute_sql_file_sha256  # noqa: E402
 
 RECEIPT_PATH = REPO_ROOT / "benchmarks" / "results" / "m20_silver_gold_live_receipt.json"
 SHA256SUMS_PATH = REPO_ROOT / "benchmarks" / "results" / "SHA256SUMS"
+SQL_DIR = REPO_ROOT / "sql"
 
 REQUIRED_LIVE_TVFS: tuple[str, ...] = (
     "events_open",
@@ -146,6 +148,26 @@ def validate_live_receipt_payload(
     )
     if not isinstance(jcs, Mapping) or not all(jcs.get(k) is True for k in jcs_keys):
         errors.append("v8_js_jcs_live_checks must record all three live parity flags as true.")
+    recorded_hashes = payload.get("sql_file_sha256")
+    if recorded_hashes is not None:
+        if not isinstance(recorded_hashes, Mapping):
+            errors.append("sql_file_sha256 must be a mapping of relative SQL paths to SHA-256 hex.")
+        else:
+            current_hashes = compute_sql_file_sha256(sorted(SQL_DIR.rglob("*.sql")))
+            if dict(recorded_hashes) != current_hashes:
+                missing_f = sorted(set(current_hashes) - set(recorded_hashes))
+                extra_f = sorted(set(recorded_hashes) - set(current_hashes))
+                changed_f = sorted(
+                    k
+                    for k in set(current_hashes) & set(recorded_hashes)
+                    if recorded_hashes[k] != current_hashes[k]
+                )
+                errors.append(
+                    "sql_file_sha256 drifted from current sql/**/*.sql "
+                    f"(missing={missing_f}, extra={extra_f}, changed={changed_f})"
+                )
+    elif require_current_counts:
+        errors.append("Missing sql_file_sha256 freshness manifest in receipt.")
     return errors
 
 
@@ -155,12 +177,13 @@ def build_receipt_payload(
     project_id: str = "showcase-project",
     commit_sha: str | None = None,
 ) -> dict[str, object]:
-    """Merge live BigQuery measurements with offline-recomputed bootstrap counts and git commit SHA."""
+    """Merge live BigQuery measurements with offline-recomputed bootstrap counts, SQL hashes, and git SHA."""
     out = dict(live_capture)
     raw_boot = out.get("bootstrap_gold_mode")
     boot = dict(raw_boot) if isinstance(raw_boot, Mapping) else {}
     boot.update(compute_offline_bootstrap_counts(project_id=project_id))
     out["bootstrap_gold_mode"] = boot
+    out["sql_file_sha256"] = compute_sql_file_sha256(sorted(SQL_DIR.rglob("*.sql")))
     out["git_commit_sha"] = commit_sha or current_git_commit_sha()
     return out
 

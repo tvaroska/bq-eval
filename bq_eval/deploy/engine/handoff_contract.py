@@ -15,6 +15,7 @@ from bq_eval.core.contract.handoff import (
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
 )
+from bq_eval.deploy.contract.bootstrap import DeploySettings
 from bq_eval.deploy.engine.silver_deploy import extract_top_level_select_aliases
 
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -35,6 +36,23 @@ _CREATE_MODEL_RE = re.compile(r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?MODEL\b")
 _FORBIDDEN_HUB_EVAL_RESULTS_RE = re.compile(r"\bEVAL_RESULTS\b")
 _FORBIDDEN_HUB_SME_LABELS_RE = re.compile(r"\bSME_LABELS\b")
 _FORBIDDEN_HUB_BQ_JOBS_RE = re.compile(r"\bBQ_QUERY_JOBS\b")
+
+OUTWARD_CONTRACT_VIEWS: tuple[str, ...] = (
+    "v_capacity_hourly_burndown_export",
+    "v_optimizer_gold_export",
+    "v_gold_worm_snapshot_candidates",
+    "v_app_risk_governance",
+    "v_lob_model_lifecycle_export",
+)
+_OUTWARD_VIEWS_BY_MODE: dict[str, tuple[str, ...]] = {
+    "gold": OUTWARD_CONTRACT_VIEWS,
+    "regional-eval": ("v_optimizer_gold_export", "v_gold_worm_snapshot_candidates"),
+    "gold-hub": (
+        "v_capacity_hourly_burndown_export",
+        "v_app_risk_governance",
+        "v_lob_model_lifecycle_export",
+    ),
+}
 
 
 def _split_top_level_commas(body: str) -> list[str]:
@@ -292,7 +310,7 @@ def _check_writers_and_views(
             expected_verdict_cols = [
                 c.name
                 for c in schemas.get("gold_handoff_eval_verdicts", ())
-                if c.name not in HANDOFF_PROVENANCE_COLUMNS
+                if c.name not in {"window_from_time", "window_to_time"}
             ]
             if extract_top_level_select_aliases(stmt) != expected_verdict_cols:
                 errs.append(
@@ -339,34 +357,128 @@ def validate_handoff_contracts(
     return total_cols, errs
 
 
+def load_outward_view_schemas(
+    sql_dir: Path,
+) -> tuple[dict[str, tuple[HandoffColumnSpec, ...]], list[str]]:
+    """Load and validate all `sql/core/schema/outward/*.json` outward contract files."""
+    outward_dir = sql_dir / "core" / "schema" / "outward"
+    if not outward_dir.is_dir():
+        return {}, [f"Missing outward view contract directory: {outward_dir}"]
+    actual = {p.stem for p in outward_dir.glob("*.json")}
+    expected = set(OUTWARD_CONTRACT_VIEWS)
+    errs: list[str] = []
+    if actual != expected:
+        errs.append(
+            f"sql/core/schema/outward/ mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
+        )
+    schemas: dict[str, tuple[HandoffColumnSpec, ...]] = {}
+    for vname in OUTWARD_CONTRACT_VIEWS:
+        path = outward_dir / f"{vname}.json"
+        if not path.is_file():
+            continue
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list) or not raw:
+            errs.append(f"sql/core/schema/outward/{vname}.json must be a non-empty JSON list")
+            continue
+        specs: list[HandoffColumnSpec] = []
+        seen: set[str] = set()
+        for item in raw:
+            spec, col_errs = _validate_one_column(vname, item, seen)
+            errs.extend(col_errs)
+            if spec is not None:
+                specs.append(spec)
+        schemas[vname] = tuple(specs)
+    return schemas, errs
+
+
+def validate_outward_view_contracts(
+    sql_dir: Path,
+    gold_stmts: Sequence[tuple[str, str]],
+    *,
+    mode: str,
+) -> tuple[int, list[str]]:
+    """Verify exact projection-column parity for versioned outward views against JSON contracts."""
+    schemas, errs = load_outward_view_schemas(sql_dir)
+    total_cols = sum(len(cols) for cols in schemas.values())
+    if not schemas:
+        return total_cols, errs
+    found_views: dict[str, tuple[str, list[str]]] = {}
+    for label, stmt in gold_stmts:
+        vm = _VIEW_NAME_RE.match(stmt)
+        if vm is None:
+            continue
+        vshort = vm.group(1).rsplit(".", 1)[-1].lower()
+        if vshort in schemas:
+            found_views[vshort] = (label, extract_top_level_select_aliases(stmt))
+    required = _OUTWARD_VIEWS_BY_MODE.get(mode, ())
+    for vname in required:
+        if vname not in found_views:
+            errs.append(f"Mode {mode!r} missing required outward contract view `{vname}`")
+    for vname, (label, actual_cols) in sorted(found_views.items()):
+        expected_cols = [c.name for c in schemas[vname]]
+        if actual_cols != expected_cols:
+            errs.append(
+                f"{label}: outward contract view {vname} drifted from sql/core/schema/outward/{vname}.json "
+                f"(extra={sorted(set(actual_cols) - set(expected_cols))}, "
+                f"missing={sorted(set(expected_cols) - set(actual_cols))})"
+            )
+    return total_cols, errs
+
+
 def hub_relation_overrides(hub_mode: bool) -> dict[str, str]:
-    """Return relation placeholders routing verdicts, SME labels, and BQ jobs by topology."""
+    """Return relation placeholders routing regional open/eval sources vs Hub hand-off tables."""
+    ho = "${PROJECT_ID}.${GOLD_HANDOFF_DATASET}"
     if hub_mode:
         return {
-            "VERDICTS_SOURCE_RELATION": "${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_eval_verdicts",
-            "SME_LABELS_RELATION": "${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_sme_labels",
-            "BQ_QUERY_JOBS_RELATION": "${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_bq_query_jobs",
+            "VERDICTS_SOURCE_RELATION": f"{ho}.gold_handoff_eval_verdicts",
+            "VERDICTS_SOURCE_REGION_EXPR": "source_region",
+            "SME_LABELS_RELATION": f"{ho}.gold_handoff_sme_labels",
+            "SME_LABELS_SOURCE_REGION_EXPR": "source_region",
+            "BQ_QUERY_JOBS_RELATION": f"{ho}.gold_handoff_bq_query_jobs",
+            "BQ_QUERY_JOBS_EFFECTIVE_RELATION": f"{ho}.gold_handoff_bq_query_jobs",
+            "TRACE_WATERFALL_SOURCE": f"`{ho}.gold_handoff_open_waterfall`",
+            "STAGED_OPEN_KPI_RELATION": f"{ho}.gold_handoff_open_kpi",
+            "REQUEST_RECONCILIATION_RELATION": f"{ho}.gold_handoff_request_reconciliation",
+            "NUDGE_EVENTS_SOURCE": f"`{ho}.gold_handoff_nudge_events`",
+            "TRACE_EFF_TIER_RELATION": "agent_eval.v_hub_app_effective_risk_tier",
+            "BURST_METRICS_RELATION": f"{ho}.gold_handoff_burst_metrics_1m",
+            "APP_REGISTRY_RELATION": f"{ho}.gold_handoff_app_registry",
+            "APP_REGISTRY_SOURCE_REGION_EXPR": "source_region",
+            "HANDOFF_SOURCE_REGION_EXPR": "source_region",
+            "CAPACITY_POOLS_RELATION": f"{ho}.gold_handoff_capacity_pools",
+            "CAPACITY_ALLOCATIONS_RELATION": f"{ho}.gold_handoff_capacity_allocations",
+            "ALLOWED_MODELS_RELATION": f"{ho}.gold_handoff_allowed_models",
+            "WORKLOAD_THRESHOLDS_RELATION": f"{ho}.gold_handoff_workload_thresholds",
         }
     return {
         "VERDICTS_SOURCE_RELATION": "agent_eval.eval_results",
+        "VERDICTS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
         "SME_LABELS_RELATION": "agent_eval.sme_labels",
+        "SME_LABELS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
         "BQ_QUERY_JOBS_RELATION": "agent_eval.bq_query_jobs",
+        "BQ_QUERY_JOBS_EFFECTIVE_RELATION": "agent_eval.v_regional_bq_query_jobs",
+        "TRACE_WATERFALL_SOURCE": (
+            "`agent_eval.gold_trace_waterfall`("
+            "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), "
+            "CURRENT_TIMESTAMP())"
+        ),
+        "STAGED_OPEN_KPI_RELATION": "agent_eval.gold_staged_open_kpi",
+        "REQUEST_RECONCILIATION_RELATION": "agent_eval.v_regional_inference_request_reconciliation",
+        "NUDGE_EVENTS_SOURCE": (
+            "`${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`("
+            "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), "
+            "CURRENT_TIMESTAMP())"
+        ),
+        "TRACE_EFF_TIER_RELATION": "agent_eval.v_regional_app_effective_risk_tier",
+        "BURST_METRICS_RELATION": "${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m",
+        "APP_REGISTRY_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry",
+        "APP_REGISTRY_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
+        "HANDOFF_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
+        "CAPACITY_POOLS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools",
+        "CAPACITY_ALLOCATIONS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations",
+        "ALLOWED_MODELS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models",
+        "WORKLOAD_THRESHOLDS_RELATION": "agent_eval.workload_thresholds",
     }
-
-
-def should_include_gold_hub_statement(rel_name: str, stmt: str) -> bool:
-    """Return True when a Gold SQL statement belongs in isolated `gold-hub` mode."""
-    upper = stmt.upper()
-    if rel_name == "core/ddl.sql":
-        return not (
-            upper.startswith(("CREATE TABLE", "ALTER TABLE"))
-            and (".SME_LABELS`" in upper or ".BQ_QUERY_JOBS`" in upper)
-        )
-    if rel_name == "core/step2_stateless_eval.sql":
-        return upper.startswith(("CREATE TABLE", "ALTER TABLE", "MERGE INTO"))
-    if rel_name == "core/step3_saved_results.sql":
-        return not upper.startswith(("CREATE TABLE", "ALTER TABLE"))
-    return True
 
 
 def check_gold_hub_statement_safety(label: str, stmt: str) -> list[str]:
@@ -396,4 +508,70 @@ def check_gold_hub_statement_safety(label: str, stmt: str) -> list[str]:
         errs.append(
             f"{label}: gold-hub views must read gold_handoff_bq_query_jobs, not bq_query_jobs"
         )
+    return errs
+
+
+_CREATE_OBJ_RE = re.compile(
+    r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:EXTERNAL\s+)?"
+    r"(?:TABLE\s+FUNCTION|TABLE|VIEW|PROCEDURE|FUNCTION|MODEL)\s+"
+    r"(?:IF\s+NOT\s+EXISTS\s+)?`([a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)`"
+)
+_THREE_PART_REF_RE = re.compile(r"`([a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)`")
+_WITH_CONN_RE = re.compile(
+    r"(?is)\bWITH\s+CONNECTION\s+`([a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)`"
+)
+_LINE_COMMENT_RE = re.compile(r"(?:--[^\n]*|#[^\n]*)")
+_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+
+
+def _strip_comments_and_literals(sql: str) -> str:
+    no_block = _BLOCK_COMMENT_RE.sub(" ", sql)
+    no_line = _LINE_COMMENT_RE.sub(" ", no_block)
+    return _strip_single_quoted_literals(no_line)
+
+
+def _qualify_external_table(project_id: str, dataset_or_path: str, table_id: str) -> str:
+    cleaned = dataset_or_path.strip()
+    if "." in cleaned:
+        return f"{cleaned}.{table_id}".lower()
+    return f"{project_id}.{cleaned}.{table_id}".lower()
+
+
+def validate_mode_dependency_closure(
+    stmts: Sequence[tuple[str, str]],
+    settings: DeploySettings,
+) -> list[str]:
+    """Verify every referenced 3-part BigQuery object is created earlier in `stmts` or is a declared external input."""
+    proj = settings.project_id.lower()
+    external_allowed: set[str] = set()
+    if settings.mode != "gold-hub":
+        external_allowed.update(
+            {
+                _qualify_external_table(proj, settings.traces_dataset_id, "_AllSpans"),
+                _qualify_external_table(proj, settings.logs_dataset_id, "_AllLogs"),
+                _qualify_external_table(
+                    proj, settings.platform_traces_dataset_id, settings.platform_traces_table_id
+                ),
+                _qualify_external_table(
+                    proj, settings.platform_logs_dataset_id, settings.platform_logs_table_id
+                ),
+                f"{proj}.{settings.connection_id}".lower(),
+            }
+        )
+    created: set[str] = set()
+    errs: list[str] = []
+    for label, stmt in stmts:
+        cleaned = _strip_comments_and_literals(stmt).strip()
+        create_m = _CREATE_OBJ_RE.match(cleaned)
+        created_obj = create_m.group(1).lower() if create_m is not None else None
+        scan_region = cleaned[create_m.end() :] if create_m is not None else cleaned
+        scan_region = _WITH_CONN_RE.sub(" ", scan_region)
+        for ref_m in _THREE_PART_REF_RE.finditer(scan_region):
+            ref = ref_m.group(1).lower()
+            if ref not in created and ref not in external_allowed:
+                errs.append(
+                    f"{label}: mode={settings.mode!r} references undeclared or out-of-order object `{ref}`"
+                )
+        if created_obj is not None:
+            created.add(created_obj)
     return errs

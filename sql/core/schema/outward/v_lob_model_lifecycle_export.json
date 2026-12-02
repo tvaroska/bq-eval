@@ -1,0 +1,14 @@
+[
+  {"name": "business_unit", "type": "STRING", "mode": "REQUIRED", "description": "Owning line of business or business unit from app_registry or waterfall fallback."},
+  {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Canonical registered application identifier invoking the model."},
+  {"name": "risk_tier", "type": "STRING", "mode": "REQUIRED", "description": "Assigned Model Risk Management tier (RL-1 through RL-5)."},
+  {"name": "model_name", "type": "STRING", "mode": "REQUIRED", "description": "Observed model identifier executed in the waterfall."},
+  {"name": "provider", "type": "STRING", "mode": "NULLABLE", "description": "Model provider family: google, anthropic, or self_hosted."},
+  {"name": "lifecycle_track", "type": "STRING", "mode": "REQUIRED", "description": "Authoritative model lifecycle tier from allowed_models or pricing catalog."},
+  {"name": "eol_date", "type": "DATE", "mode": "NULLABLE", "description": "Scheduled end-of-life deprecation date from allowed_models if set."},
+  {"name": "migration_target_model", "type": "STRING", "mode": "NULLABLE", "description": "Recommended migration target model from allowed_models policy."},
+  {"name": "zdr_allowed", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when Zero Data Retention policy is enabled for this model."},
+  {"name": "call_count", "type": "INT64", "mode": "REQUIRED", "description": "Total model-call spans observed for this LOB/app/model tuple."},
+  {"name": "weighted_burndown_tokens", "type": "FLOAT64", "mode": "NULLABLE", "description": "Total GSU-weighted burndown tokens consumed by this LOB/app/model tuple."},
+  {"name": "total_cost_usd", "type": "FLOAT64", "mode": "NULLABLE", "description": "Total USD spend for this tuple, or NULL if any contributing span is unpriced."}
+]

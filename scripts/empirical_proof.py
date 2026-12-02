@@ -17,24 +17,30 @@ from pydantic import BaseModel, ConfigDict
 
 from bq_eval.core.contract.otel import LONG_CONTEXT_THRESHOLD_TOKENS, OTelGenAISpanRecord
 from bq_eval.core.contract.pricing import normalize_model_name
-from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
-from bq_eval.core.contract.types import NonNegFloat
-from bq_eval.core.engine.calibration import (
-    compute_binary_cutpoint_agreement,
-    compute_gwet_ac2,
+from bq_eval.core.contract.results import BqQueryCostRow
+from bq_eval.core.contract.sme import (
+    BlindHumanLabelRow as BlindHumanLabelRow,
 )
+from bq_eval.core.contract.sme import (
+    DualHumanCalibrationReport as DualHumanCalibrationReport,
+)
+from bq_eval.core.contract.types import NonNegFloat
 from bq_eval.core.engine.cost import compute_span_burndown_tokens, compute_span_cost_usd
+from bq_eval.core.engine.sme_kit import (
+    HUMAN_RATER_ALLOW_RE as HUMAN_RATER_ALLOW_RE,
+)
+from bq_eval.core.engine.sme_kit import (
+    validate_blind_dual_human_labels as validate_blind_dual_human_labels,
+)
+from bq_eval.core.engine.sme_kit import (
+    validate_human_rater_id as validate_human_rater_id,
+)
 
 BYTES_PER_TIB: float = float(1024**4)
 MS_PER_HOUR: float = 3_600_000.0
 BQ_ON_DEMAND_USD_PER_TIB: float = 6.25
 BQ_SLOT_HOUR_USD: float = 0.04
 
-HUMAN_RATER_ALLOW_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_.-]{2,63}$")
-_SYNTHETIC_RATER_TOKEN_RE = re.compile(
-    r"(?:^|[_.-])(?:llm|gemini|argon|flash|claude|gpt|synthetic|autorater|judge|bot|model|ai)(?:$|[_.-]|\d)",
-    re.IGNORECASE,
-)
 _REGION_RE = re.compile(r"^[a-z0-9-]{2,32}$")
 _IDENT_RE = re.compile(r"^[a-zA-Z0-9_-]{2,64}$")
 
@@ -50,32 +56,6 @@ class WageSensitivityPoint(BaseModel):
     bq_query_cost_per_verified_outcome_usd: NonNegFloat
     human_escalation_cost_per_verified_outcome_usd: NonNegFloat
     fully_loaded_cpvo_usd: NonNegFloat
-
-
-@dataclass(frozen=True)
-class BlindHumanLabelRow:
-    """Single blind human SME annotation row for dual-rater calibration."""
-
-    trace_id: str
-    rater_id: str
-    human_ordinal_score: int
-    judge_ordinal_score: int
-    blind_to_judge: bool = True
-    passing_score: int = 3
-
-
-@dataclass(frozen=True)
-class DualHumanCalibrationReport:
-    """Validated dual-human blind SME calibration summary (`N >= 100`, `>= 2` raters/case)."""
-
-    trace_count: int
-    distinct_raters: int
-    human_vs_human_ac2: float
-    human_vs_llm_ac2: float
-    confusion_matrix: ConfusionMatrix
-    human_pass_rate: float
-    judge_pass_rate: float
-    binary_cutpoint_agreement: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -183,102 +163,6 @@ def build_information_schema_jobs_sync_sql(
         f"WHEN NOT MATCHED THEN\n"
         f"  INSERT (job_id, apphub_application_id, outcome_id, total_bytes_billed, total_slot_ms, pricing_mode, query_cost_usd, created_at)\n"
         f"  VALUES (src.job_id, src.apphub_application_id, src.outcome_id, src.total_bytes_billed, src.total_slot_ms, src.pricing_mode, src.query_cost_usd, src.created_at);\n"
-    )
-
-
-def validate_human_rater_id(rater_id: str) -> str:
-    """Validate that `rater_id` matches the human identifier format and carries no synthetic tokens (`T-16`)."""
-    cleaned = rater_id.strip()
-    if not HUMAN_RATER_ALLOW_RE.fullmatch(cleaned) or _SYNTHETIC_RATER_TOKEN_RE.search(cleaned):
-        raise ValueError(
-            f"Rater ID {rater_id!r} looks non-human/synthetic or invalid; blind human SME IDs required."
-        )
-    return cleaned
-
-
-def _validate_strict_ordinal_score(value: object, field_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= 4):
-        raise ValueError(f"{field_name} must be an integer in 1..4 (got {value!r}).")
-    return value
-
-
-def _group_and_validate_blind_rows(
-    rows: Sequence[BlindHumanLabelRow],
-) -> tuple[dict[str, list[BlindHumanLabelRow]], set[str]]:
-    by_trace: dict[str, list[BlindHumanLabelRow]] = {}
-    all_raters: set[str] = set()
-    for row in rows:
-        if not row.blind_to_judge:
-            raise ValueError(
-                f"Trace {row.trace_id!r} rater {row.rater_id!r} was not blind to judge."
-            )
-        clean_rater = validate_human_rater_id(row.rater_id)
-        _validate_strict_ordinal_score(row.human_ordinal_score, "human_ordinal_score")
-        _validate_strict_ordinal_score(row.judge_ordinal_score, "judge_ordinal_score")
-        by_trace.setdefault(row.trace_id, []).append(row)
-        all_raters.add(clean_rater)
-    return by_trace, all_raters
-
-
-def validate_blind_dual_human_labels(
-    rows: Sequence[BlindHumanLabelRow],
-    *,
-    min_cases: int = 100,
-    min_raters_per_case: int = 2,
-    passing_score: int = 3,
-) -> DualHumanCalibrationReport:
-    """Validate blind dual-human SME calibration panels (`N >= 100`, `>= 2` human raters/case)."""
-    if min_cases < 1 or min_raters_per_case < 2:
-        raise ValueError("min_cases must be >= 1 and min_raters_per_case must be >= 2.")
-
-    by_trace, all_raters = _group_and_validate_blind_rows(rows)
-    if len(by_trace) < min_cases:
-        raise ValueError(
-            f"Dual-human SME panel has {len(by_trace)} traces; required >= {min_cases}."
-        )
-
-    h_h_pairs: list[tuple[int, int]] = []
-    h_llm_pairs: list[tuple[int, int]] = []
-    counts = {"tp": 0, "fn": 0, "tn": 0, "fp": 0}
-
-    for trace_id, trace_rows in sorted(by_trace.items()):
-        raters = {r.rater_id for r in trace_rows}
-        if len(raters) < min_raters_per_case:
-            raise ValueError(
-                f"Trace {trace_id!r} has only {len(raters)} distinct blind human raters "
-                f"(required >= {min_raters_per_case})."
-            )
-        ordered = sorted(trace_rows, key=lambda r: r.rater_id)
-        h_h_pairs.append((ordered[0].human_ordinal_score, ordered[1].human_ordinal_score))
-
-        # Conservative lower-half consensus on ties keeps regulated MRM fail-closed.
-        consensus_score = sorted(r.human_ordinal_score for r in ordered)[(len(ordered) - 1) // 2]
-        judge_score = ordered[0].judge_ordinal_score
-        h_llm_pairs.append((consensus_score, judge_score))
-
-        cell = (
-            ("tp" if judge_score >= passing_score else "fn")
-            if consensus_score >= passing_score
-            else ("fp" if judge_score >= passing_score else "tn")
-        )
-        counts[cell] += 1
-
-    total = len(by_trace)
-    consensus_scores = [a for a, _ in h_llm_pairs]
-    judge_scores = [b for _, b in h_llm_pairs]
-    return DualHumanCalibrationReport(
-        trace_count=total,
-        distinct_raters=len(all_raters),
-        human_vs_human_ac2=compute_gwet_ac2([a for a, _ in h_h_pairs], [b for _, b in h_h_pairs]),
-        human_vs_llm_ac2=compute_gwet_ac2(consensus_scores, judge_scores),
-        confusion_matrix=ConfusionMatrix(**counts),
-        human_pass_rate=(counts["tp"] + counts["fn"]) / total,
-        judge_pass_rate=(counts["tp"] + counts["fp"]) / total,
-        binary_cutpoint_agreement=compute_binary_cutpoint_agreement(
-            consensus_scores,
-            judge_scores,
-            passing_score=passing_score,
-        ),
     )
 
 

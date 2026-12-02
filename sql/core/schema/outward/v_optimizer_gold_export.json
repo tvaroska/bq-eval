@@ -1,0 +1,17 @@
+[
+  {"name": "eval_run_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluation run identifier grouping optimizer candidate trajectories."},
+  {"name": "candidate_id", "type": "STRING", "mode": "REQUIRED", "description": "Candidate variant, skill SHA-256, or application identifier under optimization."},
+  {"name": "optimizer_mode", "type": "STRING", "mode": "REQUIRED", "description": "Execution mode: OFFLINE_SWEEP, LIVE_SHADOW_AB, or CI_ONLY."},
+  {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Canonical registered application identifier evaluated by the optimizer."},
+  {"name": "skill_sha256", "type": "STRING", "mode": "NULLABLE", "description": "Evaluated skill artifact SHA-256 digest from Silver trace metadata."},
+  {"name": "protected_block_sha256", "type": "STRING", "mode": "NULLABLE", "description": "Evaluated compliance protected-block SHA-256 digest checked against skill_registry."},
+  {"name": "protected_block_verified", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE when every trace for this candidate passed authoritative skill_registry compliance gates."},
+  {"name": "mounted_skills", "type": "JSON", "mode": "NULLABLE", "description": "Structured JSON manifest of mounted skill definitions for this candidate."},
+  {"name": "eval_split", "type": "STRING", "mode": "REQUIRED", "description": "Dataset split label: train, holdout, or unspecified."},
+  {"name": "split_disjoint_verified", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when zero case_id values overlap between train and holdout splits in eval_run_id."},
+  {"name": "nudge_id", "type": "STRING", "mode": "NULLABLE", "description": "Earliest associated nudge identifier observed on candidate traces."},
+  {"name": "ci_only_pareto_score", "type": "FLOAT64", "mode": "NULLABLE", "description": "Deterministic Rule-0 pass-rate Pareto proxy score for CI_ONLY filtering."},
+  {"name": "calibrated_holdout_pass_rate", "type": "FLOAT64", "mode": "NULLABLE", "description": "Optional calibrated holdout pass rate populated only from SME-calibrated production evaluations."},
+  {"name": "min_cache_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Maximum minimum-prefix-cache token floor across models used by this candidate."},
+  {"name": "passes_prefix_cache_floor", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE when all candidate traces satisfy the model prefix-cache floor requirement."}
+]

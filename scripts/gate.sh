@@ -65,6 +65,8 @@ if [[ $# -eq 0 ]]; then
   uv run --no-sync python -m bq_eval.runner.engine.loader --manifest tests/fixtures/silver/manifest.json --max-seconds 5.0 > "${RUN_TMP}/loader.json"
   grep -q '"span_count"' "${RUN_TMP}/loader.json"
   printf '{"apphub_application_id":"kyc-app","final_response":"ok","judge_ordinal_score":4,"retrieved_context":"ctx","trace_id":"tr-1","user_prompt":"verify"}\n' > "${RUN_TMP}/sme_seed.jsonl"
+  uv run --no-sync bq-eval sme-kit export --traces-jsonl "${RUN_TMP}/sme_seed.jsonl" --out-dir "${RUN_TMP}/sme_pkg_pack" --sealed-key-out "${RUN_TMP}/sme_pkg_key.json" --min-cases 1 > "${RUN_TMP}/sme_pkg_export.json"
+  grep -q '"sealed_key_sha256"' "${RUN_TMP}/sme_pkg_export.json" && test -s "${RUN_TMP}/sme_pkg_key.json"
   uv run --no-sync python scripts/blind_sme_kit.py export --traces-jsonl "${RUN_TMP}/sme_seed.jsonl" --out-dir "${RUN_TMP}/blind_pack" --sealed-key-out "${RUN_TMP}/sealed_key.json" --min-cases 1 > "${RUN_TMP}/blind_export.json"
   grep -q '"sealed_key_sha256"' "${RUN_TMP}/blind_export.json" && test -s "${RUN_TMP}/sealed_key.json"
   uv run --no-sync python examples/run_showcase_demo.py > "${RUN_TMP}/showcase.out"

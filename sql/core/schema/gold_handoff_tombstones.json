@@ -1,0 +1,9 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier that emitted the tombstone."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the staging window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the staging window."},
+  {"name": "entity_type", "type": "STRING", "mode": "REQUIRED", "description": "Tombstoned hand-off entity kind: outcome or trace."},
+  {"name": "entity_id", "type": "STRING", "mode": "REQUIRED", "description": "Identifier (outcome_id or trace_id) removed or superseded on the region."},
+  {"name": "reason", "type": "STRING", "mode": "REQUIRED", "description": "Reason the entity was tombstoned (linked_or_replaced or removed)."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when the regional staging procedure recorded the tombstone."}
+]

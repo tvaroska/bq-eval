@@ -1,6 +1,6 @@
--- Gold Split-SA Open Staging (`ADR-048`, `ADR-049`): Zero-`JSON` Scheduled Open KPI Tables.
+-- Gold Split-SA Open Staging & Open Hand-Off Publisher (`ADR-048`, `ADR-049`, `ADR-056`).
 -- Strict open-only boundary: reads ONLY `silver_open`, `silver_ref`, and `agent_eval` (zero restricted datasets).
--- All staged tables use scalar columns only (zero `JSON`) to unlock BigQuery Query Cache, BI Engine, and `JOB_CREATION_OPTIONAL`.
+-- All staged tables use scalar columns only (zero `JSON`) to unlock Query Cache, BI Engine, and Parquet hand-off.
 
 CREATE TABLE IF NOT EXISTS `agent_eval.gold_staged_open_waterfall` (
   trace_id STRING NOT NULL,
@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS `agent_eval.gold_staged_open_waterfall` (
   skill_id STRING,
   skill_version STRING,
   session_id STRING,
+  turn_index INT64,
   start_time TIMESTAMP NOT NULL,
   end_time TIMESTAMP,
   receive_time TIMESTAMP,
@@ -64,6 +65,9 @@ CLUSTER BY apphub_application_id, outcome_id, trace_id, span_kind
 OPTIONS (
   description = 'Zero-JSON scheduled Open-SA trace waterfall staging for BI Engine and Query Cache.'
 );
+
+ALTER TABLE `agent_eval.gold_staged_open_waterfall`
+  ADD COLUMN IF NOT EXISTS turn_index INT64;
 
 CREATE TABLE IF NOT EXISTS `agent_eval.gold_staged_open_kpi` (
   usage_hour TIMESTAMP NOT NULL,
@@ -111,14 +115,13 @@ BEGIN
   DECLARE v_window_end TIMESTAMP DEFAULT TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE);
   DECLARE v_hour_end TIMESTAMP DEFAULT TIMESTAMP_ADD(TIMESTAMP_TRUNC(v_window_end, HOUR), INTERVAL 1 HOUR);
 
-  -- Evaluate parameterized open waterfall once into a session TEMP TABLE before populating both staged tables.
   CREATE OR REPLACE TEMP TABLE _tmp_open_waterfall AS
   SELECT
     trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
     service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
     tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
     request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-    session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+    session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
     input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
     output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
     weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
@@ -126,8 +129,21 @@ BEGIN
     thought_signature_present, tool_definitions_sha256
   FROM `agent_eval.gold_trace_waterfall`(p_from_time, p_to_time);
 
+  CREATE OR REPLACE TEMP TABLE _tmp_open_req_rec AS
+  SELECT
+    usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count,
+    caller_retry_count, gateway_failover_attempts, inferred_ambiguous_count, otel_429_count,
+    server_429_count, otel_total_tokens, server_total_tokens, token_drift_pct,
+    pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count, reconciliation_status
+  FROM `agent_eval.gold_inference_request_reconciliation`(p_from_time, p_to_time);
+
+  CREATE OR REPLACE TEMP TABLE _tmp_open_nudges AS
+  SELECT
+    event_id, trace_owner_app_id, nudge_id, event_type, feedback_reason, event_time
+  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(p_from_time, p_to_time)
+  WHERE nudge_id IS NOT NULL;
+
   BEGIN TRANSACTION;
-    -- Scope deletion to traces emitted by this window across the read margin so straddling child spans never duplicate or drop.
     DELETE FROM `agent_eval.gold_staged_open_waterfall`
     WHERE start_time >= p_from_time
       AND start_time < v_window_end
@@ -138,7 +154,7 @@ BEGIN
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
       tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
       request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-      session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
       weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
@@ -150,7 +166,40 @@ BEGIN
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
       tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
       request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-      session_id, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
+      output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
+      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
+      thought_signature_present, tool_definitions_sha256, v_now AS staged_at
+    FROM _tmp_open_waterfall;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_open_waterfall`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND start_time >= p_from_time
+      AND start_time < v_window_end
+      AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_open_waterfall);
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_open_waterfall` (
+      source_region, window_from_time, window_to_time,
+      trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
+      service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
+      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
+      output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
+      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
+      thought_signature_present, tool_definitions_sha256, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
+      service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
+      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
       weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
@@ -203,23 +252,69 @@ BEGIN
     WHERE w.start_time >= v_hour_start AND w.start_time < v_hour_end
       AND w.model_name IS NOT NULL
       AND w.model_name != 'none'
-    GROUP BY
-      usage_hour,
-      timestamp,
-      w.apphub_application_id,
-      w.model_name,
-      w.finops_traffic_type,
-      w.serving_traffic_type;
+    GROUP BY usage_hour, timestamp, w.apphub_application_id, w.model_name, w.finops_traffic_type, w.serving_traffic_type;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_open_kpi`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND usage_hour >= v_hour_start AND usage_hour < v_hour_end;
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_open_kpi` (
+      source_region, window_from_time, window_to_time,
+      usage_hour, timestamp, apphub_application_id, tenant, model_name, model,
+      finops_traffic_type, serving_traffic_type, distinct_traces, span_count,
+      ok_span_count, error_span_count, http_429_count, spillover_span_count,
+      input_tokens, cached_input_tokens, cached_tokens, cache_write_5m_tokens,
+      cache_write_1h_tokens, uncached_input_tokens, output_tokens, thinking_tokens,
+      thoughts_tokens, long_context_cliff_spans, weighted_burndown_tokens,
+      precomputed_weighted_burndown_tokens, total_cost_usd, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      usage_hour, timestamp, apphub_application_id, tenant, model_name, model,
+      finops_traffic_type, serving_traffic_type, distinct_traces, span_count,
+      ok_span_count, error_span_count, http_429_count, spillover_span_count,
+      input_tokens, cached_input_tokens, cached_tokens, cache_write_5m_tokens,
+      cache_write_1h_tokens, uncached_input_tokens, output_tokens, thinking_tokens,
+      thoughts_tokens, long_context_cliff_spans, weighted_burndown_tokens,
+      precomputed_weighted_burndown_tokens, total_cost_usd, v_now AS staged_at
+    FROM `agent_eval.gold_staged_open_kpi`
+    WHERE usage_hour >= v_hour_start AND usage_hour < v_hour_end;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_request_reconciliation`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND usage_hour >= v_hour_start AND usage_hour < v_hour_end;
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_request_reconciliation` (
+      source_region, window_from_time, window_to_time,
+      usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count,
+      caller_retry_count, gateway_failover_attempts, inferred_ambiguous_count, otel_429_count,
+      server_429_count, otel_total_tokens, server_total_tokens, token_drift_pct,
+      pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count,
+      reconciliation_status, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count,
+      caller_retry_count, gateway_failover_attempts, inferred_ambiguous_count, otel_429_count,
+      server_429_count, otel_total_tokens, server_total_tokens, token_drift_pct,
+      pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count,
+      reconciliation_status, v_now AS staged_at
+    FROM _tmp_open_req_rec;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_nudge_events`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND (
+        (event_time >= p_from_time AND event_time < p_to_time)
+        OR event_id IN (SELECT DISTINCT event_id FROM _tmp_open_nudges)
+      );
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_nudge_events` (
+      source_region, window_from_time, window_to_time,
+      event_id, trace_owner_app_id, nudge_id, event_type, feedback_reason, event_time, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      event_id, trace_owner_app_id, nudge_id, event_type, feedback_reason, event_time, v_now AS staged_at
+    FROM _tmp_open_nudges;
   COMMIT TRANSACTION;
 END;
-
-CREATE OR REPLACE VIEW `agent_eval.v_staged_capacity_hourly_burndown_export` AS
-SELECT
-  usage_hour, timestamp, apphub_application_id, tenant, model_name, model,
-  finops_traffic_type, serving_traffic_type, distinct_traces, span_count,
-  ok_span_count, error_span_count, http_429_count, spillover_span_count,
-  input_tokens, cached_input_tokens, cached_tokens, cache_write_5m_tokens,
-  cache_write_1h_tokens, uncached_input_tokens, output_tokens, thinking_tokens,
-  thoughts_tokens, long_context_cliff_spans, weighted_burndown_tokens,
-  precomputed_weighted_burndown_tokens, total_cost_usd
-FROM `agent_eval.gold_staged_open_kpi`;

@@ -34,46 +34,6 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
     SELECT trace_id, apphub_application_id, business_unit, source_mode, rule0_pass
     FROM `agent_eval.gold_trace_sql_evaluation`(from_time, to_time)
   ),
-  dot AS (
-    SELECT outcome_id, trace_id, LOGICAL_AND(ev_ok) AS ev_ok FROM (
-      SELECT outcome_id, trace_id, TRUE AS ev_ok
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(from_time, to_time)
-      WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
-      UNION ALL
-      SELECT outcome_id, trace_id, TRUE AS ev_ok
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(from_time, to_time)
-      WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
-      UNION ALL
-      SELECT outcome_id, trace_id, TRUE AS ev_ok
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(from_time, to_time)
-      WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
-      UNION ALL
-      SELECT
-        outcome_id,
-        trace_id,
-        NOT (
-          event_type IN ('outcome.closed', 'gen_ai.evaluation.result')
-          AND JSON_VALUE(labels, '$.evaluation_score_label') IS NOT NULL
-          AND LOWER(JSON_VALUE(labels, '$.evaluation_score_label')) NOT IN ('true', 'verified', 'pass')
-        ) AS ev_ok
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(from_time, to_time)
-      WHERE outcome_id IS NOT NULL
-    )
-    GROUP BY 1, 2
-  ),
-  otg AS (
-    SELECT
-      d.outcome_id,
-      COUNTIF(d.trace_id IS NOT NULL) AS mtc,
-      COALESCE(LOGICAL_AND(IF(d.trace_id IS NOT NULL, COALESCE(t.rule0_pass, FALSE), NULL)), FALSE) AS ar0,
-      COALESCE(LOGICAL_AND(d.ev_ok), TRUE) AS ev_ok,
-      MAX(t.source_mode) AS sm,
-      MAX(t.apphub_application_id) AS fo,
-      MAX(t.business_unit) AS fbu
-    FROM dot AS d
-    LEFT JOIN te AS t ON d.trace_id IS NOT NULL AND d.trace_id = t.trace_id
-    GROUP BY d.outcome_id
-  ),
   ols AS (
     SELECT
       primary_outcome_id,
@@ -97,7 +57,26 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
         OVER (PARTITION BY w0.outcome_id) AS pest
     FROM (
       SELECT
-        w.*,
+        w.trace_id,
+        w.span_id,
+        w.parent_span_id,
+        w.apphub_application_id,
+        w.business_unit,
+        w.service_name,
+        w.agent_name,
+        w.otel_span_kind,
+        w.finops_traffic_type,
+        w.outcome_id,
+        w.outcome_owner,
+        w.source_mode,
+        w.start_time,
+        w.latency_ms,
+        w.input_tokens,
+        w.output_tokens,
+        w.thinking_tokens,
+        w.span_cost_usd,
+        w.sandbox_cpu_sec,
+        w.sandbox_mem_gb_sec,
         wp.storage_usd_per_outcome AS pst,
         COALESCE(wp.is_external_counterparty, FALSE) AS icp,
         CASE UPPER(TRIM(COALESCE(w.otel_span_kind, 'INTERNAL')))
@@ -115,12 +94,40 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
       WHERE w.outcome_id IS NOT NULL
     ) AS w0
   ),
-  ew AS (
+  ev_d AS (
     SELECT
+      outcome_id,
+      trace_id,
+      LOGICAL_AND(
+        NOT (
+          event_type IN ('outcome.closed', 'gen_ai.evaluation.result')
+          AND JSON_VALUE(labels, '$.evaluation_score_label') IS NOT NULL
+          AND LOWER(JSON_VALUE(labels, '$.evaluation_score_label')) NOT IN ('true', 'verified', 'pass')
+        )
+      ) AS ev_ok
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(from_time, to_time)
+    WHERE outcome_id IS NOT NULL
+    GROUP BY 1, 2
+  ),
+  comb AS (
+    SELECT
+      TRUE AS is_w,
       COALESCE(ols.linked_outcome_id, w.outcome_id) AS eoid,
       COALESCE(ols.lsh, 1.0) AS csh,
-      COALESCE(t.rule0_pass, FALSE) AS tr_r0,
-      w.*,
+      w.outcome_id AS raw_oid,
+      w.trace_id,
+      TRUE AS ev_ok,
+      w.apphub_application_id,
+      w.business_unit,
+      w.agent_name,
+      w.finops_traffic_type,
+      w.outcome_owner,
+      w.source_mode,
+      w.start_time,
+      w.input_tokens,
+      w.output_tokens,
+      w.thinking_tokens,
+      w.span_cost_usd,
       IF(
         NOT w.icp,
         (
@@ -135,25 +142,68 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
       (NOT w.icp AND w.ok IN ('S', 'I') AND w.orn = 1 AND w.pest IS NOT NULL) AS hes
     FROM wft AS w
     LEFT JOIN ols ON w.outcome_id = ols.primary_outcome_id
-    LEFT JOIN te AS t ON w.trace_id = t.trace_id
+    UNION ALL
+    SELECT
+      FALSE AS is_w,
+      e.outcome_id AS eoid,
+      1.0 AS csh,
+      e.outcome_id AS raw_oid,
+      e.trace_id,
+      e.ev_ok,
+      CAST(NULL AS STRING) AS apphub_application_id,
+      CAST(NULL AS STRING) AS business_unit,
+      CAST(NULL AS STRING) AS agent_name,
+      CAST(NULL AS STRING) AS finops_traffic_type,
+      CAST(NULL AS STRING) AS outcome_owner,
+      CAST(NULL AS STRING) AS source_mode,
+      CAST(NULL AS TIMESTAMP) AS start_time,
+      0 AS input_tokens,
+      0 AS output_tokens,
+      0 AS thinking_tokens,
+      CAST(NULL AS FLOAT64) AS span_cost_usd,
+      0.0 AS cu,
+      0.0 AS su,
+      0.0 AS ssh,
+      FALSE AS hes
+    FROM ev_d AS e
+  ),
+  ew AS (
+    SELECT
+      c.*,
+      COALESCE(t.rule0_pass, FALSE) AS tr_r0,
+      SUM(IF(c.raw_oid = c.eoid AND c.trace_id IS NOT NULL, 1, 0)) OVER (PARTITION BY c.eoid) AS g_mtc,
+      COALESCE(
+        MIN(IF(c.raw_oid = c.eoid AND c.trace_id IS NOT NULL, IF(COALESCE(t.rule0_pass, FALSE), 1, 0), NULL))
+          OVER (PARTITION BY c.eoid) = 1,
+        FALSE
+      ) AS g_ar0,
+      COALESCE(
+        MIN(IF(c.raw_oid = c.eoid, IF(c.ev_ok, 1, 0), NULL)) OVER (PARTITION BY c.eoid) = 1,
+        TRUE
+      ) AS g_ev_ok,
+      MAX(IF(c.raw_oid = c.eoid, t.source_mode, NULL)) OVER (PARTITION BY c.eoid) AS g_sm,
+      MAX(IF(c.raw_oid = c.eoid, t.apphub_application_id, NULL)) OVER (PARTITION BY c.eoid) AS g_fo,
+      MAX(IF(c.raw_oid = c.eoid, t.business_unit, NULL)) OVER (PARTITION BY c.eoid) AS g_fbu
+    FROM comb AS c
+    LEFT JOIN te AS t ON c.trace_id IS NOT NULL AND c.trace_id = t.trace_id
   ),
   os0 AS (
     SELECT
       w.eoid AS outcome_id,
-      COALESCE(o.outcome_owner, g.fo, w.outcome_owner, w.apphub_application_id, 'unregistered_app') AS apphub_application_id,
-      COALESCE(w.source_mode, g.sm, 'UNSPECIFIED') AS source_mode,
+      COALESCE(o.outcome_owner, w.g_fo, w.outcome_owner, w.apphub_application_id, 'unregistered_app') AS apphub_application_id,
+      COALESCE(w.source_mode, w.g_sm, 'UNSPECIFIED') AS source_mode,
       COALESCE(w.agent_name, 'primary-agent') AS agent_name,
       COALESCE(o.outcome_status, IF(COALESCE(o.is_closed, FALSE), 'unknown', 'open')) AS outcome_status,
-      COALESCE(MAX(o.business_unit), MAX(g.fbu), MAX(w.business_unit), 'unassigned_bu') AS business_unit,
+      COALESCE(MAX(o.business_unit), MAX(w.g_fbu), MAX(w.business_unit), 'unassigned_bu') AS business_unit,
       COALESCE(
         LOGICAL_AND(
           COALESCE(o.is_closed, FALSE)
           AND COALESCE(o.outcome_status, 'unknown') = 'succeeded'
-          AND (COALESCE(g.mtc, 0) = 0 OR COALESCE(g.ar0, FALSE))
+          AND (COALESCE(w.g_mtc, 0) = 0 OR COALESCE(w.g_ar0, FALSE))
           AND o.root_error_trace_count = 0
           AND o.failed_trace_count = 0
           AND o.rootless_trace_count = 0
-          AND COALESCE(g.ev_ok, TRUE)
+          AND COALESCE(w.g_ev_ok, TRUE)
           AND w.tr_r0
         ),
         FALSE
@@ -182,10 +232,9 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
       LOGICAL_OR(w.hes) AS shes
     FROM ew AS w
     LEFT JOIN ro AS o ON w.eoid = o.outcome_id
-    LEFT JOIN otg AS g ON w.eoid = g.outcome_id
     LEFT JOIN `agent_eval.workload_thresholds` AS wt
-      ON COALESCE(o.outcome_owner, g.fo, w.outcome_owner, w.apphub_application_id, 'unregistered_app') = wt.apphub_application_id
-    WHERE NOT COALESCE(wt.is_external_counterparty, FALSE)
+      ON COALESCE(o.outcome_owner, w.g_fo, w.outcome_owner, w.apphub_application_id, 'unregistered_app') = wt.apphub_application_id
+    WHERE w.is_w AND NOT COALESCE(wt.is_external_counterparty, FALSE)
     GROUP BY 1, 2, 3, 4, 5
   ),
   wos AS (
@@ -232,46 +281,74 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_traces`(
   from_time TIMESTAMP,
   to_time TIMESTAMP
 ) AS (
-  WITH ols AS (
+  WITH raw_spans AS (
+    SELECT 1 AS prio, trace_id, span_id, outcome_id AS raw_oid, start_time, CAST(NULL AS STRING) AS t_bu, CAST(NULL AS STRING) AS t_oid
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(from_time, to_time)
+    UNION ALL
+    SELECT 2 AS prio, trace_id, span_id, outcome_id AS raw_oid, start_time, CAST(NULL AS STRING) AS t_bu, CAST(NULL AS STRING) AS t_oid
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(from_time, to_time)
+    UNION ALL
+    SELECT 3 AS prio, trace_id, COALESCE(root_span_id, CONCAT('root:', trace_id)) AS span_id, outcome_id AS raw_oid, trace_start_time AS start_time, business_unit AS t_bu, outcome_id AS t_oid
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(from_time, to_time)
+  ),
+  dedup_spans AS (
+    SELECT
+      COALESCE(raw_oid, MAX(t_oid) OVER (PARTITION BY trace_id)) AS raw_outcome_id,
+      trace_id,
+      MAX(t_bu) OVER (PARTITION BY trace_id) AS business_unit,
+      start_time,
+      ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY prio ASC) AS span_rn
+    FROM raw_spans
+  ),
+  all_raw AS (
+    SELECT
+      raw_outcome_id,
+      trace_id,
+      MAX(business_unit) AS business_unit,
+      1 AS is_span,
+      CAST(COUNT(*) AS FLOAT64) AS span_cnt,
+      MIN(start_time) AS first_activity_time
+    FROM dedup_spans
+    WHERE span_rn = 1 AND raw_outcome_id IS NOT NULL AND trace_id IS NOT NULL
+    GROUP BY 1, 2
+    UNION ALL
+    SELECT
+      outcome_id AS raw_outcome_id,
+      trace_id,
+      CAST(NULL AS STRING) AS business_unit,
+      0 AS is_span,
+      1.0 AS span_cnt,
+      MIN(event_time) AS first_activity_time
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(from_time, to_time)
+    WHERE outcome_id IS NOT NULL AND trace_id IS NOT NULL
+    GROUP BY 1, 2
+  ),
+  ols AS (
     SELECT
       primary_outcome_id,
       linked_outcome_id,
       SAFE_DIVIDE(1.0, COUNT(*) OVER (PARTITION BY primary_outcome_id)) AS lsh
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(from_time, to_time)
   ),
-  raw_pairs AS (
+  linked AS (
     SELECT
-      COALESCE(ols.linked_outcome_id, w.outcome_id) AS outcome_id,
-      w.trace_id,
-      MAX(w.business_unit) AS business_unit,
-      1 AS is_span,
-      SUM(COALESCE(ols.lsh, 1.0)) AS raw_weight,
-      MIN(w.start_time) AS first_activity_time
-    FROM `agent_eval.gold_trace_waterfall`(from_time, to_time) AS w
-    LEFT JOIN ols ON w.outcome_id = ols.primary_outcome_id
-    WHERE w.outcome_id IS NOT NULL AND w.trace_id IS NOT NULL
-    GROUP BY 1, 2
-    UNION ALL
-    SELECT
-      COALESCE(ols.linked_outcome_id, e.outcome_id) AS outcome_id,
-      e.trace_id,
-      CAST(NULL AS STRING) AS business_unit,
-      0 AS is_span,
-      MAX(COALESCE(ols.lsh, 1.0)) AS raw_weight,
-      MIN(e.event_time) AS first_activity_time
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(from_time, to_time) AS e
-    LEFT JOIN ols ON e.outcome_id = ols.primary_outcome_id
-    WHERE e.outcome_id IS NOT NULL AND e.trace_id IS NOT NULL
-    GROUP BY 1, 2
+      COALESCE(ols.linked_outcome_id, r.raw_outcome_id) AS outcome_id,
+      r.trace_id,
+      r.business_unit,
+      r.is_span,
+      r.span_cnt * COALESCE(ols.lsh, 1.0) AS raw_weight,
+      r.first_activity_time
+    FROM all_raw AS r
+    LEFT JOIN ols ON r.raw_outcome_id = ols.primary_outcome_id
   ),
   dedup AS (
     SELECT
       outcome_id,
       trace_id,
       MAX(business_unit) AS business_unit,
-      COALESCE(MAX(IF(is_span = 1, raw_weight, NULL)), MAX(raw_weight)) AS raw_weight,
+      COALESCE(SUM(IF(is_span = 1, raw_weight, NULL)), MAX(raw_weight)) AS raw_weight,
       MIN(first_activity_time) AS activity_time
-    FROM raw_pairs
+    FROM linked
     GROUP BY 1, 2
   )
   SELECT
@@ -284,18 +361,22 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_traces`(
 );
 
 CREATE OR REPLACE VIEW `agent_eval.v_live_outcome_slices` AS
-SELECT *
+SELECT
+  '${SOURCE_REGION}' AS source_region,
+  s.*
 FROM `agent_eval.gold_effective_outcome_slices`(
   TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
   CURRENT_TIMESTAMP()
-);
+) AS s;
 
 CREATE OR REPLACE VIEW `agent_eval.v_live_outcome_traces` AS
-SELECT *
+SELECT
+  '${SOURCE_REGION}' AS source_region,
+  ot.*
 FROM `agent_eval.gold_effective_outcome_traces`(
   TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
   CURRENT_TIMESTAMP()
-);
+) AS ot;
 
 -- Live trace-eval adapter projecting `v_trace_sql_evaluation` + `trace_payloads` into the shared summary input shape.
 CREATE OR REPLACE VIEW `agent_eval.v_live_summary_trace_eval` AS
@@ -329,7 +410,17 @@ base AS (
     CURRENT_TIMESTAMP()
   ) AS te
   LEFT JOIN tpw AS tp ON te.trace_id = tp.trace_id
-  LEFT JOIN (SELECT DISTINCT trace_id FROM tpw) AS ptp
+  LEFT JOIN (
+    SELECT trace_id
+    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(
+      TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
+      CURRENT_TIMESTAMP()
+    )
+    WHERE is_turn IS TRUE
+      AND (model_call_count > 0 OR tool_call_count > 0)
+      AND content_missing_call_count < (model_call_count + tool_call_count)
+    GROUP BY trace_id
+  ) AS ptp
     ON COALESCE(tp.tpp, te.previous_interaction_id) IS NOT NULL
     AND COALESCE(tp.tpp, te.previous_interaction_id) != te.trace_id
     AND ptp.trace_id = COALESCE(tp.tpp, te.previous_interaction_id)
@@ -341,6 +432,7 @@ with_conv AS (
   FROM base AS b
 )
 SELECT
+  '${SOURCE_REGION}' AS source_region,
   w.trace_id,
   w.apphub_application_id,
   w.business_unit,

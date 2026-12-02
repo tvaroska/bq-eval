@@ -15,6 +15,7 @@ from bq_eval.cli.capacity_cmd import (
     run_capacity_export_command,
 )
 from bq_eval.cli.server import create_workbench_server
+from bq_eval.cli.sme_cmd import register_sme_kit_subparser, run_sme_kit_command
 from bq_eval.cli.transfer_cmd import (
     register_transfer_handoff_subparser,
     run_transfer_handoff_command,
@@ -182,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_bootstrap_subparser(sub)
     register_capacity_export_subparser(sub)
+    register_sme_kit_subparser(sub)
     register_transfer_handoff_subparser(sub)
     return parser
 
@@ -288,6 +290,7 @@ def _run_command(args: argparse.Namespace) -> int:
         "judge-sql": _run_judge_sql,
         "bootstrap": run_bootstrap_command,
         "capacity-export": run_capacity_export_command,
+        "sme-kit": run_sme_kit_command,
         "transfer-handoff": run_transfer_handoff_command,
     }
     handler = handlers.get(args.command)

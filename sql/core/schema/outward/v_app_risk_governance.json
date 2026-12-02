@@ -1,0 +1,15 @@
+[
+  {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Canonical registered application identifier governed by RL-1..RL-5 risk policy."},
+  {"name": "risk_tier", "type": "STRING", "mode": "REQUIRED", "description": "Assigned Model Risk Management tier (RL-1 through RL-5)."},
+  {"name": "autonomy_tier", "type": "STRING", "mode": "REQUIRED", "description": "Operational autonomy classification (ASSISTIVE through FULLY_AUTONOMOUS)."},
+  {"name": "lifecycle_track_policy", "type": "STRING", "mode": "REQUIRED", "description": "Permitted model lifecycle track for PT commitments."},
+  {"name": "funded_gsus", "type": "FLOAT64", "mode": "REQUIRED", "description": "Active funded GSU entitlement from capacity_allocations or workload_thresholds fallback."},
+  {"name": "pt_commitment_months", "type": "INT64", "mode": "REQUIRED", "description": "Configured Provisioned Throughput commitment duration in months."},
+  {"name": "spillover_tier", "type": "STRING", "mode": "REQUIRED", "description": "Configured PayGo spillover tier: priority, standard, or flex."},
+  {"name": "model_name", "type": "STRING", "mode": "NULLABLE", "description": "Observed model name invoked by this application."},
+  {"name": "model_lifecycle_track", "type": "STRING", "mode": "REQUIRED", "description": "GA lifecycle track of the observed model: long_term_ga, short_term_ga, preview, or legacy_sunset."},
+  {"name": "required_ac2_gate", "type": "FLOAT64", "mode": "REQUIRED", "description": "Minimum required Gwet AC2 agreement threshold for the application risk tier."},
+  {"name": "gwet_ac2", "type": "FLOAT64", "mode": "NULLABLE", "description": "Worst-case active judge-vs-SME Gwet AC2 across judged rubrics, or NULL if uncalibrated."},
+  {"name": "passes_ac2_gate", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE when every judged rubric passes its risk-tier IRR gate, or NULL if unjudged/uncalibrated."},
+  {"name": "pt_commitment_allowed", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when the observed model lifecycle track satisfies PT commitment policy."}
+]

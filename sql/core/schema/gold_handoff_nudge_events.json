@@ -1,0 +1,12 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for the nudge feedback event."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the open staging window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the open staging window."},
+  {"name": "event_id", "type": "STRING", "mode": "REQUIRED", "description": "Unique workflow or feedback event identifier."},
+  {"name": "trace_owner_app_id", "type": "STRING", "mode": "NULLABLE", "description": "Resolved application identifier owning the trace."},
+  {"name": "nudge_id", "type": "STRING", "mode": "REQUIRED", "description": "Nudge or recommendation identifier receiving feedback."},
+  {"name": "event_type", "type": "STRING", "mode": "REQUIRED", "description": "Feedback event type (feedback.thumbs_up, feedback.thumbs_down, outcome.converted)."},
+  {"name": "feedback_reason", "type": "STRING", "mode": "NULLABLE", "description": "Structured feedback reason code (free of user text)."},
+  {"name": "event_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when the feedback event occurred."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when this nudge feedback row was staged."}
+]

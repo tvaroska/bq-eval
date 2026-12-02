@@ -25,6 +25,7 @@ from tests.conftest import (
 )
 
 
+@pytest.mark.unit
 def test_python_guard_mutants_killed() -> None:
     """`T-20`: Kills surviving Python mutants in calibration, cost, 3-pool chargeback, silver_deploy, and blind_sme_kit."""
     # calibration.py: cut-point < 0.85 fails even when AC2 is high; n_pos < 5 fails even when n >= 10.

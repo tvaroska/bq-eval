@@ -9,7 +9,7 @@ OPTIONS (
 );
 
 CREATE TABLE IF NOT EXISTS `agent_eval.workload_thresholds` (
-  apphub_application_id STRING NOT NULL OPTIONS (description = 'Registered application ID joining to silver_ref.app_registry.'),
+  apphub_application_id STRING NOT NULL OPTIONS (description = 'Registered application ID joining to app_registry.'),
   display_name STRING OPTIONS (description = 'Optional human-readable workload title.'),
   cost_center STRING OPTIONS (description = 'FinOps chargeback cost center override when capacity_allocations is absent.'),
   sla_latency_ms FLOAT64 NOT NULL OPTIONS (description = 'Gold SLA turn latency threshold in milliseconds.'),
@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS `agent_eval.workload_thresholds` (
   storage_usd_per_outcome FLOAT64 OPTIONS (description = 'Optional per-outcome WORM/storage cost override in USD (defaults to 0.000020 when NULL).'),
   autonomy_tier STRING OPTIONS (description = 'Operational autonomy tier (ASSISTIVE, HUMAN_IN_LOOP, HUMAN_ON_LOOP, BOUNDED_AUTONOMOUS, FULLY_AUTONOMOUS).'),
   lifecycle_track_policy STRING OPTIONS (description = 'Allowed model lifecycle policy for PT commitments (long_term_ga_only, short_term_ga_allowed, preview_allowed).'),
-  funded_gsus FLOAT64 OPTIONS (description = 'Fallback contracted GSU entitlement when silver_ref.capacity_allocations has no active row.'),
+  funded_gsus FLOAT64 OPTIONS (description = 'Fallback contracted GSU entitlement when capacity_allocations has no active row.'),
   spillover_tier STRING OPTIONS (description = 'Configured PayGo spillover tier (priority, standard, flex).'),
   pt_commitment_months INT64 OPTIONS (description = 'Provisioned Throughput commitment term in months.'),
   owner_email STRING OPTIONS (description = 'Technical owner contact email.'),
@@ -55,50 +55,22 @@ OPTIONS (
 ALTER TABLE `agent_eval.golden_cases`
   ADD COLUMN IF NOT EXISTS eval_split STRING OPTIONS (description = 'Optimizer split membership: train or holdout.');
 
-CREATE TABLE IF NOT EXISTS `agent_eval.sme_labels` (
-  label_id STRING NOT NULL OPTIONS (description = 'Unique SME calibration label identifier.'),
-  trace_id STRING NOT NULL OPTIONS (description = 'Audited trace identifier.'),
-  outcome_id STRING OPTIONS (description = 'Business outcome identifier (outcome.id).'),
-  apphub_application_id STRING NOT NULL OPTIONS (description = 'Application identifier.'),
-  rubric_id STRING NOT NULL OPTIONS (description = 'Calibrated rubric identifier.'),
-  rubric_version STRING OPTIONS (description = 'Pinned rubric version at calibration time.'),
-  rater_id STRING NOT NULL OPTIONS (description = 'Primary or consensus human SME rater identifier.'),
-  rater_a_id STRING OPTIONS (description = 'First blind independent human SME rater identifier.'),
-  rater_b_id STRING OPTIONS (description = 'Second blind independent human SME rater identifier.'),
-  adjudicator_id STRING OPTIONS (description = 'Optional tie-break human SME adjudicator identifier.'),
-  sampling_stratum STRING OPTIONS (description = 'Population stratum for stratum-specific Se_h / Sp_h calibration.'),
-  rule0_pass BOOL NOT NULL OPTIONS (description = 'Whether the trace passed deterministic Gold execution gates.'),
-  rater_a_score INT64 OPTIONS (description = 'First blind SME 4-point ordinal rating (1..4).'),
-  rater_b_score INT64 OPTIONS (description = 'Second blind SME 4-point ordinal rating (1..4).'),
-  human_ordinal_score INT64 OPTIONS (description = 'Adjudicated or consensus SME 4-point ordinal rating (1..4).'),
-  human_pass BOOL OPTIONS (description = 'SME binary pass ground truth.'),
-  judge_ordinal_score INT64 OPTIONS (description = 'Autorater 4-point ordinal rating on the same trace.'),
-  judge_pass BOOL OPTIONS (description = 'Autorater binary pass prediction on the same trace.'),
-  judge_model_snapshot_id STRING OPTIONS (description = 'Pinned judge model snapshot ID when calibrated.'),
-  judge_prompt_sha256 STRING OPTIONS (description = 'Pinned judge system-prompt SHA-256 when calibrated.'),
-  calibration_snapshot_id STRING OPTIONS (description = 'Pinned agent/skill/corpus/model snapshot digest for STALE_CALIBRATION invalidation.'),
-  validation_expiry_date DATE OPTIONS (description = 'Optional MRM SR 11-7 calibration TTL expiry date.'),
-  labeled_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC SME annotation timestamp.')
+CREATE TABLE IF NOT EXISTS `agent_eval.rubrics` (
+  rubric_id STRING NOT NULL OPTIONS (description = 'Unique rubric identifier (e.g., groundedness_4pt_v1).'),
+  rubric_version STRING OPTIONS (description = 'Semantic rubric version (defaults to 1.0).'),
+  title STRING NOT NULL OPTIONS (description = 'Human-readable rubric title.'),
+  dimension STRING NOT NULL OPTIONS (description = 'Quality dimension evaluated by this rubric.'),
+  passing_score INT64 NOT NULL OPTIONS (description = 'Minimum passing ordinal score on the 1..4 scale.'),
+  judge_model STRING NOT NULL OPTIONS (description = 'Default autorater model endpoint for this rubric.'),
+  rubric_prompt STRING NOT NULL OPTIONS (description = 'Full system prompt instructions for the autorater.')
 )
-PARTITION BY DATE(labeled_at)
-CLUSTER BY apphub_application_id, rubric_id
+CLUSTER BY rubric_id
 OPTIONS (
-  description = 'Dual-blind human SME audit labels for stratum-specific TPR, TNR, Youden J, Gwet AC2, and cut-point agreement.'
+  description = 'Gold rubric catalog containing 4-point ordinal judge definitions.'
 );
 
-ALTER TABLE `agent_eval.sme_labels`
-  ADD COLUMN IF NOT EXISTS outcome_id STRING,
-  ADD COLUMN IF NOT EXISTS rubric_version STRING,
-  ADD COLUMN IF NOT EXISTS rater_a_id STRING,
-  ADD COLUMN IF NOT EXISTS rater_b_id STRING,
-  ADD COLUMN IF NOT EXISTS adjudicator_id STRING,
-  ADD COLUMN IF NOT EXISTS sampling_stratum STRING,
-  ADD COLUMN IF NOT EXISTS rater_a_score INT64,
-  ADD COLUMN IF NOT EXISTS rater_b_score INT64,
-  ADD COLUMN IF NOT EXISTS judge_model_snapshot_id STRING,
-  ADD COLUMN IF NOT EXISTS judge_prompt_sha256 STRING,
-  ADD COLUMN IF NOT EXISTS calibration_snapshot_id STRING,
-  ADD COLUMN IF NOT EXISTS validation_expiry_date DATE;
+ALTER TABLE `agent_eval.rubrics`
+  ADD COLUMN IF NOT EXISTS rubric_version STRING OPTIONS (description = 'Semantic rubric version (defaults to 1.0).');
 
 CREATE TABLE IF NOT EXISTS `agent_eval.model_pricing_catalog` (
   model_name STRING NOT NULL OPTIONS (description = 'Public model name (gemini-3.8-flash, gemini-4-argon, text-embedding-005, claude-sonnet-4-6, etc.).'),
@@ -142,22 +114,6 @@ ALTER TABLE `agent_eval.model_pricing_catalog`
   ADD COLUMN IF NOT EXISTS priority_paygo_multiplier FLOAT64,
   ADD COLUMN IF NOT EXISTS flex_paygo_multiplier FLOAT64,
   ADD COLUMN IF NOT EXISTS min_cache_tokens INT64;
-
-CREATE TABLE IF NOT EXISTS `agent_eval.bq_query_jobs` (
-  job_id STRING NOT NULL OPTIONS (description = 'BigQuery job_id from INFORMATION_SCHEMA.JOBS_BY_PROJECT.'),
-  apphub_application_id STRING NOT NULL OPTIONS (description = 'Attributed application identifier from job labels or tool_calls.'),
-  outcome_id STRING OPTIONS (description = 'Optional business outcome identifier from job labels or tool_calls.'),
-  total_bytes_billed INT64 NOT NULL OPTIONS (description = 'Bytes billed for on-demand query pricing ($6.25/TiB).'),
-  total_slot_ms INT64 NOT NULL OPTIONS (description = 'Slot milliseconds consumed for capacity-slot pricing.'),
-  pricing_mode STRING NOT NULL OPTIONS (description = 'on_demand or capacity_slot.'),
-  query_cost_usd FLOAT64 NOT NULL OPTIONS (description = 'Attributed BigQuery execution cost in USD.'),
-  created_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC BigQuery job creation timestamp.')
-)
-PARTITION BY DATE(created_at)
-CLUSTER BY apphub_application_id, pricing_mode
-OPTIONS (
-  description = 'Reconciled INFORMATION_SCHEMA.JOBS query scan/slot costs folded into Gold CPVO.'
-);
 
 CREATE TABLE IF NOT EXISTS `agent_eval.gold_worm_snapshots` (
   snapshot_id STRING NOT NULL OPTIONS (description = 'Immutable Gold WORM audit snapshot ID.'),

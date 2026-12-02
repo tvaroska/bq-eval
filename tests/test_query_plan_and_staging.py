@@ -171,10 +171,26 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
         "CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_sql_evaluation`"
     )[1].split("CREATE OR REPLACE VIEW `agent_eval.v_trace_sql_evaluation`")[0]
     assert tse_body.count("${SILVER_RESTRICTED_DATASET}.events`(") == 1
-    v_outcomes_body = gates_sql.split("CREATE OR REPLACE VIEW `agent_eval.v_outcomes`")[1].split(
+    assert "CREATE OR REPLACE VIEW `agent_eval.v_outcomes`" not in gates_sql
+    cpvo_sql = (CORE_DIR / "gold_regional_cpvo.sql").read_text(encoding="utf-8")
+    v_outcomes_body = cpvo_sql.split("CREATE OR REPLACE VIEW `agent_eval.v_outcomes`")[1].split(
         "CREATE OR REPLACE VIEW `agent_eval.v_skill_lineage_roi`"
     )[0]
-    assert v_outcomes_body.count("${SILVER_OPEN_DATASET}.events_open`(") == 1
+    assert "agent_eval.v_live_outcome_rollup" in v_outcomes_body
+    rollup_sql = "\n".join(
+        line
+        for line in (CORE_DIR / "gold_outcome_rollup.sql").read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("--")
+    )
+    assert rollup_sql.count("${OUTCOME_TRACES_RELATION}") == 1
+    summary_tpl_sql = "\n".join(
+        line
+        for line in (CORE_DIR / "gold_calibrated_summary.sql")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if not line.lstrip().startswith("--")
+    )
+    assert summary_tpl_sql.count("${SUMMARY_TRACES_RELATION}") == 1
 
     wf_sql = (SILVER_DIR / "workflow_events.sql").read_text(encoding="utf-8")
     assert wf_sql.count("CLUSTER BY event_type, outcome_id, trace_id, action_id;") == 3

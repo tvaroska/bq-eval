@@ -266,6 +266,7 @@ def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
     assert re.search(r"--exit-code\s+1|--exit-code\",\s*\"1\"", cb_text)
 
 
+@pytest.mark.slow
 def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
     """Built wheel ships bundled Silver + Gold SQL & receipt data and runs `demo` + `bootstrap --mode gold` outside checkout (`T-7`)."""
     uv_bin = shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
@@ -305,6 +306,12 @@ def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
             "bq_eval/_bundled/sql/core/summary_views.sql",
             "bq_eval/_bundled/sql/core/step2_stateless_eval.sql",
             "bq_eval/_bundled/sql/finops/capacity_views.sql",
+            "bq_eval/_bundled/sql/core/schema/outward/v_capacity_hourly_burndown_export.json",
+            "bq_eval/_bundled/sql/core/schema/outward/v_optimizer_gold_export.json",
+            "bq_eval/_bundled/sql/core/schema/outward/v_gold_worm_snapshot_candidates.json",
+            "bq_eval/_bundled/sql/core/schema/outward/v_app_risk_governance.json",
+            "bq_eval/_bundled/sql/core/schema/outward/v_lob_model_lifecycle_export.json",
+            "bq_eval/core/assets/blind_sme_workbench.html",
             "bq_eval/_bundled/benchmarks/results/m2_live_receipt.json",
             "bq_eval/_bundled/benchmarks/results/m16_live_cloud_proof.json",
             "bq_eval/_bundled/benchmarks/results/m20_silver_gold_live_receipt.json",
@@ -336,6 +343,14 @@ def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
         "assert rc_boot == 0, rc_boot\n"
         "boot_payload = json.loads(buf_boot.getvalue())\n"
         "assert boot_payload['passed'] is True and boot_payload['statement_count'] > 0\n"
+        "sme_traces = pathlib.Path('wheel_traces.jsonl')\n"
+        "sme_traces.write_text('\\n'.join(json.dumps({'trace_id': f'wt-{i}', 'apphub_application_id': 'w-app', 'user_prompt': 'p', 'retrieved_context': 'c', 'final_response': 'r', 'judge_ordinal_score': 4}) for i in range(4)) + '\\n', encoding='utf-8')\n"
+        "buf_sme = io.StringIO()\n"
+        "with redirect_stdout(buf_sme):\n"
+        "    rc_sme = main(['sme-kit', 'export', '--traces-jsonl', str(sme_traces), '--out-dir', 'wheel_sme_pack', '--sealed-key-out', 'wheel_sealed.json', '--rubric-id', 'groundedness_4pt_v1', '--min-cases', '4'])\n"
+        "assert rc_sme == 0, rc_sme\n"
+        "assert json.loads(buf_sme.getvalue())['case_count'] == 4\n"
+        "assert pathlib.Path('wheel_sme_pack/rater_a_blind_workbench.html').is_file()\n"
         "print('WHEEL_OK')\n"
     )
     run = subprocess.run(  # noqa: S603

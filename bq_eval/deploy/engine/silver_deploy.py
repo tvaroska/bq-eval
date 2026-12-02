@@ -6,26 +6,16 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Unpack
 
-from bq_eval.deploy.contract.bootstrap import BootstrapValidationReport
-
-SILVER_SQL_ORDER: tuple[str, ...] = (
-    "silver/reference.sql",
-    "silver/workflow_events.sql",
-    "silver/shape3.sql",
-    "silver/jcs.sql",
-    "silver/spans.sql",
-    "silver/model_calls.sql",
-    "silver/tool_calls.sql",
-    "silver/events.sql",
-    "silver/trace_aux.sql",
-    "silver/traces.sql",
-    "silver/trace_payloads.sql",
-    "silver/outcomes.sql",
-    "silver/capacity/tables.sql",
-    "silver/capacity/requests.sql",
-    "silver/wrapper_views.sql",
+from bq_eval.core.contract.sql_manifest import manifest_paths_for_mode
+from bq_eval.deploy.contract.bootstrap import (
+    BootstrapValidationReport,
+    DeploySettings,
+    DeploySettingsOverrides,
 )
+
+SILVER_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode("silver", layer="silver")
 
 _IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
 _DATASET_PATH_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,127})?$")
@@ -283,20 +273,37 @@ def validate_view_columns_ordered(
     return []
 
 
-def build_silver_routine_authorizations(  # noqa: PLR0913
+def resolve_deploy_settings(
+    settings: DeploySettings | None = None,
+    **overrides: Unpack[DeploySettingsOverrides],
+) -> DeploySettings:
+    """Resolve a frozen validated `DeploySettings` from an optional base plus typed overrides."""
+    if settings is None:
+        return DeploySettings.model_validate(overrides)
+    if not overrides:
+        return settings
+    merged = settings.model_dump()
+    merged.update(overrides)
+    return DeploySettings.model_validate(merged)
+
+
+def build_silver_routine_authorizations(
+    settings: DeploySettings | None = None,
     *,
-    project_id: str,
-    silver_internal_dataset: str = "silver_internal",
-    silver_ref_dataset: str = "silver_ref",
-    silver_open_dataset: str = "silver_open",
-    silver_restricted_dataset: str = "silver_restricted",
-    traces_dataset_id: str = "obs_traces",
-    platform_traces_dataset_id: str = "silver_internal",
-    logs_dataset_id: str = "obs_logs",
-    platform_logs_dataset_id: str = "silver_internal",
     gold_dataset_id: str | None = None,
+    **overrides: Unpack[DeploySettingsOverrides],
 ) -> dict[str, tuple[tuple[str, str, str], ...]]:
     """Return `{target_dataset: ((project_id, routine_dataset, routine_id), ...)}` for 2-hop TVF auth."""
+    cfg = resolve_deploy_settings(settings, **overrides)
+    project_id = cfg.project_id
+    silver_internal_dataset = cfg.silver_internal_dataset
+    silver_ref_dataset = cfg.silver_ref_dataset
+    silver_open_dataset = cfg.silver_open_dataset
+    silver_restricted_dataset = cfg.silver_restricted_dataset
+    traces_dataset_id = cfg.traces_dataset_id
+    platform_traces_dataset_id = cfg.platform_traces_dataset_id
+    logs_dataset_id = cfg.logs_dataset_id
+    platform_logs_dataset_id = cfg.platform_logs_dataset_id
     internal_bronze_tvfs = (
         (project_id, silver_internal_dataset, "spans"),
         (project_id, silver_internal_dataset, "tool_calls_base"),
@@ -361,6 +368,7 @@ def build_silver_routine_authorizations(  # noqa: PLR0913
         gold_routines = (
             (project_id, gold_dataset_id, "gold_call_costs"),
             (project_id, gold_dataset_id, "gold_trace_waterfall"),
+            (project_id, gold_dataset_id, "gold_inference_request_reconciliation"),
             (project_id, gold_dataset_id, "gold_trace_sql_evaluation"),
             (project_id, gold_dataset_id, "gold_effective_outcome_slices"),
             (project_id, gold_dataset_id, "gold_effective_outcome_traces"),
@@ -396,132 +404,56 @@ def build_gold_view_authorizations(
     return {ds: tuple(entries) for ds, entries in auth_lists.items() if entries}
 
 
-def _validate_silver_identifiers(
-    single_idents: Sequence[tuple[str, str]],
-    dataset_paths: Sequence[tuple[str, str]],
-    positive_ints: Sequence[tuple[str, int]],
-) -> None:
-    for name, val in single_idents:
-        if not _IDENT_RE.fullmatch(val.strip()):
-            raise ValueError(f"Invalid {name}: {val!r}")
-    for name, val in dataset_paths:
-        cleaned_val = val.strip()
-        pattern = _DATASET_PATH_RE if "." in cleaned_val else _IDENT_RE
-        if not pattern.fullmatch(cleaned_val) or ".." in cleaned_val:
-            raise ValueError(f"Invalid {name}: {val!r}")
-    for name, num in positive_ints:
-        if num <= 0:
-            raise ValueError(f"{name} must be positive, got {num}")
-
-
-def _resolve_shape3_iceberg_uri(raw_uri: str, eff_bucket: str, clean_prefix: str) -> str:
-    cleaned = raw_uri.strip()
-    if not cleaned:
-        return f"gs://{eff_bucket}/{clean_prefix}metadata/v1.metadata.json"
-    if not _GCS_METADATA_URI_RE.fullmatch(cleaned) or ".." in cleaned:
-        raise ValueError(f"Invalid shape3_iceberg_metadata_uri: {raw_uri!r}")
-    return cleaned
-
-
-def render_silver_params(  # noqa: PLR0913
-    *,
-    project_id: str,
-    location: str = "US",
-    silver_internal_dataset: str = "silver_internal",
-    silver_ref_dataset: str = "silver_ref",
-    silver_open_dataset: str = "silver_open",
-    silver_restricted_dataset: str = "silver_restricted",
-    gold_internal_dataset: str = "agent_eval_internal",
-    gold_handoff_dataset: str = "agent_eval_handoff",
-    source_region: str = "local",
-    traces_dataset_id: str = "obs_traces",
-    platform_traces_dataset_id: str = "silver_internal",
-    platform_traces_table_id: str = "platform_spans",
-    logs_dataset_id: str = "obs_logs",
-    platform_logs_dataset_id: str = "silver_internal",
-    platform_logs_table_id: str = "platform_logs",
-    connection_id: str = "us.vertex_ai_connection",
-    payload_bucket: str | None = None,
-    shape3_prefix: str = "bq-eval/shape3/",
-    shape3_format: str = "JSON",
-    shape3_metadata_cache_mode: str = "",
-    shape3_max_staleness_minutes: int = 30,
-    shape3_iceberg_metadata_uri: str = "",
-    read_margin_minutes: int = 60,
-    settle_minutes: int = 5,
-    outcome_lookback_days: int = 30,
+def render_silver_params(
+    settings: DeploySettings | None = None,
+    **overrides: Unpack[DeploySettingsOverrides],
 ) -> dict[str, str]:
-    """Validate and return deploy-time template constants for `sql/silver/*.sql` (`ADR-048`)."""
-    if not _LOCATION_RE.fullmatch(location.strip()):
-        raise ValueError(f"Invalid location: {location!r}")
-    if not _LOCATION_RE.fullmatch(source_region.strip()):
-        raise ValueError(f"Invalid source_region: {source_region!r}")
-    _validate_silver_identifiers(
-        single_idents=(
-            ("silver_internal_dataset", silver_internal_dataset),
-            ("silver_restricted_dataset", silver_restricted_dataset),
-            ("gold_internal_dataset", gold_internal_dataset),
-            ("gold_handoff_dataset", gold_handoff_dataset),
-            ("platform_traces_table_id", platform_traces_table_id),
-            ("platform_logs_table_id", platform_logs_table_id),
-        ),
-        dataset_paths=(
-            ("silver_ref_dataset", silver_ref_dataset),
-            ("silver_open_dataset", silver_open_dataset),
-            ("traces_dataset_id", traces_dataset_id),
-            ("platform_traces_dataset_id", platform_traces_dataset_id),
-            ("logs_dataset_id", logs_dataset_id),
-            ("platform_logs_dataset_id", platform_logs_dataset_id),
-        ),
-        positive_ints=(
-            ("read_margin_minutes", read_margin_minutes),
-            ("settle_minutes", settle_minutes),
-            ("outcome_lookback_days", outcome_lookback_days),
-            ("shape3_max_staleness_minutes", shape3_max_staleness_minutes),
-        ),
-    )
-    fmt = shape3_format.strip().upper()
-    if fmt not in _SHAPE3_FMT_ALLOWED:
-        raise ValueError(f"Invalid shape3_format: {shape3_format!r}")
-    eff_cache = shape3_metadata_cache_mode.strip().upper() or ("MANUAL" if fmt == "PARQUET" else "")
-    if eff_cache not in _SHAPE3_CACHE_MODES:
-        raise ValueError(f"Invalid shape3_metadata_cache_mode: {shape3_metadata_cache_mode!r}")
-    clean_prefix = shape3_prefix.strip().lstrip("/")
-    if clean_prefix and not clean_prefix.endswith("/"):
-        clean_prefix += "/"
-    eff_bucket = (payload_bucket or project_id).strip()
-    iceberg_uri = _resolve_shape3_iceberg_uri(shape3_iceberg_metadata_uri, eff_bucket, clean_prefix)
+    """Validate and return deploy-time template constants for `sql/silver/*.sql` (`ADR-048`, `ADR-056`)."""
+    cfg = resolve_deploy_settings(settings, **overrides)
+    eff_cache = cfg.effective_shape3_cache_mode
     cache_options = (
         f",\n  metadata_cache_mode = '{eff_cache}',\n"
-        f"  max_staleness = INTERVAL {shape3_max_staleness_minutes} MINUTE"
+        f"  max_staleness = INTERVAL {cfg.shape3_max_staleness_minutes} MINUTE"
         if eff_cache
         else ""
     )
+    rap_grantees_sql = f"'{cfg.rap_grantee.strip()}'"
+    rap_admin = cfg.rap_admin_grantee.strip()
+    rap_admin_policy_sql = (
+        f"\nCREATE OR REPLACE ROW ACCESS POLICY rap_unit_entitlements_admin\n"
+        f"ON `{cfg.project_id}.{cfg.silver_internal_dataset}.unit_entitlements`\n"
+        f"GRANT TO ('{rap_admin}')\n"
+        f"FILTER USING (TRUE);"
+        if rap_admin
+        else ""
+    )
     return {
-        "PROJECT_ID": project_id.strip(),
-        "LOCATION": location.strip(),
-        "SILVER_INTERNAL_DATASET": silver_internal_dataset.strip(),
-        "SILVER_REF_DATASET": silver_ref_dataset.strip(),
-        "SILVER_OPEN_DATASET": silver_open_dataset.strip(),
-        "SILVER_RESTRICTED_DATASET": silver_restricted_dataset.strip(),
-        "GOLD_INTERNAL_DATASET": gold_internal_dataset.strip(),
-        "GOLD_HANDOFF_DATASET": gold_handoff_dataset.strip(),
-        "SOURCE_REGION": source_region.strip(),
-        "TRACES_DATASET_ID": traces_dataset_id.strip(),
-        "PLATFORM_TRACES_DATASET_ID": platform_traces_dataset_id.strip(),
-        "PLATFORM_TRACES_TABLE_ID": platform_traces_table_id.strip(),
-        "LOGS_DATASET_ID": logs_dataset_id.strip(),
-        "PLATFORM_LOGS_DATASET_ID": platform_logs_dataset_id.strip(),
-        "PLATFORM_LOGS_TABLE_ID": platform_logs_table_id.strip(),
-        "CONNECTION_ID": connection_id.strip(),
-        "PAYLOAD_BUCKET": eff_bucket,
-        "SHAPE3_PREFIX": clean_prefix,
-        "SHAPE3_FORMAT": fmt,
+        "PROJECT_ID": cfg.project_id.strip(),
+        "LOCATION": cfg.location.strip(),
+        "SILVER_INTERNAL_DATASET": cfg.silver_internal_dataset.strip(),
+        "SILVER_REF_DATASET": cfg.silver_ref_dataset.strip(),
+        "SILVER_OPEN_DATASET": cfg.silver_open_dataset.strip(),
+        "SILVER_RESTRICTED_DATASET": cfg.silver_restricted_dataset.strip(),
+        "GOLD_INTERNAL_DATASET": cfg.gold_internal_dataset.strip(),
+        "GOLD_HANDOFF_DATASET": cfg.gold_handoff_dataset.strip(),
+        "SOURCE_REGION": cfg.source_region.strip(),
+        "TRACES_DATASET_ID": cfg.traces_dataset_id.strip(),
+        "PLATFORM_TRACES_DATASET_ID": cfg.platform_traces_dataset_id.strip(),
+        "PLATFORM_TRACES_TABLE_ID": cfg.platform_traces_table_id.strip(),
+        "LOGS_DATASET_ID": cfg.logs_dataset_id.strip(),
+        "PLATFORM_LOGS_DATASET_ID": cfg.platform_logs_dataset_id.strip(),
+        "PLATFORM_LOGS_TABLE_ID": cfg.platform_logs_table_id.strip(),
+        "CONNECTION_ID": cfg.connection_id.strip(),
+        "PAYLOAD_BUCKET": cfg.effective_payload_bucket,
+        "SHAPE3_PREFIX": cfg.normalized_shape3_prefix,
+        "SHAPE3_FORMAT": cfg.effective_shape3_format,
         "SHAPE3_CACHE_OPTIONS": cache_options,
-        "SHAPE3_ICEBERG_METADATA_URI": iceberg_uri,
-        "READ_MARGIN_MINUTES": str(read_margin_minutes),
-        "SETTLE_MINUTES": str(settle_minutes),
-        "OUTCOME_LOOKBACK_DAYS": str(outcome_lookback_days),
+        "SHAPE3_ICEBERG_METADATA_URI": cfg.effective_shape3_iceberg_uri,
+        "READ_MARGIN_MINUTES": str(cfg.read_margin_minutes),
+        "SETTLE_MINUTES": str(cfg.settle_minutes),
+        "OUTCOME_LOOKBACK_DAYS": str(cfg.effective_outcome_lookback_days),
+        "RAP_GRANTEES_SQL": rap_grantees_sql,
+        "RAP_ADMIN_POLICY_SQL": rap_admin_policy_sql,
     }
 
 

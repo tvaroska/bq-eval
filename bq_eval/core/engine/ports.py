@@ -181,6 +181,7 @@ def mapping_to_summary(row: Mapping[str, object]) -> SQLTraceEvalSummary:
         raise ValueError(f"Invalid calibration_status {status_raw!r}")
     return SQLTraceEvalSummary.model_validate(
         {
+            "source_region": str(row.get("source_region") or "local"),
             "apphub_application_id": str(row["apphub_application_id"]),
             "rubric_id": str(row["rubric_id"]),
             "risk_tier": row.get("risk_tier"),
@@ -249,27 +250,41 @@ class BigQueryEvalBackend:
         self,
         *,
         rubric_id: str = "groundedness_4pt_v1",
+        summary_view: str = "v_staged_agent_eval_and_finops_summary",
     ) -> dict[str, SQLTraceEvalSummary]:
-        """Read per-application evaluation & FinOps summaries from BigQuery views."""
+        """Read per-application evaluation & FinOps summaries from BigQuery views.
+
+        Defaults to `v_staged_agent_eval_and_finops_summary` so BigQuery queries never hit
+        unmaterialized view planner limits; when multiple `source_region` values share an
+        `apphub_application_id`, keys rows as `<source_region>:<apphub_application_id>`.
+        """
         valid_rubric = validate_sql_identifier(rubric_id, "rubric_id")
+        valid_view = validate_sql_identifier(summary_view, "summary_view")
         sql = (
-            f"SELECT * FROM `{self.project_id}.{self.dataset_id}.v_agent_eval_and_finops_summary` "  # noqa: S608
+            f"SELECT * FROM `{self.project_id}.{self.dataset_id}.{valid_view}` "  # noqa: S608
             f"WHERE rubric_id = '{valid_rubric}' OR calibration_status = 'UNJUDGED' "
             "ORDER BY apphub_application_id"
         )
         rows = self.run_query(sql)
+        parsed = [
+            (str(raw_row.get("source_region") or "local"), mapping_to_summary(raw_row))
+            for raw_row in rows
+        ]
+        regions_per_app: dict[str, set[str]] = {}
+        for region, summary in parsed:
+            regions_per_app.setdefault(summary.apphub_application_id, set()).add(region)
+
         selected: dict[str, SQLTraceEvalSummary] = {}
-        for raw_row in rows:
-            summary = mapping_to_summary(raw_row)
+        for region, summary in parsed:
+            key = (
+                f"{region}:{summary.apphub_application_id}"
+                if len(regions_per_app[summary.apphub_application_id]) > 1
+                else summary.apphub_application_id
+            )
             if summary.rubric_id == valid_rubric:
-                selected[summary.apphub_application_id] = summary
-            elif (
-                summary.apphub_application_id not in selected
-                and summary.calibration_status == "UNJUDGED"
-            ):
-                selected[summary.apphub_application_id] = summary.model_copy(
-                    update={"rubric_id": valid_rubric}
-                )
+                selected[key] = summary
+            elif key not in selected and summary.calibration_status == "UNJUDGED":
+                selected[key] = summary.model_copy(update={"rubric_id": valid_rubric})
         return selected
 
     def build_judge_sql(  # noqa: PLR0913

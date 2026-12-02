@@ -3,15 +3,16 @@
     "apply_passed": true,
     "dry_run_passed": true,
     "silver_schema_columns_verified": 685,
-    "statements_checkable": 109,
-    "statements_skipped": 22,
-    "statements_total": 131
+    "statements_checkable": 156,
+    "statements_skipped": 25,
+    "statements_total": 181
   },
   "bronze_snapshot_counts": {
     "logs": 144875,
     "spans": 40781
   },
-  "captured_date_utc": "2026-11-27",
+  "captured_date_utc": "2026-12-01",
+  "git_commit_sha": "185b3aa",
   "gold_staged_open_kpi": {
     "cached_hit": true,
     "cached_wall_ms": 738,
@@ -103,8 +104,135 @@
       "wall_ms": 4646
     }
   },
-  "target_environment": "single-project-sandbox-bigquery-us",
-  "unprobed_in_single_project_sandbox": [
+  "sql_file_sha256": {
+    "core/ddl.sql": "1ba5fb0352eba66fb881e9d3be5ec35c1abc41499d63252695f64210cb635dc3",
+    "core/gold_calibrated_summary.sql": "c822785f4a05bedde21c3ce8c1b4673b7970e7e8d93171e01771291a6f684917",
+    "core/gold_cost_views.sql": "78614d03b3e6799475bc96b8b1ab440c0c709839b3ca9f934d9b554533cd6122",
+    "core/gold_eval_gates.sql": "251ae6e9f70a02e4bfd41407dbf088c4d5ce113e4f0a355967dcdd34c4766043",
+    "core/gold_handoff_ddl.sql": "9b2261fa2928a665a61f81eaf3238aacd3ed9367c4944466f50838841b2bcd59",
+    "core/gold_hub_cpvo.sql": "82fa252b6cd441176d24924d6ccf10017281def203776e8a149cfc3f25f32795",
+    "core/gold_hub_handoff.sql": "87b5d78abf44b2195a8ae47dd166ed9a5777eae4a3f6ea3d84b5ec1096c5bcc4",
+    "core/gold_outcome_rollup.sql": "ec0f0eeb36fc09e586ce481457c3af4dfa47de63882848421fd2ce45fd0b5471",
+    "core/gold_regional_cpvo.sql": "e7f45d77dda7d151000aafd633ebd7c424e0565be6fa98fa195619103a033f37",
+    "core/gold_regional_ddl.sql": "9bdae286240ff29c36fc292be9aeeee9cf36fbc460b14d9acacc7072eb567b5c",
+    "core/gold_rubrics.sql": "0b4c65a08ecacc7676525c8a45658a620e752262394b7ad7b2a78c0fb2883bf9",
+    "core/gold_shared_cost_views.sql": "668b3b0aa7122ec5a78b3692e9aaae467cdc06241f9a199ecc94a22dba8e44dc",
+    "core/gold_staging_open.sql": "25854188a3137627a71e100d19987e27a9cb5792b6fcd833809e20de01e11325",
+    "core/gold_staging_restricted.sql": "5c0c54847ef85554083b3b499677c6a11dae47e7f4ccc4419739f86f950ba780",
+    "core/pricing_seed.sql": "0964ebcb6b437e2676cd3c759ad8cbaf126a8340293983e6fed7024273dcb89b",
+    "core/step2_stateless_eval.sql": "33604358bcafa717ee354c45b4aeff6a7907edd9717ca0d18894f5e209c420c2",
+    "core/step3_daily_quota_guard.sql": "c9bb1671116e3774108fd4d85f42d9b35f49d5da30d86f6173a70fbcc5651c51",
+    "core/step3_saved_results.sql": "677f1d2a1396cd21928bdf71dac98b8b145c3f41a1eb8dd5bb8a0ba5e0ac9147",
+    "core/summary_views.sql": "a5daa104e5d09d13ab1794f8e8ddb91cfca1f59d7c85169a3ee878cc276b6ebd",
+    "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
+    "finops/capacity_views.sql": "a0f938e7f84803592db9bd792a548e3d3a2411104e4190673f7aebb1ff0dad52",
+    "silver/capacity/requests.sql": "69522ace7b51591c37d2f7a1895b52b078fecd756862ce00dcbce392a20d9885",
+    "silver/capacity/tables.sql": "12bf0397907368afe8a6934aa5594365af9cfe5f3db0521dafeb4696f4a4fca6",
+    "silver/events.sql": "1055a06f8ef0387827982ef7af2a1cf8ebfbb1a11e948360c2e78d3c2a281a35",
+    "silver/jcs.sql": "d79a9b0b81b5cee9f2fd18e8dc9d4d286a1d1814fb3e921a71e73f5d17aa1699",
+    "silver/model_calls.sql": "22108df8cbeda896429247b0a74237c08e34fb23b9d5a9ca45eb353caf2a3c2d",
+    "silver/outcomes.sql": "2ff2ddce8542ea2cc2b3e847350d63320255f8a40e282fab1bb5b74966046322",
+    "silver/reference.sql": "48fed845bd58d8a93807750f8aca7fd35db54fa76c98a48dada627542f25bf9c",
+    "silver/shape3.sql": "0bf259660716698154e5420ac70ec0de292dd8ab971cb216dc40663d56be5bd2",
+    "silver/spans.sql": "4ce63975b98618806c31062a587335fd35a8f4b967ac21c4b3585f4c808f301c",
+    "silver/tool_calls.sql": "6d6bf0968a45b23af50a1c4c3b3f967922b047ac0ce52958fd524dc47299cb9f",
+    "silver/trace_aux.sql": "a6da98d922258e057e33d961636b7f8826468b39cd1bfba1206dbd20270f45cc",
+    "silver/trace_payloads.sql": "416b28f130787391801bf35b10d15af0943e63e3e58de3033a6db113c4f56eb7",
+    "silver/traces.sql": "b55f4a44afce2ac72c4f90359ffeecc0610b19449d152d37d81e80201d059733",
+    "silver/workflow_events.sql": "304b1f01ef568777a7dce05f176d07d3b67c259d59647ceb80232a2e7aece12f",
+    "silver/wrapper_views.sql": "d3b4b994f9870a4396d27bba821b54f934afe351aeddebd3e9ef8e7906fe2665"
+  },
+  "target_environment": "two-project-sandbox-bigquery-us",
+  "two_project_region_to_hub_live": {
+    "bq_same_location_transfer": {
+      "batch_id": "proof-live-same-01",
+      "committed": true,
+      "tables_transferred": 18,
+      "transport_mode": "bq_same_location"
+    },
+    "cpvo_parity": true,
+    "cpvo_verified_metrics": {
+      "bq_query_cost_usd": 0.006103515625,
+      "cost_per_verified_outcome_ai_usd": 0.003342857142857143,
+      "cost_per_verified_outcome_usd": 0.004339930803571428,
+      "estimated_infra_cost_usd": 0.000876,
+      "measured_judge_cost_usd": 0.00432,
+      "measured_model_cost_usd": 0.01908,
+      "total_outcomes": 12,
+      "verified_outcomes": 7
+    },
+    "gcs_bridge_transfer": {
+      "batch_id": "proof-live-gcs-02",
+      "committed": true,
+      "tables_transferred": 18,
+      "transport_mode": "gcs_bridge"
+    },
+    "gold_hub_bootstrap": {
+      "checked_count": 56,
+      "empty_project": true,
+      "live_apply_executed": true,
+      "mode": "gold-hub",
+      "passed": true,
+      "schema_column_count": 404,
+      "skipped_count": 6,
+      "standin_tables": 0,
+      "statement_count": 62
+    },
+    "hub_health_status": "HEALTHY",
+    "hub_last_transport_mode": "gcs_bridge",
+    "live_unmaterialized_regional_views": {
+      "note": "Production dashboards read v_staged_agent_eval_and_finops_summary (regional ~1.6s) and v_hub_agent_eval_and_finops_summary (hub ~1.2s); unmaterialized live v_agent_eval_and_finops_summary exceeds BigQuery query-planning complexity when combining both restricted trace-payload TVFs and multi-span outcome roll-up without TEMP TABLE staging.",
+      "v_agent_eval_and_finops_summary": "PLANNER_COMPLEXITY_LIMIT_USE_STAGED",
+      "v_live_outcome_rollup": "OK",
+      "v_live_outcome_slices": "OK",
+      "v_live_outcome_traces": "OK",
+      "v_live_summary_trace_eval": "OK",
+      "v_outcomes": "OK",
+      "v_skill_lineage_roi": "OK"
+    },
+    "regional_eval_bootstrap": {
+      "checked_count": 143,
+      "live_apply_executed": true,
+      "mode": "regional-eval",
+      "passed": true,
+      "schema_column_count": 685,
+      "skipped_count": 26,
+      "statement_count": 169
+    },
+    "standalone_hub_finops_views_populated": true,
+    "standalone_hub_view_row_counts": {
+      "calibrated_rubrics": 1,
+      "capacity_burndown_rows": 1,
+      "committed_batches": 2,
+      "hub_outcomes_total": 12,
+      "hub_outcomes_verified": 7,
+      "lob_lifecycle_rows": 1,
+      "req_rec_rows": 1,
+      "risk_gov_rows": 1,
+      "staged_burndown_rows": 1,
+      "three_pool_rows": 1,
+      "waterfall_rows": 12
+    },
+    "summary_37col_parity": true,
+    "summary_verified_metrics": {
+      "apphub_application_id": "proof-retail-app",
+      "autorater_judge_usd": 0.00432,
+      "bq_query_cost_usd": 0.006103515625,
+      "calibrated_pass_rate": 0.5833333333333334,
+      "calibration_status": "CALIBRATED",
+      "judged_samples": 12,
+      "outcome_cost_per_verified_ai_usd": 0.003342857142857143,
+      "outcome_cost_per_verified_usd": 0.004339930803571429,
+      "outcome_total_count": 12,
+      "outcome_verified_count": 7,
+      "passes_irr_gate": true,
+      "production_inference_usd": 0.01908,
+      "source_region": "us-central1",
+      "total_spend_usd": 0.029503515625,
+      "total_traces": 12
+    }
+  },
+  "unprobed_in_two_project_sandbox": [
     "org_level_vpc_sc_perimeters",
     "live_cloud_kms_cmek_keys",
     "information_schema_table_storage_physical_bytes",

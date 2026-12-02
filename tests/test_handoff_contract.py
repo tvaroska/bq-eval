@@ -6,6 +6,8 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
+
 from bq_eval.core.contract.handoff import (
     FORBIDDEN_HANDOFF_COLUMNS,
     HANDOFF_PROVENANCE_COLUMNS,
@@ -25,6 +27,8 @@ from bq_eval.deploy.engine.handoff_transfer import (
     transfer_projection_columns,
 )
 from tests.conftest import SQL_DIR
+
+pytestmark = pytest.mark.unit
 
 
 def test_handoff_schema_files_valid_and_free_of_restricted_columns() -> None:

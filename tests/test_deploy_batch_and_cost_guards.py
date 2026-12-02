@@ -19,6 +19,8 @@ from bq_eval.deploy.engine.bq_client import (
     batch_bootstrap_statements,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def test_bootstrap_batching_reduces_spawns_and_pt_committed_cost_guard() -> None:
     """Topological bootstrap batching compacts `silver`/`gold` into 3-5 scripts and `cost.py` guards PT double-counts."""

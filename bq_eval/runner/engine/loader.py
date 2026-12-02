@@ -306,6 +306,16 @@ class OfflineSqlRunner:
         self.conn.create_function("SESSION_USER", 0, lambda u=session_user: u)
         self.clear_temp_stages()
 
+    def set_current_timestamp(self, ts_utc: str) -> None:
+        """Switch active `CURRENT_TIMESTAMP()` / `CURRENT_DATE()` on this warehouse."""
+        norm = normalize_bq_timestamp(ts_utc) or ts_utc
+        self.config = self.config.model_copy(
+            update={"current_timestamp_utc": norm, "current_date_utc": norm[:10]}
+        )
+        self.conn.create_function("BQ_CURRENT_TIMESTAMP", 0, lambda v=norm: v)
+        self.conn.create_function("BQ_CURRENT_DATE", 0, lambda d=norm[:10]: d)
+        self.clear_temp_stages()
+
     def clear_temp_stages(self) -> None:
         """Drop any cached temporary TVF/view stage tables from this SQLite connection."""
         for drop_sql in reversed(self._live_temp_drops):
@@ -740,6 +750,19 @@ class OfflineSqlRunner:
             raise KeyError(f"Procedure {name!r} (key={key!r}) not registered.")
         execute_stored_procedure(
             self, pdef, args, ai_generate_table_handler=ai_generate_table_handler
+        )
+
+    def execute_script(
+        self,
+        sql: str,
+        *,
+        ai_generate_table_handler: AiGenerateTableHandler | None = None,
+    ) -> None:
+        """Execute a multi-statement BigQuery procedural script offline."""
+        self._ensure_registry_hydrated()
+        pdef = StoredProcedureDef(canonical_key="__script__", params=(), body_sql=sql)
+        execute_stored_procedure(
+            self, pdef, (), ai_generate_table_handler=ai_generate_table_handler
         )
 
     def assert_query_matches(

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+import sqlite3
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 import sqlglot
 from sqlglot import exp
 
@@ -482,3 +484,66 @@ def parse_bigquery_sql(sql_text: str, label: str = "sql") -> list[exp.Expr]:
         )
         out.append(parsed)
     return out
+
+
+@pytest.fixture
+def clean_sqlite_conn() -> Iterator[sqlite3.Connection]:
+    """Yield a fresh in-memory SQLite connection registered with all BigQuery shims."""
+    from bq_eval.runner.engine.sqlite_udfs import new_sqlite_bq_conn
+
+    conn = new_sqlite_bq_conn(
+        current_date_utc="2026-11-25",
+        current_timestamp_utc="2026-11-25T12:00:00+00:00",
+        session_user="fixture-user@example.invalid",
+    )
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def sample_spans() -> list[OTelGenAISpanRecord]:
+    """Return a deterministic 4-span baseline workload across two applications."""
+    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    return [
+        make_span(
+            f"tr-fix-{i:02d}",
+            f"sp-fix-{i:02d}",
+            app_id="fixture-app-a" if i < 2 else "fixture-app-b",
+            outcome_id=f"out-fix-{i % 2}",
+            offset_s=i * 10,
+            base_time=base,
+            attributes={"gcp.apphub.business_unit": "retail"},
+        )
+        for i in range(4)
+    ]
+
+
+@pytest.fixture
+def silver_gold_runner() -> Iterator[OfflineSqlRunner]:
+    """Yield a booted full Silver + Gold offline BigQuery-SQL runner."""
+    cfg = RunnerConfig(
+        current_date_utc="2026-11-25",
+        current_timestamp_utc="2026-11-25T12:00:00+00:00",
+        default_dataset="agent_eval",
+        session_user="full-staging-sa@example.invalid",
+    )
+    with open_silver_gold_runner(cfg) as runner:
+        yield runner
+
+
+@pytest.fixture
+def isolated_gold_hub_runner() -> Iterator[OfflineSqlRunner]:
+    """Yield an empty 0-stand-in `gold-hub` offline runner with zero Silver/Bronze tables."""
+    from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
+
+    cfg = RunnerConfig(
+        current_date_utc="2026-11-25",
+        current_timestamp_utc="2026-11-25T12:00:00+00:00",
+        default_dataset="agent_eval",
+    )
+    with OfflineSqlRunner(cfg) as hub:
+        for _, stmt in render_bootstrap_statements(mode="gold-hub", project_id="hub-test-proj"):
+            hub.register_sql(stmt)
+        yield hub

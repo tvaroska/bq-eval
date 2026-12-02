@@ -36,6 +36,8 @@ _WINDOW_FROM = "2026-11-25T09:00:00+00:00"
 _WINDOW_TO = "2026-11-25T11:00:00+00:00"
 _BASE_TIME = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
 
+pytestmark = pytest.mark.sql_runner
+
 
 def _open_regional_runner(
     *,
@@ -180,14 +182,14 @@ def _seed_region_workload(
     )
 
 
-def _assert_36_columns_equal(
+def _assert_37_columns_equal(
     actual: Mapping[str, Any],
     expected: Mapping[str, Any],
     cols: Sequence[str],
     *,
     label: str,
 ) -> None:
-    assert len(cols) == 36
+    assert len(cols) == 37
     for col in cols:
         av, ev = actual[col], expected[col]
         if isinstance(ev, (int, float)) and not isinstance(ev, bool):
@@ -199,8 +201,8 @@ def _assert_36_columns_equal(
             assert av == ev, f"{label}.{col}: {av!r} != {ev!r}"
 
 
-def test_two_region_sequential_transfer_matches_all_36_hub_columns() -> None:
-    """A Hub fed solely by the transfer step matches all 36 columns for two regions loaded sequentially."""
+def test_two_region_sequential_transfer_matches_all_37_hub_columns() -> None:
+    """A 0-stand-in Hub fed solely by transfer matches all 37 columns for two regions loaded sequentially."""
     with (
         _open_regional_runner(source_region="us-central1") as us_reg,
         _open_regional_runner(source_region="europe-west1") as eu_reg,
@@ -213,9 +215,11 @@ def test_two_region_sequential_transfer_matches_all_36_hub_columns() -> None:
             eu_reg, prefix="eu", app_id="eu-claims-app", business_unit="claims", bq_cost_usd=0.07
         )
 
+        us_reg.call_procedure("agent_eval.refresh_gold_open_staging", _WINDOW_FROM, _WINDOW_TO)
         us_reg.call_procedure(
             "agent_eval_internal.refresh_gold_restricted_staging", _WINDOW_FROM, _WINDOW_TO
         )
+        eu_reg.call_procedure("agent_eval.refresh_gold_open_staging", _WINDOW_FROM, _WINDOW_TO)
         eu_reg.call_procedure(
             "agent_eval_internal.refresh_gold_restricted_staging", _WINDOW_FROM, _WINDOW_TO
         )
@@ -233,13 +237,6 @@ def test_two_region_sequential_transfer_matches_all_36_hub_columns() -> None:
         eu_live = eu_live_res.rows[0]
         assert us_live["calibration_status"] == "CALIBRATED"
         assert eu_live["calibration_status"] == "CALIBRATED"
-
-        # Reference app_registry comes from CI/CD Dual-Registry Port; all 6 eval/cost inputs come ONLY from transfer.
-        reg_rows = [
-            *us_reg.query("SELECT * FROM `silver_ref.app_registry`").rows,
-            *eu_reg.query("SELECT * FROM `silver_ref.app_registry`").rows,
-        ]
-        hub.load_rows("silver_ref.app_registry", reg_rows, append=False)
 
         r_us = transfer_region_to_hub_offline(
             us_reg, hub, source_region="us-central1", from_time=_WINDOW_FROM, to_time=_WINDOW_TO
@@ -259,6 +256,58 @@ def test_two_region_sequential_transfer_matches_all_36_hub_columns() -> None:
                 "gold_handoff_eval_verdicts": r_us.eval_verdict_count,
                 "gold_handoff_sme_labels": r_us.sme_label_count,
                 "gold_handoff_bq_query_jobs": r_us.bq_query_job_count,
+                "gold_handoff_tombstones": r_us.tombstone_count,
+                "gold_handoff_staging_runs": r_us.staging_run_count,
+                "gold_handoff_open_waterfall": r_us.open_waterfall_count,
+                "gold_handoff_open_kpi": r_us.open_kpi_count,
+                "gold_handoff_request_reconciliation": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_request_reconciliation` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
+                "gold_handoff_nudge_events": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_nudge_events` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
+                "gold_handoff_burst_metrics_1m": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_burst_metrics_1m` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
+                "gold_handoff_app_registry": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_app_registry` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
+                "gold_handoff_capacity_pools": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_capacity_pools` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
+                "gold_handoff_capacity_allocations": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_capacity_allocations` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
+                "gold_handoff_allowed_models": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_allowed_models` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
+                "gold_handoff_workload_thresholds": len(
+                    hub.query(
+                        "SELECT * FROM `agent_eval_handoff.gold_handoff_workload_thresholds` "
+                        "WHERE source_region = 'us-central1'"
+                    ).rows
+                ),
             },
         )
         assert r_us.manifest_sha256 == expected_us_sha
@@ -281,8 +330,8 @@ def test_two_region_sequential_transfer_matches_all_36_hub_columns() -> None:
             for r in hub.query("SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary`").rows
         }
         assert set(hub_by_app) == {"us-kyc-app", "eu-claims-app"}
-        _assert_36_columns_equal(hub_by_app["us-kyc-app"], us_live, cols, label="us-kyc-app")
-        _assert_36_columns_equal(hub_by_app["eu-claims-app"], eu_live, cols, label="eu-claims-app")
+        _assert_37_columns_equal(hub_by_app["us-kyc-app"], us_live, cols, label="us-kyc-app")
+        _assert_37_columns_equal(hub_by_app["eu-claims-app"], eu_live, cols, label="eu-claims-app")
 
         batches = hub.query("SELECT * FROM `agent_eval_handoff.gold_handoff_batches`").rows
         assert {str(b["source_region"]) for b in batches} == {"us-central1", "europe-west1"}
@@ -502,8 +551,8 @@ def test_bigquery_transfer_adapters_and_cli_rendering(
     exp_sql, load_sql = render_gcs_bridge_transfer_sql(
         spec.model_copy(update={"staging_gcs_uri": "gs://hub-eu-bridge/handoff"})
     )
-    assert exp_sql.count("EXPORT DATA OPTIONS") == 7
-    assert load_sql.count("LOAD DATA OVERWRITE") == 7
+    assert exp_sql.count("EXPORT DATA OPTIONS") == 19
+    assert load_sql.count("LOAD DATA OVERWRITE") == 19
     assert "LOAD DATA OVERWRITE TEMP TABLE" not in load_sql
     assert "CREATE OR REPLACE TEMP TABLE _xfer_gold_handoff_sme_labels" in load_sql
     assert "IF v_cnt_gold_handoff_sme_labels > 0 THEN" in load_sql
@@ -519,6 +568,8 @@ def test_bigquery_transfer_adapters_and_cli_rendering(
 
     def _mock_hub(sql: str) -> Sequence[Mapping[str, object]]:
         executed.append(("hub", sql))
+        if sql.startswith("SELECT MAX(watermark_to_time)"):
+            return ({"watermark_to_time": "2026-11-25T08:45:00+00:00"},)
         if sql.startswith("SELECT * FROM"):
             return (
                 {
@@ -545,7 +596,12 @@ def test_bigquery_transfer_adapters_and_cli_rendering(
         source_runner=_mock_src,
         hub_runner=_mock_hub,
     )
-    assert [tag for tag, _ in executed] == ["src", "hub", "hub"]
+    assert [tag for tag, _ in executed] == ["hub", "src", "hub", "hub"]
+    assert (
+        "DECLARE v_wm_from TIMESTAMP DEFAULT TIMESTAMP '2026-11-25 08:45:00.000000 UTC';"
+        in executed[1][1]
+    )
+    assert "staged_at > v_wm_from" in executed[1][1]
     assert receipt.trace_eval_count == 12 and receipt.eval_verdict_count == 6
 
     out_sql = tmp_path / "bridge.sql"

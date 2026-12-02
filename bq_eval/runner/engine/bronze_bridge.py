@@ -15,6 +15,7 @@ from bq_eval.core.contract.otel import (
     TracePayloadRecord,
 )
 from bq_eval.core.contract.results import BqQueryCostRow
+from bq_eval.core.contract.sql_manifest import manifest_ci_only_paths, manifest_paths_for_mode
 from bq_eval.core.engine.resources import resolve_packaged_data
 from bq_eval.core.engine.sql_eval import (
     render_calibrated_summary_sql,
@@ -32,48 +33,9 @@ from bq_eval.runner.engine.procedures import StoredProcedureDef
 from bq_eval.runner.engine.silver_udfs import render_silver_sql
 from bq_eval.runner.engine.tvf import TableFunctionDef
 
-SILVER_BOOT_ORDER: tuple[str, ...] = (
-    "silver/reference.sql",
-    "silver/workflow_events.sql",
-    "silver/shape3.sql",
-    "silver/jcs.sql",
-    "silver/spans.sql",
-    "silver/model_calls.sql",
-    "silver/tool_calls.sql",
-    "silver/events.sql",
-    "silver/trace_aux.sql",
-    "silver/traces.sql",
-    "silver/trace_payloads.sql",
-    "silver/outcomes.sql",
-    "silver/capacity/tables.sql",
-    "silver/capacity/requests.sql",
-    "silver/wrapper_views.sql",
-)
-
-GOLD_BOOT_ORDER: tuple[str, ...] = (
-    "core/ddl.sql",
-    "core/gold_handoff_ddl.sql",
-    "core/pricing_seed.sql",
-    "core/gold_cost_views.sql",
-    "core/gold_eval_gates.sql",
-    "core/step2_stateless_eval.sql",
-    "core/step3_saved_results.sql",
-    "core/step3_daily_quota_guard.sql",
-    "core/gold_hub_handoff.sql",
-    "core/summary_views.sql",
-    "core/gold_staging_open.sql",
-    "core/gold_staging_restricted.sql",
-    "core/gold_outcome_rollup.sql",
-    "core/gold_calibrated_summary.sql",
-    "finops/capacity_views.sql",
-)
-
-CI_ONLY_GOLD_BOOT_ORDER: tuple[str, ...] = (
-    "core/ddl.sql",
-    "core/pricing_seed.sql",
-    "core/gold_cost_views.sql",
-    "core/gold_eval_gates.sql",
-)
+SILVER_BOOT_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold", layer="silver")
+GOLD_BOOT_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold", layer="gold")
+CI_ONLY_GOLD_BOOT_ORDER: tuple[str, ...] = manifest_ci_only_paths("gold")
 
 BRONZE_SPAN_EXTRA_COLS: tuple[str, ...] = (
     "trace_id",
@@ -804,6 +766,11 @@ def populate_runner_from_spans(
     if threshold_rows:
         runner.load_rows("agent_eval.workload_thresholds", threshold_rows, append=True)
     if bq_query_jobs:
+        default_job_ts = (
+            min(s.start_time.astimezone(UTC) for s in spans).isoformat()
+            if spans
+            else "2026-01-01T00:00:00+00:00"
+        )
         runner.load_rows(
             "agent_eval.bq_query_jobs",
             [
@@ -815,7 +782,7 @@ def populate_runner_from_spans(
                     "total_slot_ms": j.total_slot_ms,
                     "pricing_mode": j.pricing_mode,
                     "query_cost_usd": j.query_cost_usd,
-                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "created_at": default_job_ts,
                 }
                 for j in bq_query_jobs
             ],

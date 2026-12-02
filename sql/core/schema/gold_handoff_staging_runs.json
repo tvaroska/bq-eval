@@ -1,0 +1,11 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier that ran staging."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the staging run window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the staging run window."},
+  {"name": "run_id", "type": "STRING", "mode": "REQUIRED", "description": "Unique regional staging procedure invocation identifier."},
+  {"name": "run_status", "type": "STRING", "mode": "REQUIRED", "description": "Outcome of the staging invocation: SUCCEEDED or REFUSED."},
+  {"name": "refusal_reason", "type": "STRING", "mode": "NULLABLE", "description": "Diagnostic message recorded when regional staging refused to commit."},
+  {"name": "trace_eval_count", "type": "INT64", "mode": "REQUIRED", "description": "Number of trace evaluation rows staged in this invocation."},
+  {"name": "outcome_count", "type": "INT64", "mode": "REQUIRED", "description": "Number of outcome slice rows staged in this invocation."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when the regional staging status row was written."}
+]

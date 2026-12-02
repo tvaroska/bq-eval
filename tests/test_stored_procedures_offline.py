@@ -592,9 +592,9 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             "SET rubric_prompt = 'STALE_PROMPT' WHERE rubric_id = 'groundedness_4pt_v1'"
         )
         pricing_sql = (SQL_DIR / "core" / "pricing_seed.sql").read_text(encoding="utf-8")
-        step2_sql = (SQL_DIR / "core" / "step2_stateless_eval.sql").read_text(encoding="utf-8")
+        rubrics_sql = (SQL_DIR / "core" / "gold_rubrics.sql").read_text(encoding="utf-8")
         runner.register_sql(pricing_sql)
-        runner.register_sql(step2_sql.split("CREATE OR REPLACE VIEW", maxsplit=1)[0])
+        runner.register_sql(rubrics_sql)
         price_row = runner.query(
             "SELECT input_usd_per_1m FROM `agent_eval.model_pricing_catalog` WHERE model_name = 'gemini-3.8-flash'"
         ).rows[0]

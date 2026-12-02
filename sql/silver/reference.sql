@@ -81,8 +81,9 @@ CLUSTER BY principal_email, business_unit;
 -- Enforce caller-scoped row isolation on stored entitlements; restricted TVFs and 2-hop Authorized Views inherit this filter without hitting BigQuery's non-nested RAP subquery restriction.
 CREATE OR REPLACE ROW ACCESS POLICY rap_unit_entitlements_caller
 ON `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.unit_entitlements`
-GRANT TO ('allAuthenticatedUsers')
+GRANT TO (${RAP_GRANTEES_SQL})
 FILTER USING (LOWER(principal_email) = LOWER(SESSION_USER()));
+${RAP_ADMIN_POLICY_SQL}
 
 CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.platform_spans` (
   trace_id STRING,
@@ -114,7 +115,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.platform_lo
   span_id STRING,
   labels JSON,
   json_payload JSON,
-  otel STRUCT<resource STRUCT<attributes JSON>>
+  otel JSON
 )
 PARTITION BY DATE(timestamp)
 CLUSTER BY log_id, trace, span_id;

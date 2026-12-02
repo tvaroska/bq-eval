@@ -1,0 +1,21 @@
+[
+  {"name": "snapshot_id", "type": "STRING", "mode": "REQUIRED", "description": "Deterministic WORM audit snapshot identifier prefixed with worm:trace_id."},
+  {"name": "snapshot_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when the WORM candidate snapshot row was produced."},
+  {"name": "trace_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluated W3C trace identifier for the audited turn."},
+  {"name": "outcome_id", "type": "STRING", "mode": "NULLABLE", "description": "Associated business outcome identifier if emitted."},
+  {"name": "silver_sql_version", "type": "STRING", "mode": "REQUIRED", "description": "Pinned Silver SQL contract version producing the underlying facts."},
+  {"name": "rubric_version", "type": "STRING", "mode": "NULLABLE", "description": "Semantic rubric version when paired with a semantic evaluation snapshot."},
+  {"name": "judge_model_version", "type": "STRING", "mode": "NULLABLE", "description": "Immutable judge model snapshot identifier when paired with a semantic verdict."},
+  {"name": "agent_version", "type": "STRING", "mode": "NULLABLE", "description": "Application or agent release version extracted from Silver labels."},
+  {"name": "skill_sha256", "type": "STRING", "mode": "NULLABLE", "description": "Evaluated skill SHA-256 digest recorded on the trace."},
+  {"name": "protected_block_sha256", "type": "STRING", "mode": "NULLABLE", "description": "Evaluated compliance protected-block SHA-256 digest verified against skill_registry."},
+  {"name": "calibration_snapshot_id", "type": "STRING", "mode": "NULLABLE", "description": "Active calibration snapshot identifier bound at WORM export time."},
+  {"name": "reference_table_snapshot_json", "type": "JSON", "mode": "NULLABLE", "description": "Text-free frozen SCD-2 reference metadata JSON without raw PII or prompt text."},
+  {"name": "policy_verdicts_json", "type": "JSON", "mode": "REQUIRED", "description": "Structured deterministic Gold policy gate verdicts JSON."},
+  {"name": "args_sha256", "type": "STRING", "mode": "NULLABLE", "description": "RFC 8785 JCS SHA-256 digest of mutating tool arguments."},
+  {"name": "approved_args_sha256", "type": "STRING", "mode": "NULLABLE", "description": "RFC 8785 JCS SHA-256 digest of HITL-approved tool arguments."},
+  {"name": "sor_signature_ref", "type": "STRING", "mode": "NULLABLE", "description": "Optional system-of-record cryptographic receipt reference."},
+  {"name": "subject_dek_key_ref", "type": "STRING", "mode": "NULLABLE", "description": "Optional Cloud KMS per-subject crypto-shredding DEK reference for RTBF."},
+  {"name": "gcs_worm_uri", "type": "STRING", "mode": "NULLABLE", "description": "Retention-locked CMEK GCS object URI holding the immutable WORM archive."},
+  {"name": "snapshot_sha256", "type": "STRING", "mode": "REQUIRED", "description": "Row-level SHA-256 integrity digest over canonical snapshot fields."}
+]

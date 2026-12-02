@@ -1,9 +1,8 @@
--- Gold Shared Priced Text-Free Verdict & SME Calibration Views (`ADR-054`, `ADR-055`).
+-- Gold Shared Region-Keyed Priced Verdicts, SME Calibration, Hub Governance & Health Views (`ADR-054`, `ADR-055`, `ADR-056`).
 -- Hand-off table DDL lives in `sql/core/gold_handoff_ddl.sql` under `${GOLD_HANDOFF_DATASET}`.
 -- Strict open-only boundary: zero references to `silver_restricted`, `silver_internal`,
 -- `agent_eval_internal`, Bronze landing tables, restricted tenant identifiers, or judge rationale text.
 
--- Deduplicated, priced judge verdicts reading exclusively through `v_eval_verdicts_text_free`.
 CREATE OR REPLACE VIEW `agent_eval.v_eval_verdict_priced` AS
 WITH da AS (
   SELECT
@@ -16,6 +15,7 @@ WITH da AS (
     (COALESCE(e.judge_status, 'SCORED') = 'SCORED' AND e.binary_pass IS NOT NULL) AS sc_ok,
     ROW_NUMBER() OVER (
       PARTITION BY
+        e.source_region,
         e.trace_id,
         e.rubric_id,
         IF(
@@ -32,12 +32,13 @@ WITH da AS (
     FROM `agent_eval.v_eval_verdicts_text_free`
     WHERE NOT COALESCE(is_synthetic, FALSE)
     QUALIFY ROW_NUMBER() OVER (
-      PARTITION BY COALESCE(eval_run_id, FORMAT_TIMESTAMP('%Y-%m-%d', evaluated_at)), trace_id, rubric_id
+      PARTITION BY source_region, COALESCE(eval_run_id, FORMAT_TIMESTAMP('%Y-%m-%d', evaluated_at)), trace_id, rubric_id
       ORDER BY IF(COALESCE(judge_status, 'SCORED') = 'SCORED' AND binary_pass IS NOT NULL, 0, 1) ASC, evaluated_at DESC
     ) = 1
   ) AS e
 )
 SELECT
+  e.source_region,
   e.eval_id,
   e.eval_run_id,
   e.apphub_application_id,
@@ -64,12 +65,33 @@ LEFT JOIN `agent_eval.model_pricing_catalog` AS m
   ON e.jmn = m.model_name AND e.evaluated_at >= m.effective_start AND e.evaluated_at < m.effective_end
 LEFT JOIN `agent_eval.v_default_model_pricing` AS d
   ON e.jmn = d.model_name
-QUALIFY ROW_NUMBER() OVER (PARTITION BY e.eval_id ORDER BY m.effective_start DESC, m.effective_end ASC) = 1;
+QUALIFY ROW_NUMBER() OVER (PARTITION BY e.source_region, e.eval_id ORDER BY m.effective_start DESC, m.effective_end ASC) = 1;
 
--- Single authoritative SME calibration, stratum Se/Sp, Gwet AC2, and cut-point agreement view.
+-- Single authoritative per-(source_region, app, rubric) SME calibration, stratum Se/Sp, Gwet AC2, and cut-point agreement view (`ADR-033`, `ADR-056`).
 CREATE OR REPLACE VIEW `agent_eval.v_eval_calibration_metrics` AS
-WITH ssc AS (
+WITH src_sme AS (
   SELECT
+    ${SME_LABELS_SOURCE_REGION_EXPR} AS source_region,
+    apphub_application_id,
+    rubric_id,
+    rubric_version,
+    sampling_stratum,
+    rule0_pass,
+    rater_a_score,
+    rater_b_score,
+    human_ordinal_score,
+    human_pass,
+    judge_ordinal_score,
+    judge_pass,
+    judge_model_snapshot_id,
+    judge_prompt_sha256,
+    validation_expiry_date
+  FROM `${SME_LABELS_RELATION}`
+  WHERE rule0_pass = TRUE
+),
+ssc AS (
+  SELECT
+    source_region,
     app_id,
     rubric_id,
     sb,
@@ -87,6 +109,7 @@ WITH ssc AS (
     ) AS ok
   FROM (
     SELECT
+      source_region,
       apphub_application_id AS app_id,
       rubric_id,
       CASE
@@ -98,17 +121,17 @@ WITH ssc AS (
       COUNTIF(NOT human_pass AND NOT judge_pass) AS tn,
       COUNTIF(human_pass) AS hp,
       COUNTIF(NOT human_pass) AS hn
-    FROM `${SME_LABELS_RELATION}`
-    WHERE rule0_pass = TRUE
-      AND sampling_stratum IS NOT NULL
+    FROM src_sme
+    WHERE sampling_stratum IS NOT NULL
       AND human_pass IS NOT NULL
       AND judge_pass IS NOT NULL
-    GROUP BY 1, 2, 3
+    GROUP BY 1, 2, 3, 4
   )
   WHERE sb IS NOT NULL
 ),
 ssp AS (
   SELECT
+    source_region,
     app_id,
     rubric_id,
     MAX(IF(sb = 'H', stpr, NULL)) AS htpr,
@@ -126,10 +149,11 @@ ssp AS (
     MAX(IF(sb = 'T', v_sp, NULL)) AS tv_sp,
     LOGICAL_OR(sb = 'T' AND ok) AS tok
   FROM ssc
-  GROUP BY 1, 2
+  GROUP BY 1, 2, 3
 ),
 so AS (
   SELECT
+    source_region,
     app_id,
     rubric_id,
     on_c,
@@ -138,6 +162,7 @@ so AS (
     (26.0 / 27.0) * (p1 * (1.0 - p1) + p2 * (1.0 - p2) + p3 * (1.0 - p3) + p4 * (1.0 - p4)) AS pe
   FROM (
     SELECT
+      s.source_region,
       s.apphub_application_id AS app_id,
       s.rubric_id,
       COUNT(*) AS on_c,
@@ -147,16 +172,16 @@ so AS (
       AVG(IF(s.human_ordinal_score = 2, 0.5, 0.0) + IF(s.judge_ordinal_score = 2, 0.5, 0.0)) AS p2,
       AVG(IF(s.human_ordinal_score = 3, 0.5, 0.0) + IF(s.judge_ordinal_score = 3, 0.5, 0.0)) AS p3,
       AVG(IF(s.human_ordinal_score = 4, 0.5, 0.0) + IF(s.judge_ordinal_score = 4, 0.5, 0.0)) AS p4
-    FROM `${SME_LABELS_RELATION}` AS s
+    FROM src_sme AS s
     LEFT JOIN `agent_eval.rubrics` AS r ON s.rubric_id = r.rubric_id
-    WHERE s.rule0_pass = TRUE
-      AND s.human_ordinal_score BETWEEN 1 AND 4
+    WHERE s.human_ordinal_score BETWEEN 1 AND 4
       AND s.judge_ordinal_score BETWEEN 1 AND 4
-    GROUP BY 1, 2
+    GROUP BY 1, 2, 3
   )
 ),
 sd AS (
   SELECT
+    source_region,
     app_id,
     rubric_id,
     dn_c,
@@ -164,6 +189,7 @@ sd AS (
     (26.0 / 27.0) * (p1 * (1.0 - p1) + p2 * (1.0 - p2) + p3 * (1.0 - p3) + p4 * (1.0 - p4)) AS pe
   FROM (
     SELECT
+      source_region,
       apphub_application_id AS app_id,
       rubric_id,
       COUNT(*) AS dn_c,
@@ -172,15 +198,15 @@ sd AS (
       AVG(IF(rater_a_score = 2, 0.5, 0.0) + IF(rater_b_score = 2, 0.5, 0.0)) AS p2,
       AVG(IF(rater_a_score = 3, 0.5, 0.0) + IF(rater_b_score = 3, 0.5, 0.0)) AS p3,
       AVG(IF(rater_a_score = 4, 0.5, 0.0) + IF(rater_b_score = 4, 0.5, 0.0)) AS p4
-    FROM `${SME_LABELS_RELATION}`
-    WHERE rule0_pass = TRUE
-      AND rater_a_score BETWEEN 1 AND 4
+    FROM src_sme
+    WHERE rater_a_score BETWEEN 1 AND 4
       AND rater_b_score BETWEEN 1 AND 4
-    GROUP BY 1, 2
+    GROUP BY 1, 2, 3
   )
 ),
 scm AS (
   SELECT
+    source_region,
     app_id,
     rubric_id,
     tp,
@@ -195,6 +221,7 @@ scm AS (
     srv
   FROM (
     SELECT
+      source_region,
       apphub_application_id AS app_id,
       rubric_id,
       COUNTIF(hj AND human_pass AND judge_pass) AS tp,
@@ -207,13 +234,13 @@ scm AS (
       MAX(rubric_version) AS srv
     FROM (
       SELECT *, (human_pass IS NOT NULL AND judge_pass IS NOT NULL) AS hj
-      FROM `${SME_LABELS_RELATION}`
-      WHERE rule0_pass = TRUE
+      FROM src_sme
     )
-    GROUP BY 1, 2
+    GROUP BY 1, 2, 3
   )
 )
 SELECT
+  cm.source_region,
   cm.app_id,
   cm.rubric_id,
   cm.tp,
@@ -255,6 +282,94 @@ SELECT
   p.tv_sp,
   COALESCE(p.tok, FALSE) AS tok
 FROM scm AS cm
-LEFT JOIN so AS o ON cm.app_id = o.app_id AND cm.rubric_id = o.rubric_id
-LEFT JOIN sd AS d ON cm.app_id = d.app_id AND cm.rubric_id = d.rubric_id
-LEFT JOIN ssp AS p ON cm.app_id = p.app_id AND cm.rubric_id = p.rubric_id;
+LEFT JOIN so AS o ON cm.source_region = o.source_region AND cm.app_id = o.app_id AND cm.rubric_id = o.rubric_id
+LEFT JOIN sd AS d ON cm.source_region = d.source_region AND cm.app_id = d.app_id AND cm.rubric_id = d.rubric_id
+LEFT JOIN ssp AS p ON cm.source_region = p.source_region AND cm.app_id = p.app_id AND cm.rubric_id = p.rubric_id;
+
+-- Hub-side effective risk tier adapter matching `v_regional_app_effective_risk_tier` without `silver_open`.
+CREATE OR REPLACE VIEW `agent_eval.v_hub_app_effective_risk_tier` AS
+SELECT
+  source_region,
+  apphub_application_id,
+  COUNT(*) AS trace_cnt,
+  MIN(COALESCE(effective_risk_tier, risk_tier, 'RL-3b')) AS effective_risk_tier
+FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval`
+WHERE trace_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  AND trace_start_time < CURRENT_TIMESTAMP()
+GROUP BY 1, 2;
+
+-- Per-region hand-off freshness, staging refusal visibility, and tombstone audit health view (`ADR-056`).
+CREATE OR REPLACE VIEW `agent_eval.v_hub_handoff_health` AS
+WITH latest_batch AS (
+  SELECT
+    source_region,
+    batch_id AS last_batch_id,
+    watermark_from_time AS last_watermark_from_time,
+    watermark_to_time AS last_watermark_to_time,
+    transport_mode AS last_transport_mode,
+    transferred_at AS last_transferred_at
+  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_batches`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY source_region ORDER BY transferred_at DESC, batch_id DESC) = 1
+),
+latest_run AS (
+  SELECT
+    source_region,
+    run_id AS last_staging_run_id,
+    run_status AS last_staging_status,
+    refusal_reason AS last_refusal_reason,
+    staged_at AS last_staging_at
+  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY source_region ORDER BY staged_at DESC, run_id DESC) = 1
+),
+run_counts AS (
+  SELECT
+    source_region,
+    COUNT(*) AS total_staging_runs,
+    COUNTIF(run_status = 'SUCCEEDED') AS succeeded_staging_runs,
+    COUNTIF(run_status = 'REFUSED') AS refused_staging_runs
+  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
+  WHERE staged_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  GROUP BY 1
+),
+tomb_counts AS (
+  SELECT
+    source_region,
+    COUNT(*) AS tombstone_count
+  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_tombstones`
+  WHERE staged_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  GROUP BY 1
+),
+regions AS (
+  SELECT source_region FROM latest_batch
+  UNION DISTINCT
+  SELECT source_region FROM latest_run
+  UNION DISTINCT
+  SELECT source_region FROM tomb_counts
+)
+SELECT
+  r.source_region,
+  b.last_batch_id,
+  b.last_transport_mode,
+  b.last_watermark_from_time,
+  b.last_watermark_to_time,
+  b.last_transferred_at,
+  lr.last_staging_run_id,
+  COALESCE(lr.last_staging_status, 'UNKNOWN') AS last_staging_status,
+  lr.last_refusal_reason,
+  lr.last_staging_at,
+  COALESCE(rc.total_staging_runs, 0) AS total_staging_runs,
+  COALESCE(rc.succeeded_staging_runs, 0) AS succeeded_staging_runs,
+  COALESCE(rc.refused_staging_runs, 0) AS refused_staging_runs,
+  COALESCE(tc.tombstone_count, 0) AS tombstone_count,
+  TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), COALESCE(b.last_transferred_at, lr.last_staging_at), MINUTE) AS staleness_minutes,
+  CASE
+    WHEN COALESCE(lr.last_staging_status, 'UNKNOWN') = 'REFUSED' THEN 'STAGING_REFUSED'
+    WHEN b.last_transferred_at IS NULL THEN 'NEVER_TRANSFERRED'
+    WHEN COALESCE(rc.refused_staging_runs, 0) > 0 THEN 'DEGRADED_RECENT_REFUSAL'
+    ELSE 'HEALTHY'
+  END AS health_status
+FROM regions AS r
+LEFT JOIN latest_batch AS b ON r.source_region = b.source_region
+LEFT JOIN latest_run AS lr ON r.source_region = lr.source_region
+LEFT JOIN run_counts AS rc ON r.source_region = rc.source_region
+LEFT JOIN tomb_counts AS tc ON r.source_region = tc.source_region;

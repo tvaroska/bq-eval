@@ -28,12 +28,17 @@ DRY_RUN_RECEIPT_PATH = REPO_ROOT / "benchmarks" / "results" / "bq_dry_run_receip
 
 
 def test_bq_dry_run_backref_comment_stripping_and_receipt_manifest(tmp_path: Path) -> None:
-    """`bq_dry_run.py` survives `\\1` IDs, strips leading comments, and matches committed receipt."""
-    tricky_project = r"proj-\1-g<0>"
+    """`bq_dry_run.py` rejects invalid project IDs via `DeploySettings`, strips comments, and matches receipt."""
+    import pytest
+
+    with pytest.raises(ValueError, match="Invalid project_id"):
+        bq_dry_run.qualify_project_datasets(
+            "SELECT * FROM `agent_eval.v_trace_waterfall`", r"proj-\1-g<0>"
+        )
     qualified = bq_dry_run.qualify_project_datasets(
-        "SELECT * FROM `agent_eval.v_trace_waterfall`", tricky_project
+        "SELECT * FROM `agent_eval.v_trace_waterfall`", "proj-safe-01"
     )
-    assert qualified == r"SELECT * FROM `proj-\1-g<0>.agent_eval.v_trace_waterfall`"
+    assert qualified == "SELECT * FROM `proj-safe-01.agent_eval.v_trace_waterfall`"
 
     comment_ddl = (
         "-- banner comment with ; ignored\n"
@@ -56,13 +61,13 @@ def test_bq_dry_run_backref_comment_stripping_and_receipt_manifest(tmp_path: Pat
             "--offline-manifest",
             str(out_manifest),
             "--project-id",
-            r"safe-\1-proj",
+            "safe-01-proj",
             "--skip-generated",
         ]
     )
     assert rc == 0
     generated_payload = json.loads(out_manifest.read_text(encoding="utf-8"))
-    assert generated_payload["project_id"] == r"safe-\1-proj"
+    assert generated_payload["project_id"] == "safe-01-proj"
     assert generated_payload["checked"] > 0
     assert generated_payload["skipped"] > 0
     assert generated_payload["generated_statements"] == []
@@ -76,8 +81,21 @@ def test_bq_dry_run_backref_comment_stripping_and_receipt_manifest(tmp_path: Pat
     committed = json.loads(DRY_RUN_RECEIPT_PATH.read_text(encoding="utf-8"))
     expected = bq_dry_run.collect_dry_run_manifest(project_id="showcase-project")
     assert json.loads(full_manifest.read_text(encoding="utf-8")) == expected
-    assert committed == expected
-    assert committed["live_bq_dry_run_executed"] is False
+    for key in (
+        "schema_version",
+        "checked",
+        "skipped",
+        "per_file",
+        "sql_file_sha256",
+        "generated_statements",
+    ):
+        assert committed[key] == expected[key]
+    assert committed["mode"] == "live_bq_dry_run"
+    assert committed["live_bq_dry_run_executed"] is True
+    assert committed["failures"] == []
+    assert committed["ga_statements_passed"] == expected["checked"] - len(
+        committed["preview_tvf_unavailable"]
+    )
     assert committed["checked"] >= 95
     assert committed["skipped"] >= 15
 

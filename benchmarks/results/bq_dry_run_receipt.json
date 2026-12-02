@@ -1,16 +1,18 @@
 {
-  "checked": 137,
+  "checked": 155,
+  "failures": [],
+  "ga_statements_passed": 154,
   "generated_statements": [
     "build_ai_generate_table_judge_sql",
     "build_ai_evaluate_agent_sql"
   ],
-  "live_bq_dry_run_executed": false,
-  "mode": "offline_sqlglot_manifest",
+  "live_bq_dry_run_executed": true,
+  "mode": "live_bq_dry_run",
   "per_file": {
     "core/ddl.sql": {
-      "checked": 9,
+      "checked": 8,
       "skipped": 5,
-      "total": 14
+      "total": 13
     },
     "core/gold_calibrated_summary.sql": {
       "checked": 1,
@@ -18,33 +20,58 @@
       "total": 1
     },
     "core/gold_cost_views.sql": {
+      "checked": 6,
+      "skipped": 0,
+      "total": 6
+    },
+    "core/gold_eval_gates.sql": {
       "checked": 7,
       "skipped": 0,
       "total": 7
     },
-    "core/gold_eval_gates.sql": {
-      "checked": 9,
-      "skipped": 0,
-      "total": 9
-    },
     "core/gold_handoff_ddl.sql": {
-      "checked": 7,
+      "checked": 19,
       "skipped": 1,
-      "total": 8
+      "total": 20
+    },
+    "core/gold_hub_cpvo.sql": {
+      "checked": 1,
+      "skipped": 0,
+      "total": 1
     },
     "core/gold_hub_handoff.sql": {
+      "checked": 4,
+      "skipped": 0,
+      "total": 4
+    },
+    "core/gold_outcome_rollup.sql": {
       "checked": 2,
       "skipped": 0,
       "total": 2
     },
-    "core/gold_outcome_rollup.sql": {
+    "core/gold_regional_cpvo.sql": {
+      "checked": 4,
+      "skipped": 0,
+      "total": 4
+    },
+    "core/gold_regional_ddl.sql": {
+      "checked": 3,
+      "skipped": 2,
+      "total": 5
+    },
+    "core/gold_rubrics.sql": {
+      "checked": 1,
+      "skipped": 0,
+      "total": 1
+    },
+    "core/gold_shared_cost_views.sql": {
       "checked": 5,
       "skipped": 0,
       "total": 5
     },
     "core/gold_staging_open.sql": {
-      "checked": 3,
-      "skipped": 1,
+      "checked": 2,
+      "skipped": 2,
       "total": 4
     },
     "core/gold_staging_restricted.sql": {
@@ -58,9 +85,9 @@
       "total": 2
     },
     "core/step2_stateless_eval.sql": {
-      "checked": 10,
-      "skipped": 3,
-      "total": 13
+      "checked": 8,
+      "skipped": 2,
+      "total": 10
     },
     "core/step3_daily_quota_guard.sql": {
       "checked": 7,
@@ -68,9 +95,9 @@
       "total": 8
     },
     "core/step3_saved_results.sql": {
-      "checked": 5,
-      "skipped": 1,
-      "total": 6
+      "checked": 4,
+      "skipped": 0,
+      "total": 4
     },
     "core/summary_views.sql": {
       "checked": 6,
@@ -83,9 +110,9 @@
       "total": 4
     },
     "finops/capacity_views.sql": {
-      "checked": 8,
+      "checked": 9,
       "skipped": 0,
-      "total": 8
+      "total": 9
     },
     "silver/capacity/requests.sql": {
       "checked": 1,
@@ -163,8 +190,14 @@
       "total": 12
     }
   },
+  "preview_tvf_unavailable": [
+    {
+      "reason": "Table-valued function not found: AI.EVALUATE_AGENT (BigQuery Preview allowlist not enabled on sandbox project)",
+      "statement": "build_ai_evaluate_agent_sql"
+    }
+  ],
   "project_id": "showcase-project",
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "skip_prefixes": [
     "CREATE SCHEMA",
     "CREATE EXTERNAL TABLE",
@@ -177,5 +210,43 @@
     "CREATE ROW ACCESS POLICY",
     "ALTER TABLE"
   ],
-  "skipped": 25
+  "skipped": 26,
+  "sql_file_sha256": {
+    "core/ddl.sql": "1ba5fb0352eba66fb881e9d3be5ec35c1abc41499d63252695f64210cb635dc3",
+    "core/gold_calibrated_summary.sql": "c822785f4a05bedde21c3ce8c1b4673b7970e7e8d93171e01771291a6f684917",
+    "core/gold_cost_views.sql": "78614d03b3e6799475bc96b8b1ab440c0c709839b3ca9f934d9b554533cd6122",
+    "core/gold_eval_gates.sql": "251ae6e9f70a02e4bfd41407dbf088c4d5ce113e4f0a355967dcdd34c4766043",
+    "core/gold_handoff_ddl.sql": "9b2261fa2928a665a61f81eaf3238aacd3ed9367c4944466f50838841b2bcd59",
+    "core/gold_hub_cpvo.sql": "82fa252b6cd441176d24924d6ccf10017281def203776e8a149cfc3f25f32795",
+    "core/gold_hub_handoff.sql": "87b5d78abf44b2195a8ae47dd166ed9a5777eae4a3f6ea3d84b5ec1096c5bcc4",
+    "core/gold_outcome_rollup.sql": "ec0f0eeb36fc09e586ce481457c3af4dfa47de63882848421fd2ce45fd0b5471",
+    "core/gold_regional_cpvo.sql": "e7f45d77dda7d151000aafd633ebd7c424e0565be6fa98fa195619103a033f37",
+    "core/gold_regional_ddl.sql": "9bdae286240ff29c36fc292be9aeeee9cf36fbc460b14d9acacc7072eb567b5c",
+    "core/gold_rubrics.sql": "0b4c65a08ecacc7676525c8a45658a620e752262394b7ad7b2a78c0fb2883bf9",
+    "core/gold_shared_cost_views.sql": "668b3b0aa7122ec5a78b3692e9aaae467cdc06241f9a199ecc94a22dba8e44dc",
+    "core/gold_staging_open.sql": "25854188a3137627a71e100d19987e27a9cb5792b6fcd833809e20de01e11325",
+    "core/gold_staging_restricted.sql": "5c0c54847ef85554083b3b499677c6a11dae47e7f4ccc4419739f86f950ba780",
+    "core/pricing_seed.sql": "0964ebcb6b437e2676cd3c759ad8cbaf126a8340293983e6fed7024273dcb89b",
+    "core/step2_stateless_eval.sql": "33604358bcafa717ee354c45b4aeff6a7907edd9717ca0d18894f5e209c420c2",
+    "core/step3_daily_quota_guard.sql": "c9bb1671116e3774108fd4d85f42d9b35f49d5da30d86f6173a70fbcc5651c51",
+    "core/step3_saved_results.sql": "677f1d2a1396cd21928bdf71dac98b8b145c3f41a1eb8dd5bb8a0ba5e0ac9147",
+    "core/summary_views.sql": "a5daa104e5d09d13ab1794f8e8ddb91cfca1f59d7c85169a3ee878cc276b6ebd",
+    "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
+    "finops/capacity_views.sql": "a0f938e7f84803592db9bd792a548e3d3a2411104e4190673f7aebb1ff0dad52",
+    "silver/capacity/requests.sql": "69522ace7b51591c37d2f7a1895b52b078fecd756862ce00dcbce392a20d9885",
+    "silver/capacity/tables.sql": "12bf0397907368afe8a6934aa5594365af9cfe5f3db0521dafeb4696f4a4fca6",
+    "silver/events.sql": "1055a06f8ef0387827982ef7af2a1cf8ebfbb1a11e948360c2e78d3c2a281a35",
+    "silver/jcs.sql": "d79a9b0b81b5cee9f2fd18e8dc9d4d286a1d1814fb3e921a71e73f5d17aa1699",
+    "silver/model_calls.sql": "22108df8cbeda896429247b0a74237c08e34fb23b9d5a9ca45eb353caf2a3c2d",
+    "silver/outcomes.sql": "2ff2ddce8542ea2cc2b3e847350d63320255f8a40e282fab1bb5b74966046322",
+    "silver/reference.sql": "48fed845bd58d8a93807750f8aca7fd35db54fa76c98a48dada627542f25bf9c",
+    "silver/shape3.sql": "0bf259660716698154e5420ac70ec0de292dd8ab971cb216dc40663d56be5bd2",
+    "silver/spans.sql": "4ce63975b98618806c31062a587335fd35a8f4b967ac21c4b3585f4c808f301c",
+    "silver/tool_calls.sql": "6d6bf0968a45b23af50a1c4c3b3f967922b047ac0ce52958fd524dc47299cb9f",
+    "silver/trace_aux.sql": "a6da98d922258e057e33d961636b7f8826468b39cd1bfba1206dbd20270f45cc",
+    "silver/trace_payloads.sql": "416b28f130787391801bf35b10d15af0943e63e3e58de3033a6db113c4f56eb7",
+    "silver/traces.sql": "b55f4a44afce2ac72c4f90359ffeecc0610b19449d152d37d81e80201d059733",
+    "silver/workflow_events.sql": "304b1f01ef568777a7dce05f176d07d3b67c259d59647ceb80232a2e7aece12f",
+    "silver/wrapper_views.sql": "d3b4b994f9870a4396d27bba821b54f934afe351aeddebd3e9ef8e7906fe2665"
+  }
 }

@@ -1,16 +1,17 @@
-"""Hub Transfer Port and BigQuery adapters (same-location SQL and Mode-3 GCS bridge; `ADR-055`)."""
+"""Hub Transfer Port and BigQuery adapters (same-location SQL and Mode-3 GCS bridge; `ADR-055`, `ADR-056`)."""
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
 from bq_eval.core.contract.handoff import (
     HANDOFF_PROVENANCE_COLUMNS,
     HANDOFF_SCHEMA_TABLES,
+    STAGED_HANDOFF_TABLES,
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
     HandoffTransferReceipt,
@@ -25,9 +26,12 @@ from bq_eval.deploy.engine.handoff_contract import load_handoff_schemas
 _REGION_RE = re.compile(r"^[a-zA-Z0-9_-]{2,32}$")
 _BATCH_ID_RE = re.compile(r"^[a-zA-Z0-9_.:-]{4,128}$")
 _GCS_URI_RE = re.compile(r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/[a-zA-Z0-9_./-]+$")
-_STAGED_TABLES: frozenset[str] = frozenset(
-    {"gold_handoff_trace_eval", "gold_handoff_outcomes", "gold_handoff_outcome_traces"}
-)
+_UNRESOLVED_TPL_RE = re.compile(r"\$\{[a-zA-Z0-9_]+\}")
+_STAGED_SET: frozenset[str] = frozenset(STAGED_HANDOFF_TABLES)
+_COMMIT_MARKER = "SET v_wm_to = COALESCE("
+_GCS_BRIDGE_COUNT_COLS: dict[str, str] = {
+    tname: f"cnt_{tname.removeprefix('gold_handoff_')}" for tname in TRANSFERRED_HANDOFF_TABLES
+}
 
 
 def _parse_iso_utc(raw: str, name: str) -> datetime:
@@ -88,7 +92,13 @@ def validate_handoff_transfer_spec(
     hub_proj = validate_sql_identifier(spec.hub_project, "hub_project", allow_hyphen=True)
     src_gold = validate_sql_identifier(spec.source_gold_dataset, "source_gold_dataset")
     src_ho = validate_sql_identifier(spec.source_handoff_dataset, "source_handoff_dataset")
+    src_ref = validate_sql_identifier(spec.source_silver_ref_dataset, "source_silver_ref_dataset")
+    src_open = validate_sql_identifier(
+        spec.source_silver_open_dataset, "source_silver_open_dataset"
+    )
     hub_ho = validate_sql_identifier(spec.hub_handoff_dataset, "hub_handoff_dataset")
+    if spec.active_window_hours < 1:
+        raise ValueError(f"active_window_hours must be >= 1, got {spec.active_window_hours}")
     batch_id = spec.batch_id.strip() or build_default_batch_id(region, from_dt, to_dt)
     if not _BATCH_ID_RE.fullmatch(batch_id):
         raise ValueError(f"Invalid batch_id: {batch_id!r}")
@@ -107,6 +117,8 @@ def validate_handoff_transfer_spec(
             "hub_project": hub_proj,
             "source_gold_dataset": src_gold,
             "source_handoff_dataset": src_ho,
+            "source_silver_ref_dataset": src_ref,
+            "source_silver_open_dataset": src_open,
             "hub_handoff_dataset": hub_ho,
             "staging_gcs_uri": staging_uri,
             "batch_id": batch_id,
@@ -115,8 +127,12 @@ def validate_handoff_transfer_spec(
     return normalized, _format_bq_ts(from_dt), _format_bq_ts(to_dt)
 
 
+def _resolve_sql_dir(sql_dir: Path | None) -> Path:
+    return sql_dir if sql_dir is not None else resolve_packaged_data("sql")
+
+
 def _load_validated_schemas(sql_dir: Path | None) -> dict[str, tuple[HandoffColumnSpec, ...]]:
-    resolved = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
+    resolved = _resolve_sql_dir(sql_dir)
     schemas, errs = load_handoff_schemas(resolved)
     if errs:
         raise ValueError(f"Invalid Gold hand-off schemas: {'; '.join(errs)}")
@@ -132,171 +148,58 @@ def transfer_projection_columns(sql_dir: Path | None = None) -> dict[str, tuple[
     }
 
 
-def _select_projection_sql(
-    table_name: str,
-    cols: Sequence[HandoffColumnSpec],
-    *,
-    region: str,
-    bq_from: str,
-    bq_to: str,
-) -> str:
-    if table_name in _STAGED_TABLES:
-        return ", ".join(c.name for c in cols)
-    non_prov = [c.name for c in cols if c.name not in HANDOFF_PROVENANCE_COLUMNS]
-    prov = (
-        f"'{region}' AS source_region, "
-        f"TIMESTAMP '{bq_from}' AS window_from_time, "
-        f"TIMESTAMP '{bq_to}' AS window_to_time"
-    )
-    return f"{prov}, {', '.join(non_prov)}"
-
-
-def _source_select_sql(
-    table_name: str,
-    cols: Sequence[HandoffColumnSpec],
-    spec: HandoffTransferSpec,
-    bq_from: str,
-    bq_to: str,
-) -> str:
-    proj_sql = _select_projection_sql(
-        table_name, cols, region=spec.source_region, bq_from=bq_from, bq_to=bq_to
-    )
-    src_ho = f"`{spec.source_project}.{spec.source_handoff_dataset}"
-    src_gold = f"`{spec.source_project}.{spec.source_gold_dataset}"
-    r = spec.source_region
-    if table_name == "gold_handoff_trace_eval":
-        return (
-            f"SELECT {proj_sql}\n"
-            f"FROM {src_ho}.gold_handoff_trace_eval`\n"
-            f"WHERE source_region = '{r}'\n"
-            f"  AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}')\n"
-            f"    OR (trace_start_time >= TIMESTAMP '{bq_from}' AND trace_start_time < TIMESTAMP '{bq_to}'))"
-        )
-    if table_name == "gold_handoff_outcomes":
-        return (
-            f"SELECT {proj_sql}\n"
-            f"FROM {src_ho}.gold_handoff_outcomes`\n"
-            f"WHERE source_region = '{r}'\n"
-            f"  AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}')\n"
-            f"    OR (activity_time >= TIMESTAMP '{bq_from}' AND activity_time < TIMESTAMP '{bq_to}'))"
-        )
-    if table_name == "gold_handoff_outcome_traces":
-        return (
-            f"SELECT {proj_sql}\n"  # noqa: S608
-            f"FROM {src_ho}.gold_handoff_outcome_traces`\n"
-            f"WHERE source_region = '{r}'\n"
-            f"  AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}')\n"
-            f"    OR (activity_time >= TIMESTAMP '{bq_from}' AND activity_time < TIMESTAMP '{bq_to}')\n"
-            f"    OR outcome_id IN (SELECT DISTINCT outcome_id FROM {src_ho}.gold_handoff_outcomes` "
-            f"WHERE source_region = '{r}' AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}') "
-            f"OR (activity_time >= TIMESTAMP '{bq_from}' AND activity_time < TIMESTAMP '{bq_to}'))))"
-        )
-    if table_name == "gold_handoff_eval_verdicts":
-        return (
-            f"SELECT {proj_sql}\n"  # noqa: S608
-            f"FROM {src_gold}.v_eval_verdicts_text_free`\n"
-            f"WHERE (evaluated_at >= TIMESTAMP '{bq_from}' AND evaluated_at < TIMESTAMP '{bq_to}')\n"
-            f"   OR trace_id IN (SELECT DISTINCT trace_id FROM {src_ho}.gold_handoff_trace_eval` "
-            f"WHERE source_region = '{r}' AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}') "
-            f"OR (trace_start_time >= TIMESTAMP '{bq_from}' AND trace_start_time < TIMESTAMP '{bq_to}')))\n"
-            f"   OR outcome_id IN (SELECT DISTINCT outcome_id FROM {src_ho}.gold_handoff_outcomes` "
-            f"WHERE source_region = '{r}' AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}') "
-            f"OR (activity_time >= TIMESTAMP '{bq_from}' AND activity_time < TIMESTAMP '{bq_to}')))"
-        )
-    if table_name == "gold_handoff_sme_labels":
-        return f"SELECT {proj_sql}\nFROM {src_gold}.sme_labels`"
-    return (
-        f"SELECT {proj_sql}\n"  # noqa: S608
-        f"FROM {src_gold}.bq_query_jobs`\n"
-        f"WHERE (created_at >= TIMESTAMP '{bq_from}' AND created_at < TIMESTAMP '{bq_to}')\n"
-        f"   OR apphub_application_id IN (SELECT DISTINCT apphub_application_id FROM {src_ho}.gold_handoff_trace_eval` "
-        f"WHERE source_region = '{r}' AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}') "
-        f"OR (trace_start_time >= TIMESTAMP '{bq_from}' AND trace_start_time < TIMESTAMP '{bq_to}')))\n"
-        f"   OR outcome_id IN (SELECT DISTINCT outcome_id FROM {src_ho}.gold_handoff_outcomes` "
-        f"WHERE source_region = '{r}' AND ((window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}') "
-        f"OR (activity_time >= TIMESTAMP '{bq_from}' AND activity_time < TIMESTAMP '{bq_to}')))"
-    )
-
-
-def _hub_delete_predicate(
-    table_name: str, spec: HandoffTransferSpec, bq_from: str, bq_to: str
-) -> str:
-    r = spec.source_region
-    tmp = f"_xfer_{table_name}"
-    if table_name == "gold_handoff_trace_eval":
-        return (
-            f"source_region = '{r}' AND (\n"  # noqa: S608
-            f"      (window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}')\n"
-            f"      OR (trace_start_time >= TIMESTAMP '{bq_from}' AND trace_start_time < TIMESTAMP '{bq_to}')\n"
-            f"      OR trace_id IN (SELECT DISTINCT trace_id FROM {tmp})\n"
-            f"    )"
-        )
-    if table_name in ("gold_handoff_outcomes", "gold_handoff_outcome_traces"):
-        return (
-            f"source_region = '{r}' AND (\n"  # noqa: S608
-            f"      (window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}')\n"
-            f"      OR (activity_time >= TIMESTAMP '{bq_from}' AND activity_time < TIMESTAMP '{bq_to}')\n"
-            f"      OR outcome_id IN (SELECT DISTINCT outcome_id FROM {tmp})\n"
-            f"    )"
-        )
-    if table_name == "gold_handoff_eval_verdicts":
-        return (
-            f"source_region = '{r}' AND (\n"  # noqa: S608
-            f"      (window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}')\n"
-            f"      OR (evaluated_at >= TIMESTAMP '{bq_from}' AND evaluated_at < TIMESTAMP '{bq_to}')\n"
-            f"      OR eval_id IN (SELECT DISTINCT eval_id FROM {tmp})\n"
-            f"    )"
-        )
-    if table_name == "gold_handoff_sme_labels":
-        return f"source_region = '{r}'"
-    return (
-        f"source_region = '{r}' AND (\n"  # noqa: S608
-        f"      (window_from_time >= TIMESTAMP '{bq_from}' AND window_to_time <= TIMESTAMP '{bq_to}')\n"
-        f"      OR (created_at >= TIMESTAMP '{bq_from}' AND created_at < TIMESTAMP '{bq_to}')\n"
-        f"      OR job_id IN (SELECT DISTINCT job_id FROM {tmp})\n"
-        f"    )"
-    )
-
-
-def _render_hub_commit_block(
-    spec: HandoffTransferSpec,
+def _template_vars(
+    norm: HandoffTransferSpec,
     schemas: Mapping[str, tuple[HandoffColumnSpec, ...]],
     bq_from: str,
     bq_to: str,
+    *,
+    transport_mode: str,
+) -> dict[str, str]:
+    values: dict[str, str] = {
+        "source_project": norm.source_project,
+        "source_handoff_dataset": norm.source_handoff_dataset,
+        "source_gold_dataset": norm.source_gold_dataset,
+        "source_silver_ref_dataset": norm.source_silver_ref_dataset,
+        "source_silver_open_dataset": norm.source_silver_open_dataset,
+        "hub_project": norm.hub_project,
+        "hub_handoff_dataset": norm.hub_handoff_dataset,
+        "source_region": norm.source_region,
+        "transport_mode": transport_mode,
+        "from_expr": f"TIMESTAMP '{bq_from}'",
+        "to_expr": f"TIMESTAMP '{bq_to}'",
+        "batch_expr": f"'{norm.batch_id}'",
+        "active_window_hours": str(norm.active_window_hours),
+    }
+    for tname in HANDOFF_SCHEMA_TABLES:
+        short = tname.removeprefix("gold_handoff_")
+        values[f"cols_{short}"] = ", ".join(c.name for c in schemas[tname])
+        if tname not in _STAGED_SET and tname != "gold_handoff_batches":
+            values[f"non_prov_{short}"] = ", ".join(
+                c.name for c in schemas[tname] if c.name not in HANDOFF_PROVENANCE_COLUMNS
+            )
+    return values
+
+
+def _render_transfer_template(  # noqa: PLR0913
+    norm: HandoffTransferSpec,
+    schemas: Mapping[str, tuple[HandoffColumnSpec, ...]],
+    bq_from: str,
+    bq_to: str,
+    *,
+    sql_dir: Path | None,
+    transport_mode: str,
 ) -> str:
-    hub_ho = f"`{spec.hub_project}.{spec.hub_handoff_dataset}"
-    lines = ["BEGIN TRANSACTION;"]
-    for tname in TRANSFERRED_HANDOFF_TABLES:
-        col_list = ", ".join(c.name for c in schemas[tname])
-        pred = _hub_delete_predicate(tname, spec, bq_from, bq_to)
-        lines.append(f"  DELETE FROM {hub_ho}.{tname}`\n  WHERE {pred};")  # noqa: S608
-        lines.append(
-            f"  INSERT INTO {hub_ho}.{tname}` ({col_list})\n  SELECT {col_list} FROM _xfer_{tname};"  # noqa: S608
-        )
-    lines.append(
-        f"  DELETE FROM {hub_ho}.gold_handoff_batches`\n"  # noqa: S608
-        f"  WHERE source_region = '{spec.source_region}' AND batch_id = '{spec.batch_id}';"
-    )
-    batch_cols = ", ".join(c.name for c in schemas["gold_handoff_batches"])
-    lines.append(
-        f"  INSERT INTO {hub_ho}.gold_handoff_batches` ({batch_cols})\n"  # noqa: S608
-        f"  SELECT\n"
-        f"    '{spec.source_region}' AS source_region,\n"
-        f"    '{spec.batch_id}' AS batch_id,\n"
-        f"    TIMESTAMP '{bq_from}' AS window_from_time,\n"
-        f"    TIMESTAMP '{bq_to}' AS window_to_time,\n"
-        f"    '{spec.transport}' AS transport_mode,\n"
-        f"    (SELECT COUNT(*) FROM _xfer_gold_handoff_trace_eval) AS trace_eval_count,\n"
-        f"    (SELECT COUNT(*) FROM _xfer_gold_handoff_outcomes) AS outcome_count,\n"
-        f"    (SELECT COUNT(*) FROM _xfer_gold_handoff_outcome_traces) AS outcome_trace_count,\n"
-        f"    (SELECT COUNT(*) FROM _xfer_gold_handoff_eval_verdicts) AS eval_verdict_count,\n"
-        f"    (SELECT COUNT(*) FROM _xfer_gold_handoff_sme_labels) AS sme_label_count,\n"
-        f"    (SELECT COUNT(*) FROM _xfer_gold_handoff_bq_query_jobs) AS bq_query_job_count,\n"
-        f"    {_manifest_sha_sql(spec, bq_from, bq_to)} AS manifest_sha256,\n"
-        f"    CURRENT_TIMESTAMP() AS transferred_at;"
-    )
-    lines.append("COMMIT TRANSACTION;")
-    return "\n\n".join(lines) + "\n"
+    tpl_path = _resolve_sql_dir(sql_dir) / "core" / "templates" / "gold_hub_transfer.sql.tpl"
+    rendered = tpl_path.read_text(encoding="utf-8")
+    for key, val in _template_vars(
+        norm, schemas, bq_from, bq_to, transport_mode=transport_mode
+    ).items():
+        rendered = rendered.replace(f"${{{key}}}", val)
+    unresolved = sorted(set(_UNRESOLVED_TPL_RE.findall(rendered)))
+    if unresolved:
+        raise ValueError(f"Unresolved placeholders in gold_hub_transfer.sql.tpl: {unresolved}")
+    return rendered
 
 
 def render_same_location_transfer_sql(
@@ -304,59 +207,72 @@ def render_same_location_transfer_sql(
     *,
     sql_dir: Path | None = None,
 ) -> str:
-    """Render atomic same-location cross-project region-to-hub BigQuery transfer SQL."""
+    """Render atomic same-location watermark transfer SQL from the single shared template."""
     norm, bq_from, bq_to = validate_handoff_transfer_spec(spec)
     schemas = _load_validated_schemas(sql_dir)
-    header = (
-        f"-- Same-Location Hub Transfer Port ({norm.source_region}: {bq_from} -> {bq_to})\n"
-        f"-- Source: {norm.source_project}.{norm.source_handoff_dataset} -> Hub: {norm.hub_project}.{norm.hub_handoff_dataset}\n"
+    return _render_transfer_template(
+        norm, schemas, bq_from, bq_to, sql_dir=sql_dir, transport_mode="bq_same_location"
     )
-    temp_blocks = [
-        f"CREATE OR REPLACE TEMP TABLE _xfer_{tname} AS\n"
-        f"{_source_select_sql(tname, schemas[tname], norm, bq_from, bq_to)};"
+
+
+def _manifest_sha_sql(norm: HandoffTransferSpec, bq_from: str, bq_to: str) -> str:
+    count_terms = ", '|',\n      ".join(
+        f"CAST((SELECT COUNT(*) FROM _xfer_{tname}) AS STRING)"  # noqa: S608
         for tname in TRANSFERRED_HANDOFF_TABLES
-    ]
-    return (
-        header
-        + "\n\n".join(temp_blocks)
-        + "\n\n"
-        + _render_hub_commit_block(norm, schemas, bq_from, bq_to)
     )
-
-
-def _manifest_sha_sql(spec: HandoffTransferSpec, bq_from: str, bq_to: str) -> str:
     return (
-        f"TO_HEX(SHA256(CONCAT(\n"  # noqa: S608
-        f"      '{spec.source_region}|', '{spec.batch_id}|', '{bq_from}|', '{bq_to}|',\n"
-        f"      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_trace_eval) AS STRING), '|',\n"
-        f"      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_outcomes) AS STRING), '|',\n"
-        f"      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_outcome_traces) AS STRING), '|',\n"
-        f"      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_eval_verdicts) AS STRING), '|',\n"
-        f"      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_sme_labels) AS STRING), '|',\n"
-        f"      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_bq_query_jobs) AS STRING)\n"
+        f"TO_HEX(SHA256(CONCAT(\n"
+        f"      '{norm.source_region}|', '{norm.batch_id}|', '{bq_from}|', '{bq_to}|',\n"
+        f"      {count_terms}\n"
         f"    )))"
     )
+
+
+def _extract_region_temp_blocks(same_location_sql: str) -> list[str]:
+    """Derive region-local export temp tables from the single transfer template without Hub reads."""
+    start = same_location_sql.index("CREATE OR REPLACE TEMP TABLE _xfer_")
+    end = same_location_sql.index(_COMMIT_MARKER)
+    return [same_location_sql[start:end].strip()]
+
+
+def _format_watermark_param(watermark_from_time: datetime | str | None) -> str:
+    if watermark_from_time is None:
+        return "1970-01-01 00:00:00.000000 UTC"
+    if isinstance(watermark_from_time, datetime):
+        return _format_bq_ts(watermark_from_time)
+    cleaned = watermark_from_time.strip()
+    if not cleaned:
+        return "1970-01-01 00:00:00.000000 UTC"
+    if cleaned.endswith(" UTC"):
+        cleaned = f"{cleaned[:-4]}+00:00"
+    return _format_bq_ts(_parse_iso_utc(cleaned, "watermark_from_time"))
 
 
 def render_gcs_bridge_transfer_sql(
     spec: HandoffTransferSpec,
     *,
     sql_dir: Path | None = None,
+    watermark_from_time: datetime | str | None = None,
 ) -> tuple[str, str]:
     """Render Mode-3 cross-location `(region_export_sql, hub_load_sql)` via GCS Parquet bridge."""
     bridge_spec = spec.model_copy(update={"transport": "gcs_bridge"})
     norm, bq_from, bq_to = validate_handoff_transfer_spec(bridge_spec)
     schemas = _load_validated_schemas(sql_dir)
+    rendered_tpl = _render_transfer_template(
+        norm, schemas, bq_from, bq_to, sql_dir=sql_dir, transport_mode="gcs_bridge"
+    )
+    bq_wm_from = _format_watermark_param(watermark_from_time)
     batch_prefix = f"{norm.staging_gcs_uri}/region={norm.source_region}/batch={norm.batch_id}"
     stage_slug = hashlib.sha256(f"{norm.source_region}|{norm.batch_id}".encode()).hexdigest()[:12]
     hub_ho = f"`{norm.hub_project}.{norm.hub_handoff_dataset}"
     manifest_sha_expr = _manifest_sha_sql(norm, bq_from, bq_to)
 
-    temp_export_blocks = [
-        f"CREATE OR REPLACE TEMP TABLE _xfer_{tname} AS\n"
-        f"{_source_select_sql(tname, schemas[tname], norm, bq_from, bq_to)};"
-        for tname in TRANSFERRED_HANDOFF_TABLES
-    ]
+    region_decl = (
+        f"DECLARE v_from TIMESTAMP DEFAULT TIMESTAMP '{bq_from}';\n"
+        f"DECLARE v_to TIMESTAMP DEFAULT TIMESTAMP '{bq_to}';\n"
+        f"DECLARE v_wm_from TIMESTAMP DEFAULT TIMESTAMP '{bq_wm_from}';\n"
+        f"DECLARE v_active_from TIMESTAMP DEFAULT LEAST(v_from, TIMESTAMP_SUB(v_to, INTERVAL {norm.active_window_hours} HOUR));"
+    )
     export_blocks = [
         f"EXPORT DATA OPTIONS (\n"
         f"  uri = '{batch_prefix}/{tname}/*.parquet',\n"
@@ -365,8 +281,12 @@ def render_gcs_bridge_transfer_sql(
         f") AS\nSELECT {', '.join(c.name for c in schemas[tname])} FROM _xfer_{tname};"
         for tname in TRANSFERRED_HANDOFF_TABLES
     ]
+    manifest_select_counts = ",\n".join(
+        f"  (SELECT COUNT(*) FROM _xfer_{tname}) AS {_GCS_BRIDGE_COUNT_COLS[tname]}"  # noqa: S608
+        for tname in TRANSFERRED_HANDOFF_TABLES
+    )
     export_manifest = (
-        f"EXPORT DATA OPTIONS (\n"  # noqa: S608
+        f"EXPORT DATA OPTIONS (\n"
         f"  uri = '{batch_prefix}/_manifest/*.parquet',\n"
         f"  format = 'PARQUET',\n"
         f"  overwrite = true\n"
@@ -374,38 +294,43 @@ def render_gcs_bridge_transfer_sql(
         f"SELECT\n"
         f"  '{norm.source_region}' AS source_region,\n"
         f"  '{norm.batch_id}' AS batch_id,\n"
-        f"  TIMESTAMP '{bq_from}' AS window_from_time,\n"
-        f"  TIMESTAMP '{bq_to}' AS window_to_time,\n"
-        f"  (SELECT COUNT(*) FROM _xfer_gold_handoff_trace_eval) AS trace_eval_count,\n"
-        f"  (SELECT COUNT(*) FROM _xfer_gold_handoff_outcomes) AS outcome_count,\n"
-        f"  (SELECT COUNT(*) FROM _xfer_gold_handoff_outcome_traces) AS outcome_trace_count,\n"
-        f"  (SELECT COUNT(*) FROM _xfer_gold_handoff_eval_verdicts) AS eval_verdict_count,\n"
-        f"  (SELECT COUNT(*) FROM _xfer_gold_handoff_sme_labels) AS sme_label_count,\n"
-        f"  (SELECT COUNT(*) FROM _xfer_gold_handoff_bq_query_jobs) AS bq_query_job_count,\n"
+        f"  v_from AS window_from_time,\n"
+        f"  v_to AS window_to_time,\n"
+        f"{manifest_select_counts},\n"
         f"  {manifest_sha_expr} AS manifest_sha256;"
     )
     region_sql = (
         f"-- Mode-3 Hub Transfer Port Export ({norm.source_region}: {bq_from} -> {bq_to})\n"
-        + "\n\n".join([*temp_export_blocks, *export_blocks, export_manifest])
+        + "\n\n".join(
+            [
+                region_decl,
+                *_extract_region_temp_blocks(rendered_tpl),
+                *export_blocks,
+                export_manifest,
+            ]
+        )
         + "\n"
     )
 
-    count_field = {
-        "gold_handoff_trace_eval": "trace_eval_count",
-        "gold_handoff_outcomes": "outcome_count",
-        "gold_handoff_outcome_traces": "outcome_trace_count",
-        "gold_handoff_eval_verdicts": "eval_verdict_count",
-        "gold_handoff_sme_labels": "sme_label_count",
-        "gold_handoff_bq_query_jobs": "bq_query_job_count",
-    }
     stage_manifest = f"{hub_ho}._xfer_stage_{stage_slug}_manifest`"
-    load_preamble = [
+    manifest_cols_ddl = ", ".join(
+        f"{_GCS_BRIDGE_COUNT_COLS[tname]} INT64" for tname in TRANSFERRED_HANDOFF_TABLES
+    )
+    hub_preamble = [
+        f"DECLARE v_from TIMESTAMP DEFAULT TIMESTAMP '{bq_from}';",
+        f"DECLARE v_to TIMESTAMP DEFAULT TIMESTAMP '{bq_to}';",
+        f"DECLARE v_active_from TIMESTAMP DEFAULT LEAST(v_from, TIMESTAMP_SUB(v_to, INTERVAL {norm.active_window_hours} HOUR));",
+        f"DECLARE v_batch STRING DEFAULT '{norm.batch_id}';",
+        "DECLARE v_wm_from TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00.000000 UTC';",
+        "DECLARE v_wm_to TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00.000000 UTC';",
         "DECLARE v_expected_sha STRING;",
         *(f"DECLARE v_cnt_{tname} INT64 DEFAULT 0;" for tname in TRANSFERRED_HANDOFF_TABLES),
+        f"SET v_wm_from = COALESCE(\n"  # noqa: S608
+        f"  (SELECT MAX(watermark_to_time) FROM {hub_ho}.gold_handoff_batches` WHERE source_region = '{norm.source_region}'),\n"
+        f"  TIMESTAMP '1970-01-01 00:00:00.000000 UTC'\n);",
         f"LOAD DATA OVERWRITE {stage_manifest} (\n"
         f"  source_region STRING, batch_id STRING, window_from_time TIMESTAMP, window_to_time TIMESTAMP,\n"
-        f"  trace_eval_count INT64, outcome_count INT64, outcome_trace_count INT64,\n"
-        f"  eval_verdict_count INT64, sme_label_count INT64, bq_query_job_count INT64,\n"
+        f"  {manifest_cols_ddl},\n"
         f"  manifest_sha256 STRING\n"
         f")\n"
         f"OPTIONS (expiration_timestamp = TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR))\n"
@@ -415,7 +340,7 @@ def render_gcs_bridge_transfer_sql(
         f");",
         f"SET v_expected_sha = (SELECT manifest_sha256 FROM {stage_manifest} LIMIT 1);",  # noqa: S608
         *(
-            f"SET v_cnt_{tname} = (SELECT {count_field[tname]} FROM {stage_manifest} LIMIT 1);"  # noqa: S608
+            f"SET v_cnt_{tname} = (SELECT {_GCS_BRIDGE_COUNT_COLS[tname]} FROM {stage_manifest} LIMIT 1);"  # noqa: S608
             for tname in TRANSFERRED_HANDOFF_TABLES
         ),
         f"DROP TABLE IF EXISTS {stage_manifest};",
@@ -447,11 +372,11 @@ def render_gcs_bridge_transfer_sql(
         f"  RAISE USING MESSAGE = 'Mode-3 GCS bridge transfer refused: loaded row manifest mismatch';\n"
         f"END IF;"
     )
+    hub_commit_block = rendered_tpl[rendered_tpl.index(_COMMIT_MARKER) :].strip()
     hub_sql = (
         f"-- Mode-3 Hub Transfer Port Load ({norm.source_region}: {bq_from} -> {bq_to})\n"
-        + "\n\n".join([*load_preamble, *load_blocks, verify_manifest_guard])
-        + "\n\n"
-        + _render_hub_commit_block(norm, schemas, bq_from, bq_to)
+        + "\n\n".join([*hub_preamble, *load_blocks, verify_manifest_guard, hub_commit_block])
+        + "\n"
     )
     return region_sql, hub_sql
 
@@ -474,7 +399,17 @@ def execute_bigquery_handoff_transfer(
         eff_src = source_runner or bq_cli_query_runner(
             norm.source_project, labels={"step": "handoff-export"}
         )
-        export_sql, load_sql = render_gcs_bridge_transfer_sql(norm, sql_dir=sql_dir)
+        wm_sql = (
+            f"SELECT MAX(watermark_to_time) AS watermark_to_time "  # noqa: S608
+            f"FROM `{norm.hub_project}.{norm.hub_handoff_dataset}.gold_handoff_batches` "
+            f"WHERE source_region = '{norm.source_region}'"
+        )
+        wm_rows = eff_hub(wm_sql)
+        hub_wm_raw = wm_rows[0].get("watermark_to_time") if wm_rows else None
+        hub_wm = str(hub_wm_raw) if hub_wm_raw is not None and str(hub_wm_raw).strip() else None
+        export_sql, load_sql = render_gcs_bridge_transfer_sql(
+            norm, sql_dir=sql_dir, watermark_from_time=hub_wm
+        )
         eff_src(export_sql)
         eff_hub(load_sql)
     else:
@@ -495,6 +430,8 @@ def execute_bigquery_handoff_transfer(
         batch_id=str(row["batch_id"]),
         window_from_time=str(row["window_from_time"]),
         window_to_time=str(row["window_to_time"]),
+        watermark_from_time=str(row.get("watermark_from_time", "")),
+        watermark_to_time=str(row.get("watermark_to_time", "")),
         transport_mode=norm.transport,
         trace_eval_count=int(str(row["trace_eval_count"])),
         outcome_count=int(str(row["outcome_count"])),
@@ -502,6 +439,10 @@ def execute_bigquery_handoff_transfer(
         eval_verdict_count=int(str(row["eval_verdict_count"])),
         sme_label_count=int(str(row["sme_label_count"])),
         bq_query_job_count=int(str(row["bq_query_job_count"])),
+        tombstone_count=int(str(row.get("tombstone_count", 0))),
+        staging_run_count=int(str(row.get("staging_run_count", 0))),
+        open_waterfall_count=int(str(row.get("open_waterfall_count", 0))),
+        open_kpi_count=int(str(row.get("open_kpi_count", 0))),
         manifest_sha256=str(row["manifest_sha256"]),
         transferred_at=str(row["transferred_at"]),
     )

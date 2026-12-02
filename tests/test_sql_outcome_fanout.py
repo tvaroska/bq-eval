@@ -15,12 +15,12 @@ from tests.conftest import SQL_DIR, make_span, open_runner_for_spans
 
 def test_multi_key_outcome_fanout_exact_1x_infra_and_judge_cost() -> None:
     """Multi-agent, multi-source_mode, multi-app & multi-skill slices sum to exact 1.0x outcome cost."""
-    cost_sql = (SQL_DIR / "core" / "gold_cost_views.sql").read_text(encoding="utf-8")
+    shared_cost_sql = (SQL_DIR / "core" / "gold_shared_cost_views.sql").read_text(encoding="utf-8")
     summary_sql = (SQL_DIR / "core" / "summary_views.sql").read_text(encoding="utf-8")
 
     assert re.search(
         r"GROUP\s+BY\s+w\.outcome_id",
-        cost_sql,
+        shared_cost_sql,
         flags=re.IGNORECASE,
     ), "v_infra_cost_estimate must group strictly by w.outcome_id (1:1 outcome key)"
     assert summary_sql.count("OVER (PARTITION BY") >= 4

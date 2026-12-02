@@ -23,24 +23,40 @@ variable "eval_dataset_id" {
   description = "BigQuery dataset ID hosting agent_eval tables and views."
   type        = string
   default     = "agent_eval"
+  validation {
+    condition     = can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.eval_dataset_id))
+    error_message = "eval_dataset_id must be a valid BigQuery dataset identifier."
+  }
 }
 
 variable "eval_internal_dataset_id" {
   description = "Hidden BigQuery dataset ID hosting trace/outcome-grain restricted Gold staging tables accessed only via Authorized Views."
   type        = string
   default     = "agent_eval_internal"
+  validation {
+    condition     = can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.eval_internal_dataset_id))
+    error_message = "eval_internal_dataset_id must be a valid BigQuery dataset identifier."
+  }
 }
 
 variable "eval_handoff_dataset_id" {
   description = "Dedicated text-free BigQuery dataset ID hosting region-to-hub Gold hand-off tables."
   type        = string
   default     = "agent_eval_handoff"
+  validation {
+    condition     = can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.eval_handoff_dataset_id))
+    error_message = "eval_handoff_dataset_id must be a valid BigQuery dataset identifier."
+  }
 }
 
 variable "source_region" {
   description = "Regional perimeter identifier stamped onto hand-off rows (defaults to var.region when empty)."
   type        = string
   default     = ""
+  validation {
+    condition     = var.source_region == "" || can(regex("^[a-zA-Z0-9_-]{2,32}$", var.source_region))
+    error_message = "source_region must be empty or 2-32 alphanumeric, hyphen, or underscore characters."
+  }
 }
 
 variable "hub_project_id" {
@@ -57,6 +73,10 @@ variable "hub_handoff_dataset_id" {
   description = "Target hand-off dataset ID inside hub_project_id."
   type        = string
   default     = "agent_eval_handoff"
+  validation {
+    condition     = can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.hub_handoff_dataset_id))
+    error_message = "hub_handoff_dataset_id must be a valid BigQuery dataset identifier."
+  }
 }
 
 variable "handoff_transfer_schedule" {
@@ -69,6 +89,16 @@ variable "handoff_transfer_service_account_email" {
   description = "Optional service account email running the scheduled per-region hand-off transfer query."
   type        = string
   default     = ""
+}
+
+variable "handoff_active_window_hours" {
+  description = "Rolling active-window hours replaced on the Gold Hub for verdicts, BQ query jobs, and 1-minute burst metrics."
+  type        = number
+  default     = 720
+  validation {
+    condition     = var.handoff_active_window_hours >= 1 && floor(var.handoff_active_window_hours) == var.handoff_active_window_hours
+    error_message = "handoff_active_window_hours must be an integer >= 1."
+  }
 }
 
 variable "manage_apis" {

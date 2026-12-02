@@ -8,6 +8,7 @@ while verifying every statement against BigQuery's real SQL parser and schema bi
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -20,13 +21,14 @@ from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
 )
+from bq_eval.deploy.contract.bootstrap import DeploySettings
 from bq_eval.deploy.engine.bootstrap import (
     SKIP_DRY_RUN_PREFIXES as SKIP_DRY_RUN_PREFIXES,
 )
 from bq_eval.deploy.engine.bootstrap import (
-    normalize_payload_prefix,
     should_skip_dry_run_statement,
     split_sql_statements_stdlib,
+    substitute_sql_parameters,
 )
 from bq_eval.deploy.engine.bootstrap import (
     strip_leading_sql_comments as strip_leading_sql_comments,
@@ -35,12 +37,29 @@ from bq_eval.deploy.engine.bootstrap import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = REPO_ROOT / "sql"
 
+_HUB_DRY_RUN_FILES: frozenset[str] = frozenset(
+    {
+        "core/gold_hub_cpvo.sql",
+        "core/gold_outcome_rollup.sql",
+        "core/gold_calibrated_summary.sql",
+        "finops/capacity_views.sql",
+    }
+)
+
 DATASET_PREFIXES: tuple[str, ...] = (
     "agent_eval",
     "agent_eval_seed",
     "obs_traces",
     "obs_logs",
 )
+
+
+def compute_sql_file_sha256(sql_files: Sequence[Path]) -> dict[str, str]:
+    """Return sorted `{relative_sql_path: sha256_hex}` digests binding receipts to current SQL."""
+    return {
+        sql_file.relative_to(SQL_DIR).as_posix(): hashlib.sha256(sql_file.read_bytes()).hexdigest()
+        for sql_file in sorted(sql_files)
+    }
 
 
 def qualify_project_datasets(  # noqa: PLR0913
@@ -53,60 +72,16 @@ def qualify_project_datasets(  # noqa: PLR0913
     payload_bucket: str | None = None,
     payload_prefix: str = "bq-eval/",
 ) -> str:
-    """Substitute bootstrap placeholders and prefix bare dataset refs with `project_id.` in memory."""
-    bucket = payload_bucket or project_id
-    prefix = normalize_payload_prefix(payload_prefix)
-    qualified = (
-        sql.replace("${PROJECT_ID}", project_id)
-        .replace("${LOCATION}", location)
-        .replace("${DATASET_ID}", dataset_id)
-        .replace("${CONNECTION_ID}", connection_id)
-        .replace("${PAYLOAD_BUCKET}", bucket)
-        .replace("${PREFIX}", prefix)
-        .replace("${SILVER_INTERNAL_DATASET}", "silver_internal")
-        .replace("${SILVER_REF_DATASET}", "silver_ref")
-        .replace("${SILVER_OPEN_DATASET}", "silver_open")
-        .replace("${SILVER_RESTRICTED_DATASET}", "silver_restricted")
-        .replace("${TRACES_DATASET_ID}", "obs_traces")
-        .replace("${PLATFORM_TRACES_DATASET_ID}", "platform_traces")
-        .replace("${PLATFORM_TRACES_TABLE_ID}", "_AllSpans")
-        .replace("${LOGS_DATASET_ID}", "obs_logs")
-        .replace("${PLATFORM_LOGS_DATASET_ID}", "platform_logs")
-        .replace("${PLATFORM_LOGS_TABLE_ID}", "_AllLogs")
-        .replace("${READ_MARGIN_MINUTES}", "60")
-        .replace("${SETTLE_MINUTES}", "5")
-        .replace("${OUTCOME_LOOKBACK_DAYS}", "30")
-        .replace("${GOLD_LOOKBACK_HOURS}", "720")
-        .replace("${SHAPE3_PREFIX}", "bq-eval/shape3/")
-        .replace("${SHAPE3_FORMAT}", "JSON")
-        .replace("${SHAPE3_CACHE_OPTIONS}", "")
-        .replace("${GOLD_INTERNAL_DATASET}", "agent_eval_internal")
-        .replace("${GOLD_HANDOFF_DATASET}", "agent_eval_handoff")
-        .replace("${SOURCE_REGION}", "local")
-        .replace("${VERDICTS_SOURCE_RELATION}", "agent_eval.eval_results")
-        .replace("${SME_LABELS_RELATION}", "agent_eval.sme_labels")
-        .replace("${BQ_QUERY_JOBS_RELATION}", "agent_eval.bq_query_jobs")
-        .replace(
-            "${SUMMARY_TRACES_RELATION}", f"{project_id}.agent_eval_handoff.gold_handoff_trace_eval"
-        )
-        .replace("${SUMMARY_OUTCOMES_RELATION}", "agent_eval.v_hub_app_outcomes")
-        .replace("${SUMMARY_VERDICTS_RELATION}", "agent_eval.v_eval_verdict_priced")
-        .replace(
-            "${OUTCOME_SLICES_RELATION}", f"{project_id}.agent_eval_handoff.gold_handoff_outcomes"
-        )
-        .replace(
-            "${OUTCOME_TRACES_RELATION}",
-            f"{project_id}.agent_eval_handoff.gold_handoff_outcome_traces",
-        )
-        .replace("${OUTCOME_VERDICTS_RELATION}", "agent_eval.v_eval_verdict_priced")
-        .replace("${OUTCOME_ROLLUP_RELATION}", "agent_eval.v_hub_outcome_rollup")
-        .replace("${LIVE_OUTCOME_ROLLUP_RELATION}", "agent_eval.v_hub_outcome_rollup")
+    """Substitute bootstrap placeholders and prefix bare dataset refs via `substitute_sql_parameters`."""
+    return substitute_sql_parameters(
+        sql,
+        project_id=project_id,
+        dataset_id=dataset_id,
+        location=location,
+        connection_id=connection_id,
+        payload_bucket=payload_bucket,
+        payload_prefix=payload_prefix,
     )
-    for dataset in DATASET_PREFIXES:
-        target_ds = dataset_id if dataset == "agent_eval" else dataset
-        qualified = qualified.replace(f"`{dataset}`", f"`{project_id}.{target_ds}`")
-        qualified = qualified.replace(f"`{dataset}.", f"`{project_id}.{target_ds}.")
-    return qualified
 
 
 def should_skip_dry_run(statement: str) -> bool:
@@ -119,15 +94,31 @@ def split_sql_statements(sql: str) -> list[str]:
     return split_sql_statements_stdlib(sql)
 
 
-def _generated_sql_cases(project_id: str) -> list[tuple[str, str]]:
+def _generated_sql_cases(
+    project_id: str,
+    *,
+    dataset_id: str = "agent_eval",
+    silver_restricted_dataset: str = "silver_restricted",
+    silver_ref_dataset: str = "silver_ref",
+) -> list[tuple[str, str]]:
     return [
         (
             "build_ai_generate_table_judge_sql",
-            build_ai_generate_table_judge_sql(project_id=project_id, canary_sample_pct=5),
+            build_ai_generate_table_judge_sql(
+                project_id=project_id,
+                dataset_id=dataset_id,
+                silver_restricted_dataset=silver_restricted_dataset,
+                silver_ref_dataset=silver_ref_dataset,
+                canary_sample_pct=5,
+            ),
         ),
         (
             "build_ai_evaluate_agent_sql",
-            build_ai_evaluate_agent_sql(project_id=project_id, canary_sample_pct=10),
+            build_ai_evaluate_agent_sql(
+                project_id=project_id,
+                dataset_id=dataset_id,
+                canary_sample_pct=10,
+            ),
         ),
     ]
 
@@ -169,7 +160,7 @@ def collect_dry_run_manifest(
             total_checked += 1
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "mode": "offline_sqlglot_manifest",
         "live_bq_dry_run_executed": False,
         "project_id": project_id,
@@ -178,6 +169,7 @@ def collect_dry_run_manifest(
         "skipped": total_skipped,
         "generated_statements": generated_labels,
         "per_file": per_file,
+        "sql_file_sha256": compute_sql_file_sha256(sql_files),
     }
 
 
@@ -239,6 +231,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write sanitized offline statement count manifest JSON without invoking `bq`.",
     )
     parser.add_argument(
+        "--dataset-id",
+        default="agent_eval",
+        help="Regional Gold dataset ID for live --dry_run (default: agent_eval).",
+    )
+    parser.add_argument("--silver-internal-dataset", default="silver_internal")
+    parser.add_argument("--silver-ref-dataset", default="silver_ref")
+    parser.add_argument("--silver-open-dataset", default="silver_open")
+    parser.add_argument("--silver-restricted-dataset", default="silver_restricted")
+    parser.add_argument("--platform-traces-dataset-id", default="silver_internal")
+    parser.add_argument("--platform-logs-dataset-id", default="silver_internal")
+    parser.add_argument("--gold-internal-dataset", default="agent_eval_internal")
+    parser.add_argument("--gold-handoff-dataset", default="agent_eval_handoff")
+    parser.add_argument(
+        "--hub-project-id",
+        default=None,
+        help="Optional standalone Gold Hub project ID for hub-side SQL files.",
+    )
+    parser.add_argument("--hub-dataset-id", default="agent_eval")
+    parser.add_argument("--hub-handoff-dataset", default="agent_eval_handoff")
+    parser.add_argument(
         "--receipt-out",
         type=Path,
         default=None,
@@ -252,6 +264,43 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _dry_run_single_file(  # noqa: PLR0913
+    *,
+    bq_bin: str,
+    sql_file: Path,
+    project_id: str,
+    location: str,
+    regional_settings: DeploySettings | None,
+    hub_settings: DeploySettings | None,
+) -> tuple[str, int, int, list[str]]:
+    rel_path = sql_file.relative_to(SQL_DIR).as_posix()
+    raw = sql_file.read_text(encoding="utf-8")
+    if hub_settings is not None and rel_path in _HUB_DRY_RUN_FILES:
+        target_project = hub_settings.project_id
+        qualified = substitute_sql_parameters(raw, settings=hub_settings)
+    elif regional_settings is not None:
+        target_project = regional_settings.project_id
+        qualified = substitute_sql_parameters(raw, settings=regional_settings)
+    else:
+        target_project = project_id
+        qualified = qualify_project_datasets(raw, project_id, location=location)
+    file_checked = 0
+    file_skipped = 0
+    file_failures: list[str] = []
+    for idx, stmt in enumerate(split_sql_statements(qualified), start=1):
+        if should_skip_dry_run(stmt):
+            file_skipped += 1
+            continue
+        ok, output = dry_run_statement(bq_bin, target_project, stmt, location=location)
+        file_checked += 1
+        if ok:
+            print(f"PASS {rel_path}#{idx}")
+        else:
+            print(f"FAIL {rel_path}#{idx}: {output}", file=sys.stderr)
+            file_failures.append(f"{rel_path}#{idx}")
+    return rel_path, file_checked, file_skipped, file_failures
+
+
 def _run_live_dry_run(  # noqa: PLR0913
     *,
     bq_bin: str,
@@ -260,6 +309,8 @@ def _run_live_dry_run(  # noqa: PLR0913
     files: Sequence[str] | None,
     skip_generated: bool,
     receipt_out: Path | None,
+    regional_settings: DeploySettings | None = None,
+    hub_settings: DeploySettings | None = None,
 ) -> int:
     sql_files = [SQL_DIR / name for name in files] if files else sorted(SQL_DIR.rglob("*.sql"))
     failures: list[str] = []
@@ -268,40 +319,54 @@ def _run_live_dry_run(  # noqa: PLR0913
     skipped = 0
 
     for sql_file in sql_files:
-        raw = sql_file.read_text(encoding="utf-8")
-        qualified = qualify_project_datasets(raw, project_id, location=location)
-        file_checked = 0
-        file_skipped = 0
-        for idx, stmt in enumerate(split_sql_statements(qualified), start=1):
-            if should_skip_dry_run(stmt):
-                file_skipped += 1
-                skipped += 1
-                continue
-            ok, output = dry_run_statement(bq_bin, project_id, stmt, location=location)
-            checked += 1
-            file_checked += 1
-            if ok:
-                print(f"PASS {sql_file.relative_to(SQL_DIR).as_posix()}#{idx}")
-            else:
-                print(
-                    f"FAIL {sql_file.relative_to(SQL_DIR).as_posix()}#{idx}: {output}",
-                    file=sys.stderr,
-                )
-                failures.append(f"{sql_file.relative_to(SQL_DIR).as_posix()}#{idx}")
-        per_file[sql_file.relative_to(SQL_DIR).as_posix()] = {
-            "checked": file_checked,
-            "skipped": file_skipped,
-            "total": file_checked + file_skipped,
-        }
+        rel_path, f_chk, f_skp, f_fail = _dry_run_single_file(
+            bq_bin=bq_bin,
+            sql_file=sql_file,
+            project_id=project_id,
+            location=location,
+            regional_settings=regional_settings,
+            hub_settings=hub_settings,
+        )
+        checked += f_chk
+        skipped += f_skp
+        failures.extend(f_fail)
+        per_file[rel_path] = {"checked": f_chk, "skipped": f_skp, "total": f_chk + f_skp}
 
     generated_labels: list[str] = []
+    preview_tvf_unavailable: list[dict[str, str]] = []
     if not skip_generated:
-        for label, sql in _generated_sql_cases(project_id):
+        gen_dataset = regional_settings.dataset_id if regional_settings else "agent_eval"
+        gen_restricted = (
+            regional_settings.silver_restricted_dataset
+            if regional_settings
+            else "silver_restricted"
+        )
+        gen_ref = regional_settings.silver_ref_dataset if regional_settings else "silver_ref"
+        for label, sql in _generated_sql_cases(
+            project_id,
+            dataset_id=gen_dataset,
+            silver_restricted_dataset=gen_restricted,
+            silver_ref_dataset=gen_ref,
+        ):
             generated_labels.append(label)
             ok, output = dry_run_statement(bq_bin, project_id, sql, location=location)
             checked += 1
             if ok:
                 print(f"PASS {label}")
+            elif (
+                label == "build_ai_evaluate_agent_sql"
+                and "Table-valued function not found: AI.EVALUATE_AGENT" in output
+            ):
+                print(f"PREVIEW_UNAVAILABLE {label}: AI.EVALUATE_AGENT not enabled on project")
+                preview_tvf_unavailable.append(
+                    {
+                        "statement": label,
+                        "reason": (
+                            "Table-valued function not found: AI.EVALUATE_AGENT "
+                            "(BigQuery Preview allowlist not enabled on sandbox project)"
+                        ),
+                    }
+                )
             else:
                 print(f"FAIL {label}: {output}", file=sys.stderr)
                 failures.append(label)
@@ -310,20 +375,26 @@ def _run_live_dry_run(  # noqa: PLR0913
         _write_json(
             receipt_out,
             {
-                "schema_version": "1.0",
+                "schema_version": "1.1",
                 "mode": "live_bq_dry_run",
                 "live_bq_dry_run_executed": True,
                 "project_id": "showcase-project",
                 "skip_prefixes": list(SKIP_DRY_RUN_PREFIXES),
                 "checked": checked,
+                "ga_statements_passed": checked - len(failures) - len(preview_tvf_unavailable),
                 "skipped": skipped,
                 "failures": failures,
+                "preview_tvf_unavailable": preview_tvf_unavailable,
                 "generated_statements": generated_labels,
                 "per_file": per_file,
+                "sql_file_sha256": compute_sql_file_sha256(sql_files),
             },
         )
 
-    print(f"Checked {checked} BigQuery statements ({skipped} skipped, {len(failures)} failures).")
+    print(
+        f"Checked {checked} BigQuery statements ({skipped} skipped, "
+        f"{len(preview_tvf_unavailable)} preview-unavailable, {len(failures)} failures)."
+    )
     return 1 if failures else 0
 
 
@@ -354,6 +425,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("ERROR: `bq` CLI not found on PATH.", file=sys.stderr)
         return 2
 
+    regional_settings = DeploySettings(
+        mode="regional-eval" if args.hub_project_id else "gold",
+        project_id=args.project_id,
+        dataset_id=args.dataset_id,
+        location=args.location,
+        silver_internal_dataset=args.silver_internal_dataset,
+        silver_ref_dataset=args.silver_ref_dataset,
+        silver_open_dataset=args.silver_open_dataset,
+        silver_restricted_dataset=args.silver_restricted_dataset,
+        platform_traces_dataset_id=args.platform_traces_dataset_id,
+        platform_logs_dataset_id=args.platform_logs_dataset_id,
+        gold_internal_dataset=args.gold_internal_dataset,
+        gold_handoff_dataset=args.gold_handoff_dataset,
+    )
+    hub_settings = (
+        DeploySettings(
+            mode="gold-hub",
+            project_id=args.hub_project_id,
+            dataset_id=args.hub_dataset_id,
+            location=args.location,
+            gold_handoff_dataset=args.hub_handoff_dataset,
+        )
+        if args.hub_project_id
+        else None
+    )
+
     return _run_live_dry_run(
         bq_bin=bq_bin,
         project_id=args.project_id,
@@ -361,6 +458,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         files=args.files,
         skip_generated=args.skip_generated,
         receipt_out=args.receipt_out,
+        regional_settings=regional_settings,
+        hub_settings=hub_settings,
     )
 
 

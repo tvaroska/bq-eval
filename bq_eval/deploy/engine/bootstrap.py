@@ -1,11 +1,16 @@
-"""Zero-manual-edit Silver + Gold SQL bootstrap renderer and offline validator (`ADR-048`, `ADR-049`)."""
+"""Zero-manual-edit Silver + Gold SQL bootstrap renderer and offline validator (`ADR-048`, `ADR-049`, `ADR-056`)."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Unpack
 
+from bq_eval.core.contract.sql_manifest import (
+    manifest_open_only_gold_paths,
+    manifest_paths_for_mode,
+)
 from bq_eval.core.engine.resources import resolve_packaged_data
 from bq_eval.core.engine.sql_eval import (
     OUTCOME_BINDING_HUB,
@@ -14,89 +19,36 @@ from bq_eval.core.engine.sql_eval import (
     render_outcome_rollup_sql_variants,
     summary_bindings_for_mode,
 )
-from bq_eval.deploy.contract.bootstrap import BootstrapMode, BootstrapValidationReport
+from bq_eval.deploy.contract.bootstrap import (
+    BootstrapValidationReport,
+    DeploySettings,
+    DeploySettingsOverrides,
+)
 from bq_eval.deploy.engine.handoff_contract import (
     check_gold_hub_statement_safety,
     hub_relation_overrides,
-    should_include_gold_hub_statement,
     validate_handoff_contracts,
+    validate_mode_dependency_closure,
+    validate_outward_view_contracts,
 )
 from bq_eval.deploy.engine.silver_deploy import (
     SILVER_SQL_ORDER,
     render_silver_params,
+    resolve_deploy_settings,
     validate_silver_statements_offline,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_SQL_DIR = resolve_packaged_data("sql")
 
-GOLD_SQL_ORDER: tuple[str, ...] = (
-    "core/ddl.sql",
-    "core/gold_handoff_ddl.sql",
-    "core/pricing_seed.sql",
-    "core/gold_cost_views.sql",
-    "core/gold_eval_gates.sql",
-    "core/step2_stateless_eval.sql",
-    "core/step3_saved_results.sql",
-    "core/step3_daily_quota_guard.sql",
-    "core/gold_hub_handoff.sql",
-    "core/summary_views.sql",
-    "core/gold_staging_open.sql",
-    "core/gold_staging_restricted.sql",
-    "core/gold_outcome_rollup.sql",
-    "core/gold_calibrated_summary.sql",
-    "finops/capacity_views.sql",
+GOLD_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold", layer="gold")
+REGIONAL_EVAL_GOLD_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode(
+    "regional-eval", layer="gold"
 )
+GOLD_HUB_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold-hub", layer="gold")
+_OPEN_ONLY_GOLD_FILES: frozenset[str] = manifest_open_only_gold_paths()
 
-REGIONAL_EVAL_GOLD_SQL_ORDER: tuple[str, ...] = (
-    "core/ddl.sql",
-    "core/gold_handoff_ddl.sql",
-    "core/pricing_seed.sql",
-    "core/gold_cost_views.sql",
-    "core/gold_eval_gates.sql",
-    "core/step2_stateless_eval.sql",
-    "core/step3_saved_results.sql",
-    "core/step3_daily_quota_guard.sql",
-    "core/gold_hub_handoff.sql",
-    "core/summary_views.sql",
-    "core/gold_staging_restricted.sql",
-    "core/gold_outcome_rollup.sql",
-    "core/gold_calibrated_summary.sql",
-)
-
-GOLD_HUB_SQL_ORDER: tuple[str, ...] = (
-    "core/ddl.sql",
-    "core/gold_handoff_ddl.sql",
-    "core/pricing_seed.sql",
-    "core/step2_stateless_eval.sql",
-    "core/step3_saved_results.sql",
-    "core/gold_cost_views.sql",
-    "core/gold_staging_open.sql",
-    "core/gold_hub_handoff.sql",
-    "core/gold_outcome_rollup.sql",
-    "core/gold_calibrated_summary.sql",
-    "finops/capacity_views.sql",
-)
-
-_OPEN_ONLY_GOLD_FILES: frozenset[str] = frozenset(
-    {
-        "core/gold_handoff_ddl.sql",
-        "core/gold_cost_views.sql",
-        "core/gold_staging_open.sql",
-        "core/gold_hub_handoff.sql",
-        "core/gold_outcome_rollup.sql",
-        "core/gold_calibrated_summary.sql",
-        "finops/capacity_views.sql",
-    }
-)
-
-_PROJECT_RE = re.compile(r"^[a-zA-Z0-9_-]{2,64}$")
-_DATASET_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
-_DATASET_PATH_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,127})?$")
-_CONNECTION_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,128}$")
-_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
 _PREFIX_RE = re.compile(r"^[a-zA-Z0-9_./-]*$")
-_ENDPOINT_RE = re.compile(r"^[a-zA-Z0-9_./:-]{2,256}$")
 _UNRESOLVED_TOKEN_RE = re.compile(r"\$\{[A-Z0-9_]+\}|YOUR_GENAI_PAYLOAD_BUCKET")
 
 SKIP_DRY_RUN_PREFIXES: tuple[str, ...] = (
@@ -135,13 +87,6 @@ ALLOWED_BOOTSTRAP_PREFIXES: tuple[str, ...] = (
 _VIEW_NAME_RE = re.compile(
     r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+`?([a-zA-Z0-9_.-]+)`?\s+AS\b"
 )
-
-
-def _validate_param(value: str, pattern: re.Pattern[str], name: str) -> str:
-    cleaned = value.strip()
-    if not cleaned or not pattern.fullmatch(cleaned):
-        raise ValueError(f"Invalid {name} {value!r}: must match {pattern.pattern}")
-    return cleaned
 
 
 def normalize_payload_prefix(prefix: str) -> str:
@@ -292,85 +237,19 @@ def should_skip_dry_run_statement(statement: str) -> bool:
     return any(upper.startswith(prefix) for prefix in SKIP_DRY_RUN_PREFIXES)
 
 
-def substitute_sql_parameters(  # noqa: PLR0913
+def substitute_sql_parameters(
     sql: str,
     *,
-    project_id: str,
-    dataset_id: str = "agent_eval",
-    location: str = "US",
-    connection_id: str = "us.vertex_ai_connection",
-    payload_bucket: str | None = None,
-    payload_prefix: str = "bq-eval/",
-    traces_dataset_id: str = "obs_traces",
-    platform_traces_dataset_id: str = "silver_internal",
-    platform_traces_table_id: str = "platform_spans",
-    logs_dataset_id: str = "obs_logs",
-    platform_logs_dataset_id: str = "silver_internal",
-    platform_logs_table_id: str = "platform_logs",
-    seed_dataset_id: str = "agent_eval_seed",
-    silver_internal_dataset: str = "silver_internal",
-    silver_ref_dataset: str = "silver_ref",
-    silver_open_dataset: str = "silver_open",
-    silver_restricted_dataset: str = "silver_restricted",
-    gold_internal_dataset: str = "agent_eval_internal",
-    gold_handoff_dataset: str = "agent_eval_handoff",
-    source_region: str = "local",
-    hub_mode: bool = False,
-    read_margin_minutes: int = 60,
-    settle_minutes: int = 5,
-    outcome_lookback_days: int = 30,
-    gold_lookback_hours: int = 720,
-    shape3_prefix: str = "bq-eval/shape3/",
-    shape3_format: str = "JSON",
-    shape3_metadata_cache_mode: str = "",
-    shape3_max_staleness_minutes: int = 30,
-    shape3_iceberg_metadata_uri: str = "",
-    flash_judge_endpoint: str = "gemini-3.8-flash",
-    argon_judge_endpoint: str = "gemini-4-argon",
+    settings: DeploySettings | None = None,
+    **overrides: Unpack[DeploySettingsOverrides],
 ) -> str:
-    """Render parameterized Silver + Gold BigQuery SQL with concrete datasets and connection."""
-    valid_project = _validate_param(project_id, _PROJECT_RE, "project_id")
-    valid_dataset = _validate_param(dataset_id, _DATASET_RE, "dataset_id")
-    valid_conn = _validate_param(connection_id, _CONNECTION_RE, "connection_id")
-    valid_bucket = _validate_param(payload_bucket or valid_project, _BUCKET_RE, "payload_bucket")
-    valid_prefix = normalize_payload_prefix(payload_prefix)
-    valid_traces = _validate_param(traces_dataset_id, _DATASET_PATH_RE, "traces_dataset_id")
-    valid_logs = _validate_param(logs_dataset_id, _DATASET_PATH_RE, "logs_dataset_id")
-    valid_seed = _validate_param(seed_dataset_id, _DATASET_RE, "seed_dataset_id")
-    valid_flash_ep = _validate_param(flash_judge_endpoint, _ENDPOINT_RE, "flash_judge_endpoint")
-    valid_argon_ep = _validate_param(argon_judge_endpoint, _ENDPOINT_RE, "argon_judge_endpoint")
-    if gold_lookback_hours <= 0:
-        raise ValueError(f"gold_lookback_hours must be positive, got {gold_lookback_hours}")
-
-    silver_params = render_silver_params(
-        project_id=valid_project,
-        location=location,
-        silver_internal_dataset=silver_internal_dataset,
-        silver_ref_dataset=silver_ref_dataset,
-        silver_open_dataset=silver_open_dataset,
-        silver_restricted_dataset=silver_restricted_dataset,
-        gold_internal_dataset=gold_internal_dataset,
-        gold_handoff_dataset=gold_handoff_dataset,
-        source_region=source_region,
-        traces_dataset_id=valid_traces,
-        platform_traces_dataset_id=platform_traces_dataset_id,
-        platform_traces_table_id=platform_traces_table_id,
-        logs_dataset_id=valid_logs,
-        platform_logs_dataset_id=platform_logs_dataset_id,
-        platform_logs_table_id=platform_logs_table_id,
-        connection_id=valid_conn,
-        payload_bucket=valid_bucket,
-        shape3_prefix=shape3_prefix,
-        shape3_format=shape3_format,
-        shape3_metadata_cache_mode=shape3_metadata_cache_mode,
-        shape3_max_staleness_minutes=shape3_max_staleness_minutes,
-        shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
-        read_margin_minutes=read_margin_minutes,
-        settle_minutes=settle_minutes,
-        outcome_lookback_days=outcome_lookback_days,
-    )
+    """Render parameterized Silver + Gold BigQuery SQL using a validated `DeploySettings`."""
+    if settings is None and "project_id" not in overrides:
+        raise TypeError("substitute_sql_parameters requires `project_id` or `settings`.")
+    cfg = resolve_deploy_settings(settings, **overrides)
+    silver_params = render_silver_params(settings=cfg)
     rendered = sql
-    for key, val in hub_relation_overrides(hub_mode).items():
+    for key, val in hub_relation_overrides(cfg.effective_hub_mode).items():
         rendered = rendered.replace(f"${{{key}}}", val)
     rendered = (
         rendered.replace("${SUMMARY_TRACES_RELATION}", SUMMARY_BINDING_HUB.traces_relation)
@@ -385,18 +264,20 @@ def substitute_sql_parameters(  # noqa: PLR0913
     for key, val in silver_params.items():
         rendered = rendered.replace(f"${{{key}}}", val)
     rendered = (
-        rendered.replace("${DATASET_ID}", valid_dataset)
-        .replace("${PREFIX}", valid_prefix)
-        .replace("${GOLD_LOOKBACK_HOURS}", str(gold_lookback_hours))
-        .replace("endpoint = 'gemini-3.8-flash'", f"endpoint = '{valid_flash_ep}'")
-        .replace("endpoint = 'gemini-4-argon'", f"endpoint = '{valid_argon_ep}'")
+        rendered.replace("${DATASET_ID}", cfg.dataset_id)
+        .replace("${PREFIX}", cfg.normalized_payload_prefix)
+        .replace("${GOLD_LOOKBACK_HOURS}", str(cfg.gold_lookback_hours))
+        .replace("endpoint = 'gemini-3.8-flash'", f"endpoint = '{cfg.flash_judge_endpoint}'")
+        .replace("endpoint = 'gemini-4-argon'", f"endpoint = '{cfg.argon_judge_endpoint}'")
     )
+    valid_project = cfg.project_id
+    valid_dataset = cfg.dataset_id
     rendered = rendered.replace("`agent_eval`", f"`{valid_project}.{valid_dataset}`")
-    rendered = rendered.replace("`agent_eval_seed`", f"`{valid_project}.{valid_seed}`")
+    rendered = rendered.replace("`agent_eval_seed`", f"`{valid_project}.{cfg.seed_dataset_id}`")
     rendered = rendered.replace("`agent_eval.", f"`{valid_project}.{valid_dataset}.")
-    rendered = rendered.replace("`agent_eval_seed.", f"`{valid_project}.{valid_seed}.")
-    rendered = rendered.replace("`obs_traces.", f"`{valid_project}.{valid_traces}.")
-    rendered = rendered.replace("`obs_logs.", f"`{valid_project}.{valid_logs}.")
+    rendered = rendered.replace("`agent_eval_seed.", f"`{valid_project}.{cfg.seed_dataset_id}.")
+    rendered = rendered.replace("`obs_traces.", f"`{valid_project}.{cfg.traces_dataset_id}.")
+    rendered = rendered.replace("`obs_logs.", f"`{valid_project}.{cfg.logs_dataset_id}.")
     return rendered
 
 
@@ -426,142 +307,40 @@ def _render_silver_sql_files(
     return ordered
 
 
-def render_bootstrap_statements(  # noqa: PLR0913
+def render_bootstrap_statements(
     *,
-    mode: BootstrapMode = "gold",
-    project_id: str,
-    dataset_id: str = "agent_eval",
-    location: str = "US",
-    connection_id: str = "us.vertex_ai_connection",
-    payload_bucket: str | None = None,
-    payload_prefix: str = "bq-eval/",
-    traces_dataset_id: str = "obs_traces",
-    platform_traces_dataset_id: str = "silver_internal",
-    platform_traces_table_id: str = "platform_spans",
-    logs_dataset_id: str = "obs_logs",
-    platform_logs_dataset_id: str = "silver_internal",
-    platform_logs_table_id: str = "platform_logs",
-    silver_internal_dataset: str = "silver_internal",
-    silver_ref_dataset: str = "silver_ref",
-    silver_open_dataset: str = "silver_open",
-    silver_restricted_dataset: str = "silver_restricted",
-    gold_internal_dataset: str = "agent_eval_internal",
-    gold_handoff_dataset: str = "agent_eval_handoff",
-    source_region: str = "local",
-    read_margin_minutes: int = 60,
-    settle_minutes: int = 5,
-    outcome_lookback_days: int = 30,
-    gold_lookback_hours: int = 720,
-    shape3_prefix: str = "bq-eval/shape3/",
-    shape3_format: str = "JSON",
-    shape3_metadata_cache_mode: str = "",
-    shape3_max_staleness_minutes: int = 30,
-    shape3_iceberg_metadata_uri: str = "",
-    flash_judge_endpoint: str = "gemini-3.8-flash",
-    argon_judge_endpoint: str = "gemini-4-argon",
+    settings: DeploySettings | None = None,
     sql_dir: Path | None = None,
+    **overrides: Unpack[DeploySettingsOverrides],
 ) -> list[tuple[str, str]]:
     """Build ordered `(label, sql_statement)` list for `silver`, `regional-eval`, `gold-hub`, or `gold`."""
-    if mode not in ("silver", "regional-eval", "gold-hub", "gold"):
-        raise ValueError(
-            f"Unsupported bootstrap mode {mode!r}: expected silver, regional-eval, gold-hub, or gold."
-        )
-
+    if settings is None and "project_id" not in overrides:
+        raise TypeError("render_bootstrap_statements requires `project_id` or `settings`.")
+    cfg = resolve_deploy_settings(settings, **overrides)
     resolved_sql_dir = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
-    valid_project = _validate_param(project_id, _PROJECT_RE, "project_id")
-    valid_conn = _validate_param(connection_id, _CONNECTION_RE, "connection_id")
-    valid_bucket = _validate_param(payload_bucket or valid_project, _BUCKET_RE, "payload_bucket")
-    silver_params = render_silver_params(
-        project_id=valid_project,
-        location=location,
-        silver_internal_dataset=silver_internal_dataset,
-        silver_ref_dataset=silver_ref_dataset,
-        silver_open_dataset=silver_open_dataset,
-        silver_restricted_dataset=silver_restricted_dataset,
-        gold_internal_dataset=gold_internal_dataset,
-        gold_handoff_dataset=gold_handoff_dataset,
-        source_region=source_region,
-        traces_dataset_id=traces_dataset_id,
-        platform_traces_dataset_id=platform_traces_dataset_id,
-        platform_traces_table_id=platform_traces_table_id,
-        logs_dataset_id=logs_dataset_id,
-        platform_logs_dataset_id=platform_logs_dataset_id,
-        platform_logs_table_id=platform_logs_table_id,
-        connection_id=valid_conn,
-        payload_bucket=valid_bucket,
-        shape3_prefix=shape3_prefix,
-        shape3_format=shape3_format,
-        shape3_metadata_cache_mode=shape3_metadata_cache_mode,
-        shape3_max_staleness_minutes=shape3_max_staleness_minutes,
-        shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
-        read_margin_minutes=read_margin_minutes,
-        settle_minutes=settle_minutes,
-        outcome_lookback_days=outcome_lookback_days,
-    )
+    silver_params = render_silver_params(settings=cfg)
     ordered = (
-        [] if mode == "gold-hub" else _render_silver_sql_files(resolved_sql_dir, silver_params)
+        [] if cfg.mode == "gold-hub" else _render_silver_sql_files(resolved_sql_dir, silver_params)
     )
-    if mode == "silver":
+    if cfg.mode == "silver":
         return ordered
 
-    valid_dataset = _validate_param(dataset_id, _DATASET_RE, "dataset_id")
-    gold_files = (
-        REGIONAL_EVAL_GOLD_SQL_ORDER
-        if mode == "regional-eval"
-        else GOLD_HUB_SQL_ORDER
-        if mode == "gold-hub"
-        else GOLD_SQL_ORDER
-    )
-    for rel_name in gold_files:
+    gold_cfg = cfg.model_copy(update={"hub_mode": cfg.mode == "gold-hub"})
+    for rel_name in manifest_paths_for_mode(cfg.mode, layer="gold"):
         raw = (resolved_sql_dir / rel_name).read_text(encoding="utf-8")
         if rel_name == "core/gold_outcome_rollup.sql":
-            raw_variants = render_outcome_rollup_sql_variants(raw, mode)
+            raw_variants = render_outcome_rollup_sql_variants(raw, cfg.mode)
         elif rel_name == "core/gold_calibrated_summary.sql":
             raw_variants = [
-                render_calibrated_summary_sql(raw, b) for b in summary_bindings_for_mode(mode)
+                render_calibrated_summary_sql(raw, b) for b in summary_bindings_for_mode(cfg.mode)
             ]
         else:
             raw_variants = [raw]
         stmt_idx = 0
         for variant in raw_variants:
-            rendered = substitute_sql_parameters(
-                variant,
-                project_id=valid_project,
-                dataset_id=valid_dataset,
-                location=location,
-                connection_id=valid_conn,
-                payload_bucket=valid_bucket,
-                payload_prefix=payload_prefix,
-                traces_dataset_id=traces_dataset_id,
-                platform_traces_dataset_id=platform_traces_dataset_id,
-                platform_traces_table_id=platform_traces_table_id,
-                logs_dataset_id=logs_dataset_id,
-                platform_logs_dataset_id=platform_logs_dataset_id,
-                platform_logs_table_id=platform_logs_table_id,
-                silver_internal_dataset=silver_internal_dataset,
-                silver_ref_dataset=silver_ref_dataset,
-                silver_open_dataset=silver_open_dataset,
-                silver_restricted_dataset=silver_restricted_dataset,
-                gold_internal_dataset=gold_internal_dataset,
-                gold_handoff_dataset=gold_handoff_dataset,
-                source_region=source_region,
-                hub_mode=(mode == "gold-hub"),
-                read_margin_minutes=read_margin_minutes,
-                settle_minutes=settle_minutes,
-                outcome_lookback_days=outcome_lookback_days,
-                gold_lookback_hours=gold_lookback_hours,
-                shape3_prefix=shape3_prefix,
-                shape3_format=shape3_format,
-                shape3_metadata_cache_mode=shape3_metadata_cache_mode,
-                shape3_max_staleness_minutes=shape3_max_staleness_minutes,
-                shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
-                flash_judge_endpoint=flash_judge_endpoint,
-                argon_judge_endpoint=argon_judge_endpoint,
-            )
+            rendered = substitute_sql_parameters(variant, settings=gold_cfg)
             for stmt in split_sql_statements_stdlib(rendered):
                 stmt_idx += 1
-                if mode == "gold-hub" and not should_include_gold_hub_statement(rel_name, stmt):
-                    continue
                 ordered.append((f"{rel_name}#{stmt_idx}", stmt))
     return ordered
 
@@ -611,27 +390,30 @@ def _detect_view_cycles(views: dict[str, str]) -> list[str]:
     return sorted(view_names - visited)
 
 
-def _validate_gold_statements_offline(  # noqa: PLR0913
+def _validate_gold_statements_offline(
     gold_stmts: Sequence[tuple[str, str]],
     *,
-    project_id: str,
-    silver_internal_dataset: str,
-    silver_restricted_dataset: str,
-    gold_internal_dataset: str = "agent_eval_internal",
-    traces_dataset_id: str,
-    logs_dataset_id: str,
+    settings: DeploySettings,
     views: dict[str, str],
     enforce_all_open_only: bool = False,
 ) -> list[str]:
     errors: list[str] = []
-    forbidden_open_refs = (
-        f"{project_id}.{silver_restricted_dataset}.",
-        f"{project_id}.{silver_internal_dataset}.",
-        f"{project_id}.{gold_internal_dataset}.",
-        f"{project_id}.{traces_dataset_id}.",
-        f"{project_id}.{logs_dataset_id}.",
+    p = settings.project_id
+    forbidden_open_refs = [
+        f"{p}.{settings.silver_restricted_dataset}.",
+        f"{p}.{settings.silver_internal_dataset}.",
+        f"{p}.{settings.gold_internal_dataset}.",
+        f"{p}.{settings.traces_dataset_id}.",
+        f"{p}.{settings.logs_dataset_id}.",
         "shape3_payloads",
-    )
+    ]
+    if enforce_all_open_only:
+        forbidden_open_refs.extend(
+            (
+                f"{p}.{settings.silver_open_dataset}.",
+                f"{p}.{settings.silver_ref_dataset}.",
+            )
+        )
     for label, stmt in gold_stmts:
         upper = stmt.upper()
         if "CREATE OR REPLACE TABLE FUNCTION" in upper or "CREATE OR REPLACE FUNCTION" in upper:
@@ -655,77 +437,16 @@ def _validate_gold_statements_offline(  # noqa: PLR0913
     return errors
 
 
-def validate_bootstrap_offline(  # noqa: PLR0913
+def validate_bootstrap_offline(
     *,
-    mode: BootstrapMode = "gold",
-    project_id: str = "showcase-project",
-    dataset_id: str = "agent_eval",
-    location: str = "US",
-    connection_id: str = "us.vertex_ai_connection",
-    payload_bucket: str | None = None,
-    payload_prefix: str = "bq-eval/",
-    traces_dataset_id: str = "obs_traces",
-    platform_traces_dataset_id: str = "silver_internal",
-    platform_traces_table_id: str = "platform_spans",
-    logs_dataset_id: str = "obs_logs",
-    platform_logs_dataset_id: str = "silver_internal",
-    platform_logs_table_id: str = "platform_logs",
-    silver_internal_dataset: str = "silver_internal",
-    silver_ref_dataset: str = "silver_ref",
-    silver_open_dataset: str = "silver_open",
-    silver_restricted_dataset: str = "silver_restricted",
-    gold_internal_dataset: str = "agent_eval_internal",
-    gold_handoff_dataset: str = "agent_eval_handoff",
-    source_region: str = "local",
-    read_margin_minutes: int = 60,
-    settle_minutes: int = 5,
-    outcome_lookback_days: int = 30,
-    gold_lookback_hours: int = 720,
-    shape3_prefix: str = "bq-eval/shape3/",
-    shape3_format: str = "JSON",
-    shape3_metadata_cache_mode: str = "",
-    shape3_max_staleness_minutes: int = 30,
-    shape3_iceberg_metadata_uri: str = "",
-    flash_judge_endpoint: str = "gemini-3.8-flash",
-    argon_judge_endpoint: str = "gemini-4-argon",
+    settings: DeploySettings | None = None,
     sql_dir: Path | None = None,
+    **overrides: Unpack[DeploySettingsOverrides],
 ) -> tuple[BootstrapValidationReport, list[tuple[str, str]]]:
     """Validate rendered `silver`, `regional-eval`, `gold-hub`, or `gold` SQL offline (zero GCP credentials)."""
+    cfg = resolve_deploy_settings(settings, **overrides)
     resolved_sql_dir = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
-    stmts = render_bootstrap_statements(
-        mode=mode,
-        project_id=project_id,
-        dataset_id=dataset_id,
-        location=location,
-        connection_id=connection_id,
-        payload_bucket=payload_bucket,
-        payload_prefix=payload_prefix,
-        traces_dataset_id=traces_dataset_id,
-        platform_traces_dataset_id=platform_traces_dataset_id,
-        platform_traces_table_id=platform_traces_table_id,
-        logs_dataset_id=logs_dataset_id,
-        platform_logs_dataset_id=platform_logs_dataset_id,
-        platform_logs_table_id=platform_logs_table_id,
-        silver_internal_dataset=silver_internal_dataset,
-        silver_ref_dataset=silver_ref_dataset,
-        silver_open_dataset=silver_open_dataset,
-        silver_restricted_dataset=silver_restricted_dataset,
-        gold_internal_dataset=gold_internal_dataset,
-        gold_handoff_dataset=gold_handoff_dataset,
-        source_region=source_region,
-        read_margin_minutes=read_margin_minutes,
-        settle_minutes=settle_minutes,
-        outcome_lookback_days=outcome_lookback_days,
-        gold_lookback_hours=gold_lookback_hours,
-        shape3_prefix=shape3_prefix,
-        shape3_format=shape3_format,
-        shape3_metadata_cache_mode=shape3_metadata_cache_mode,
-        shape3_max_staleness_minutes=shape3_max_staleness_minutes,
-        shape3_iceberg_metadata_uri=shape3_iceberg_metadata_uri,
-        flash_judge_endpoint=flash_judge_endpoint,
-        argon_judge_endpoint=argon_judge_endpoint,
-        sql_dir=resolved_sql_dir,
-    )
+    stmts = render_bootstrap_statements(settings=cfg, sql_dir=resolved_sql_dir)
     unresolved: set[str] = set()
     errors: list[str] = []
     views: dict[str, str] = {}
@@ -747,37 +468,28 @@ def validate_bootstrap_offline(  # noqa: PLR0913
         if vm is not None:
             views[vm.group(1)] = stmt
 
-    bucket = payload_bucket or project_id
-    clean_shape3 = shape3_prefix.strip().lstrip("/")
-    if clean_shape3 and not clean_shape3.endswith("/"):
-        clean_shape3 += "/"
-    payload_uri_pattern = f"gs://{bucket}/{clean_shape3}*"
-    if mode == "gold-hub":
+    errors.extend(validate_mode_dependency_closure(stmts, cfg))
+
+    if cfg.mode == "gold-hub":
         gold_errors = list(errors)
         gold_errors.extend(
             _validate_gold_statements_offline(
-                stmts,
-                project_id=project_id,
-                silver_internal_dataset=silver_internal_dataset,
-                silver_restricted_dataset=silver_restricted_dataset,
-                gold_internal_dataset=gold_internal_dataset,
-                traces_dataset_id=traces_dataset_id,
-                logs_dataset_id=logs_dataset_id,
-                views=views,
-                enforce_all_open_only=True,
+                stmts, settings=cfg, views=views, enforce_all_open_only=True
             )
         )
         handoff_cols, handoff_errs = validate_handoff_contracts(
             resolved_sql_dir, stmts, require_staging_writers=False
         )
         gold_errors.extend(handoff_errs)
+        _, outward_errs = validate_outward_view_contracts(resolved_sql_dir, stmts, mode=cfg.mode)
+        gold_errors.extend(outward_errs)
         return (
             BootstrapValidationReport(
                 mode="gold-hub",
-                project_id=project_id,
-                dataset_id=dataset_id,
-                connection_id=connection_id,
-                payload_uri_pattern=payload_uri_pattern,
+                project_id=cfg.project_id,
+                dataset_id=cfg.dataset_id,
+                connection_id=cfg.connection_id,
+                payload_uri_pattern=cfg.payload_uri_pattern,
                 statement_count=len(stmts),
                 checked_count=checked,
                 skipped_count=skipped,
@@ -792,44 +504,35 @@ def validate_bootstrap_offline(  # noqa: PLR0913
     silver_report = validate_silver_statements_offline(
         sql_dir=resolved_sql_dir,
         stmts=silver_stmts,
-        project_id=project_id,
-        silver_internal_dataset=silver_internal_dataset,
-        silver_open_dataset=silver_open_dataset,
-        silver_restricted_dataset=silver_restricted_dataset,
-        connection_id=connection_id,
-        payload_bucket=bucket,
-        shape3_prefix=shape3_prefix,
+        project_id=cfg.project_id,
+        silver_internal_dataset=cfg.silver_internal_dataset,
+        silver_open_dataset=cfg.silver_open_dataset,
+        silver_restricted_dataset=cfg.silver_restricted_dataset,
+        connection_id=cfg.connection_id,
+        payload_bucket=cfg.effective_payload_bucket,
+        shape3_prefix=cfg.shape3_prefix,
         unresolved=unresolved,
         errors=errors,
         checked=checked,
         skipped=skipped,
     )
-    if mode == "silver":
+    if cfg.mode == "silver":
         return silver_report, stmts
 
     gold_stmts = [pair for pair in stmts if not pair[0].startswith("silver/")]
     gold_errors = list(silver_report.errors)
-    gold_errors.extend(
-        _validate_gold_statements_offline(
-            gold_stmts,
-            project_id=project_id,
-            silver_internal_dataset=silver_internal_dataset,
-            silver_restricted_dataset=silver_restricted_dataset,
-            gold_internal_dataset=gold_internal_dataset,
-            traces_dataset_id=traces_dataset_id,
-            logs_dataset_id=logs_dataset_id,
-            views=views,
-        )
-    )
+    gold_errors.extend(_validate_gold_statements_offline(gold_stmts, settings=cfg, views=views))
     _, handoff_errs = validate_handoff_contracts(
         resolved_sql_dir, gold_stmts, require_staging_writers=True
     )
     gold_errors.extend(handoff_errs)
+    _, outward_errs = validate_outward_view_contracts(resolved_sql_dir, gold_stmts, mode=cfg.mode)
+    gold_errors.extend(outward_errs)
     report = BootstrapValidationReport(
-        mode=mode,
-        project_id=project_id,
-        dataset_id=dataset_id,
-        connection_id=connection_id,
+        mode=cfg.mode,
+        project_id=cfg.project_id,
+        dataset_id=cfg.dataset_id,
+        connection_id=cfg.connection_id,
         payload_uri_pattern=silver_report.payload_uri_pattern,
         statement_count=len(stmts),
         checked_count=checked,

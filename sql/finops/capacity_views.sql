@@ -1,5 +1,5 @@
--- Gold FinOps Capacity, 3-Pool FOCUS 1.2, Session Lineage, Nudge Feedback, SLO Breaches & LOB Lifecycle Views (`ADR-001`, `ADR-048`, `ADR-049`).
--- Strict open-only boundary: reads ONLY `silver_open`, `silver_ref`, and `agent_eval`.
+-- Gold FinOps Capacity, 3-Pool FOCUS 1.2, Session Lineage, Nudge Feedback, SLO Breaches & LOB Lifecycle Views (`ADR-001`, `ADR-048`, `ADR-056`).
+-- Strict open-only boundary: parameterized across regional open relations and Hub hand-off tables so standalone `gold-hub` has zero Silver dependencies.
 
 CREATE OR REPLACE VIEW `agent_eval.v_capacity_hourly_burndown_export` AS
 SELECT
@@ -41,210 +41,127 @@ GROUP BY
   w.finops_traffic_type,
   w.serving_traffic_type;
 
+CREATE OR REPLACE VIEW `agent_eval.v_staged_capacity_hourly_burndown_export` AS
+SELECT
+  usage_hour,
+  timestamp,
+  apphub_application_id,
+  tenant,
+  model_name,
+  model,
+  finops_traffic_type,
+  serving_traffic_type,
+  SUM(distinct_traces) AS distinct_traces,
+  SUM(span_count) AS span_count,
+  SUM(ok_span_count) AS ok_span_count,
+  SUM(error_span_count) AS error_span_count,
+  SUM(http_429_count) AS http_429_count,
+  SUM(spillover_span_count) AS spillover_span_count,
+  SUM(input_tokens) AS input_tokens,
+  SUM(cached_input_tokens) AS cached_input_tokens,
+  SUM(cached_tokens) AS cached_tokens,
+  SUM(cache_write_5m_tokens) AS cache_write_5m_tokens,
+  SUM(cache_write_1h_tokens) AS cache_write_1h_tokens,
+  SUM(uncached_input_tokens) AS uncached_input_tokens,
+  SUM(output_tokens) AS output_tokens,
+  SUM(thinking_tokens) AS thinking_tokens,
+  SUM(thoughts_tokens) AS thoughts_tokens,
+  SUM(long_context_cliff_spans) AS long_context_cliff_spans,
+  SUM(weighted_burndown_tokens) AS weighted_burndown_tokens,
+  SUM(precomputed_weighted_burndown_tokens) AS precomputed_weighted_burndown_tokens,
+  IF(COUNTIF(total_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(total_cost_usd)) AS total_cost_usd
+FROM `${STAGED_OPEN_KPI_RELATION}`
+GROUP BY
+  usage_hour,
+  timestamp,
+  apphub_application_id,
+  tenant,
+  model_name,
+  model,
+  finops_traffic_type,
+  serving_traffic_type;
+
 CREATE OR REPLACE VIEW `agent_eval.v_inference_request_reconciliation` AS
-WITH req_raw AS (
-  SELECT
-    client_request_id,
-    span_id,
-    request_time,
-    COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
-    IF(
-      STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
-      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
-      REGEXP_REPLACE(
-        REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''),
-        r'-(?:\d{3}|ga|rc|qcd|preview)$',
-        ''
-      )
-    ) AS model_name,
-    attempt_index,
-    http_status_code,
-    tier_source,
-    serving_tier,
-    JSON_VALUE(labels, '$.request_type_header') AS request_type_header,
-    GREATEST(
-      COALESCE(input_tokens, 0),
-      COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_5m_tokens, 0) + COALESCE(cache_write_1h_tokens, 0)
-    ) + COALESCE(output_tokens, 0) + COALESCE(reasoning_tokens, 0) AS req_total_tokens
-  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`(
-    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-    CURRENT_TIMESTAMP()
-  )
-  WHERE COALESCE(response_model, request_model) IS NOT NULL
-    AND COALESCE(response_model, request_model) != 'none'
-),
-req_clock AS (
-  SELECT
-    client_request_id,
-    span_id,
-    MIN(TIMESTAMP_TRUNC(request_time, HOUR)) AS req_hour,
-    GREATEST(0, COUNT(*) - 1) AS gw_failover_attempts,
-    MAX(request_type_header) AS req_type_header
-  FROM req_raw
-  WHERE client_request_id IS NOT NULL
-  GROUP BY 1, 2
-),
-otel_hourly AS (
-  SELECT
-    COALESCE(rc.req_hour, TIMESTAMP_TRUNC(mc.start_time, HOUR)) AS usage_hour,
-    COALESCE(mc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
-    IF(
-      STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
-      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
-      REGEXP_REPLACE(
-        REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''),
-        r'-(?:\d{3}|ga|rc|qcd|preview)$',
-        ''
-      )
-    ) AS model_name,
-    COUNT(*) AS otel_span_count,
-    COUNTIF(mc.http_status_code = 429) AS otel_429_count,
-    SUM(COALESCE(mc.caller_retry_count, 0)) AS caller_retry_count,
-    SUM(COALESCE(rc.gw_failover_attempts, 0)) AS gateway_failover_attempts,
-    SUM(
-      COALESCE(mc.input_tokens, 0)
-      + COALESCE(mc.cache_read_tokens, 0)
-      + COALESCE(mc.cache_write_tokens, 0)
-      + COALESCE(mc.output_tokens, 0)
-      + COALESCE(mc.reasoning_tokens, 0)
-    ) AS otel_total_tokens,
-    COUNTIF(
-      UPPER(COALESCE(mc.serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT'
-      AND LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) != 'shared'
-    ) AS otel_pt_eligible_spillover_count,
-    COUNTIF(LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) = 'shared') AS otel_shared_bypass_count
-  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(
-    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-    CURRENT_TIMESTAMP()
-  ) AS mc
-  LEFT JOIN req_clock AS rc
-    ON mc.client_request_id IS NOT NULL
-    AND mc.client_request_id = rc.client_request_id
-    AND mc.span_id = rc.span_id
-  WHERE COALESCE(mc.response_model, mc.request_model) IS NOT NULL
-    AND COALESCE(mc.response_model, mc.request_model) != 'none'
-  GROUP BY 1, 2, 3
-),
-server_hourly AS (
-  SELECT
-    TIMESTAMP_TRUNC(request_time, HOUR) AS usage_hour,
-    apphub_application_id,
-    model_name,
-    COUNT(*) AS server_request_count,
-    COUNTIF(attempt_index > 1) AS server_failover_attempts,
-    COUNTIF(http_status_code = 429) AS server_429_count,
-    COUNTIF(tier_source = 'inferred_ambiguous') AS inferred_ambiguous_count,
-    SUM(req_total_tokens) AS server_total_tokens,
-    COUNTIF(
-      UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT'
-      AND LOWER(COALESCE(request_type_header, '')) != 'shared'
-    ) AS pt_eligible_involuntary_spillover_count,
-    COUNTIF(LOWER(COALESCE(request_type_header, '')) = 'shared') AS intentional_shared_bypass_count
-  FROM req_raw
-  GROUP BY 1, 2, 3
-),
-joined_rec AS (
-  SELECT
-    COALESCE(o.usage_hour, s.usage_hour) AS usage_hour,
-    COALESCE(o.apphub_application_id, s.apphub_application_id) AS apphub_application_id,
-    COALESCE(o.model_name, s.model_name) AS model_name,
-    COALESCE(o.otel_span_count, 0) AS otel_span_count,
-    COALESCE(s.server_request_count, 0) AS server_request_count,
-    COALESCE(o.caller_retry_count, 0) AS caller_retry_count,
-    COALESCE(s.server_failover_attempts, o.gateway_failover_attempts, 0) AS gateway_failover_attempts,
-    COALESCE(s.inferred_ambiguous_count, 0) AS inferred_ambiguous_count,
-    COALESCE(o.otel_429_count, 0) AS otel_429_count,
-    COALESCE(s.server_429_count, 0) AS server_429_count,
-    COALESCE(o.otel_total_tokens, 0) AS otel_total_tokens,
-    COALESCE(s.server_total_tokens, 0) AS server_total_tokens,
-    (s.server_request_count IS NOT NULL) AS has_server_rows,
-    COALESCE(s.pt_eligible_involuntary_spillover_count, o.otel_pt_eligible_spillover_count, 0) AS pt_eligible_involuntary_spillover_count,
-    COALESCE(s.intentional_shared_bypass_count, o.otel_shared_bypass_count, 0) AS intentional_shared_bypass_count
-  FROM otel_hourly AS o
-  FULL OUTER JOIN server_hourly AS s
-    ON o.usage_hour = s.usage_hour
-    AND o.apphub_application_id = s.apphub_application_id
-    AND o.model_name = s.model_name
-)
 SELECT
   usage_hour,
   apphub_application_id,
   model_name,
-  otel_span_count,
-  server_request_count,
-  caller_retry_count,
-  gateway_failover_attempts,
-  inferred_ambiguous_count,
-  otel_429_count,
-  server_429_count,
-  otel_total_tokens,
-  server_total_tokens,
+  SUM(otel_span_count) AS otel_span_count,
+  SUM(server_request_count) AS server_request_count,
+  SUM(caller_retry_count) AS caller_retry_count,
+  SUM(gateway_failover_attempts) AS gateway_failover_attempts,
+  SUM(inferred_ambiguous_count) AS inferred_ambiguous_count,
+  SUM(otel_429_count) AS otel_429_count,
+  SUM(server_429_count) AS server_429_count,
+  SUM(otel_total_tokens) AS otel_total_tokens,
+  SUM(server_total_tokens) AS server_total_tokens,
   CASE
-    WHEN NOT has_server_rows THEN 0.0
-    WHEN otel_total_tokens = 0 AND server_total_tokens = 0 THEN 0.0
-    WHEN server_total_tokens = 0 THEN 100.0
+    WHEN SUM(server_request_count) = 0 THEN 0.0
+    WHEN SUM(otel_total_tokens) = 0 AND SUM(server_total_tokens) = 0 THEN 0.0
+    WHEN SUM(server_total_tokens) = 0 THEN 100.0
     ELSE 100.0 * SAFE_DIVIDE(
-      CAST(otel_total_tokens - server_total_tokens AS FLOAT64),
-      CAST(server_total_tokens AS FLOAT64)
+      CAST(SUM(otel_total_tokens) - SUM(server_total_tokens) AS FLOAT64),
+      CAST(SUM(server_total_tokens) AS FLOAT64)
     )
   END AS token_drift_pct,
-  pt_eligible_involuntary_spillover_count,
-  intentional_shared_bypass_count,
+  SUM(pt_eligible_involuntary_spillover_count) AS pt_eligible_involuntary_spillover_count,
+  SUM(intentional_shared_bypass_count) AS intentional_shared_bypass_count,
   CASE
-    WHEN NOT has_server_rows THEN 'RECONCILED'
-    WHEN otel_total_tokens = 0 AND server_total_tokens = 0 THEN 'RECONCILED'
-    WHEN server_total_tokens = 0 THEN 'DRIFT_ALERT'
+    WHEN SUM(server_request_count) = 0 THEN 'RECONCILED'
+    WHEN SUM(otel_total_tokens) = 0 AND SUM(server_total_tokens) = 0 THEN 'RECONCILED'
+    WHEN SUM(server_total_tokens) = 0 THEN 'DRIFT_ALERT'
     WHEN ABS(
       100.0 * SAFE_DIVIDE(
-        CAST(otel_total_tokens - server_total_tokens AS FLOAT64),
-        CAST(server_total_tokens AS FLOAT64)
+        CAST(SUM(otel_total_tokens) - SUM(server_total_tokens) AS FLOAT64),
+        CAST(SUM(server_total_tokens) AS FLOAT64)
       )
     ) <= 2.0 THEN 'RECONCILED'
     ELSE 'DRIFT_ALERT'
   END AS reconciliation_status
-FROM joined_rec;
+FROM `${REQUEST_RECONCILIATION_RELATION}`
+GROUP BY 1, 2, 3;
 
 CREATE OR REPLACE VIEW `agent_eval.v_app_risk_governance` AS
 WITH active_apps AS (
-  SELECT app_id, risk_tier
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`
+  SELECT
+    ${APP_REGISTRY_SOURCE_REGION_EXPR} AS source_region,
+    app_id,
+    risk_tier,
+    effective_from
+  FROM `${APP_REGISTRY_RELATION}`
   WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${APP_REGISTRY_SOURCE_REGION_EXPR}, app_id ORDER BY effective_from DESC) = 1
+),
+distinct_apps AS (
+  SELECT app_id, risk_tier
+  FROM active_apps
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC, source_region ASC) = 1
+),
+active_wt AS (
+  SELECT apphub_application_id, autonomy_tier, lifecycle_track_policy, funded_gsus, pt_commitment_months, spillover_tier
+  FROM `${WORKLOAD_THRESHOLDS_RELATION}`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
 ),
 active_alloc AS (
   SELECT
     app_id,
     SUM(funded_units) AS alloc_funded_gsus
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`
+  FROM `${CAPACITY_ALLOCATIONS_RELATION}`
   WHERE effective_to IS NULL AND app_id IS NOT NULL
   GROUP BY app_id
 ),
 app_models AS (
   SELECT
-    COALESCE(c.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
-    c.model_name,
-    ANY_VALUE(c.lifecycle_track) AS model_lifecycle_track,
+    w.apphub_application_id,
+    w.model_name,
+    ANY_VALUE(w.lifecycle_track) AS model_lifecycle_track,
     COUNT(*) AS model_span_count
-  FROM `agent_eval.gold_call_costs`(
-    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-    CURRENT_TIMESTAMP()
-  ) AS c
-  WHERE c.model_name IS NOT NULL AND c.model_name != 'none'
+  FROM `agent_eval.v_trace_waterfall` AS w
+  WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
   GROUP BY 1, 2
 ),
-trace_eff_tier AS (
-  SELECT
-    COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
-    COUNT(*) AS trace_cnt,
-    MIN(CASE WHEN unregistered_app OR COALESCE(app_identity_bound, FALSE) IS FALSE THEN 'RL-1' ELSE COALESCE(risk_tier, 'RL-3b') END) AS effective_risk_tier
-  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(
-    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-    CURRENT_TIMESTAMP()
-  )
-  GROUP BY 1
-),
 judged_rubrics AS (
-  SELECT DISTINCT apphub_application_id, rubric_id
+  SELECT DISTINCT source_region, apphub_application_id, rubric_id
   FROM `agent_eval.v_eval_verdicts_text_free`
   WHERE COALESCE(judge_status, 'SCORED') = 'SCORED'
     AND binary_pass IS NOT NULL
@@ -252,6 +169,7 @@ judged_rubrics AS (
 ),
 rubric_irr_gov AS (
   SELECT
+    tet.source_region,
     tet.apphub_application_id,
     CASE
       WHEN jr.rubric_id IS NULL OR COALESCE(cm.opairs, 0) = 0 THEN CAST(NULL AS FLOAT64)
@@ -273,11 +191,13 @@ rubric_irr_gov AS (
           )
         )
     END AS passes_irr_gate
-  FROM trace_eff_tier AS tet
-  LEFT JOIN active_apps AS aa ON tet.apphub_application_id = aa.app_id
-  LEFT JOIN judged_rubrics AS jr ON tet.apphub_application_id = jr.apphub_application_id
+  FROM `${TRACE_EFF_TIER_RELATION}` AS tet
+  LEFT JOIN active_apps AS aa ON tet.source_region = aa.source_region AND tet.apphub_application_id = aa.app_id
+  LEFT JOIN judged_rubrics AS jr ON tet.source_region = jr.source_region AND tet.apphub_application_id = jr.apphub_application_id
   LEFT JOIN `agent_eval.v_eval_calibration_metrics` AS cm
-    ON tet.apphub_application_id = cm.app_id AND jr.rubric_id = cm.rubric_id
+    ON tet.source_region = cm.source_region
+    AND tet.apphub_application_id = cm.app_id
+    AND jr.rubric_id = cm.rubric_id
 ),
 app_irr AS (
   SELECT
@@ -334,36 +254,39 @@ SELECT
     )
     AND COALESCE(am.model_lifecycle_track, 'long_term_ga') IN ('short_term_ga', 'preview', 'legacy_sunset')
   ) AS pt_commitment_allowed
-FROM active_apps AS r
-LEFT JOIN `agent_eval.workload_thresholds` AS wt
-  ON r.app_id = wt.apphub_application_id
-LEFT JOIN active_alloc AS ca
-  ON r.app_id = ca.app_id
-LEFT JOIN app_models AS am
-  ON r.app_id = am.apphub_application_id
-LEFT JOIN app_irr AS s
-  ON r.app_id = s.apphub_application_id;
+FROM distinct_apps AS r
+LEFT JOIN active_wt AS wt ON r.app_id = wt.apphub_application_id
+LEFT JOIN active_alloc AS ca ON r.app_id = ca.app_id
+LEFT JOIN app_models AS am ON r.app_id = am.apphub_application_id
+LEFT JOIN app_irr AS s ON r.app_id = s.apphub_application_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_focus_three_pool_hourly_chargeback` AS
 WITH active_apps AS (
-  SELECT app_id
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`
+  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, app_id
+  FROM `${APP_REGISTRY_RELATION}`
   WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, app_id ORDER BY effective_from DESC) = 1
+),
+active_wt AS (
+  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, cost_center, funded_gsus
+  FROM `${WORKLOAD_THRESHOLDS_RELATION}`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id ORDER BY updated_at DESC) = 1
 ),
 active_alloc AS (
   SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
     app_id,
     MAX(cost_center) AS cost_center,
     runtime_pool_id,
     COALESCE(runtime_pool_id, '__unpooled__') AS pool_key,
     SUM(funded_units) AS funded_gsus
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`
+  FROM `${CAPACITY_ALLOCATIONS_RELATION}`
   WHERE effective_to IS NULL AND app_id IS NOT NULL
-  GROUP BY app_id, runtime_pool_id
+  GROUP BY 1, 2, 4, 5
 ),
 app_funding AS (
   SELECT
+    a.source_region,
     a.app_id AS apphub_application_id,
     COALESCE(ca.cost_center, wt.cost_center, 'UNASSIGNED') AS cost_center,
     ca.runtime_pool_id,
@@ -372,18 +295,17 @@ app_funding AS (
     COALESCE(
       SAFE_DIVIDE(
         COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0),
-        NULLIF(SUM(COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0)) OVER (PARTITION BY a.app_id), 0.0)
+        NULLIF(SUM(COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0)) OVER (PARTITION BY a.source_region, a.app_id), 0.0)
       ),
-      SAFE_DIVIDE(1.0, CAST(COUNT(*) OVER (PARTITION BY a.app_id) AS FLOAT64))
+      SAFE_DIVIDE(1.0, CAST(COUNT(*) OVER (PARTITION BY a.source_region, a.app_id) AS FLOAT64))
     ) AS app_pool_share
   FROM active_apps AS a
-  LEFT JOIN active_alloc AS ca
-    ON a.app_id = ca.app_id
-  LEFT JOIN `agent_eval.workload_thresholds` AS wt
-    ON a.app_id = wt.apphub_application_id
+  LEFT JOIN active_alloc AS ca ON a.source_region = ca.source_region AND a.app_id = ca.app_id
+  LEFT JOIN active_wt AS wt ON a.source_region = wt.source_region AND a.app_id = wt.apphub_application_id
 ),
 pool_orders AS (
   SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
     runtime_pool_id,
     SAFE_DIVIDE(
       SUM(IF(renewal_type = 'FIXED_TERM', committed_units, 0.0)),
@@ -393,54 +315,54 @@ pool_orders AS (
       SUM(IF(renewal_type = 'AUTO_RENEW', committed_units, 0.0)),
       NULLIF(SUM(committed_units), 0.0)
     ) AS auto_renew_order_share
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools`
+  FROM `${CAPACITY_POOLS_RELATION}`
   WHERE effective_to IS NULL
-  GROUP BY runtime_pool_id
+  GROUP BY 1, 2
 ),
 pool_funding AS (
   SELECT
+    source_region,
     pool_key,
     COALESCE(SUM(funded_gsus), 0.0) AS pool_total_funded_gsus
   FROM app_funding
-  GROUP BY pool_key
+  GROUP BY 1, 2
 ),
 lane_hourly AS (
   SELECT
-    e.usage_hour,
-    e.apphub_application_id,
+    TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
+    w.source_region,
+    w.apphub_application_id,
     COALESCE(af.cost_center, 'UNASSIGNED') AS cost_center,
     af.runtime_pool_id,
     COALESCE(af.pool_key, '__unpooled__') AS pool_key,
     COALESCE(af.funded_gsus, 0.0) AS funded_gsus,
     CASE
-      WHEN e.finops_traffic_type IN ('production_inference', 'conflict_escalation') THEN 'prod'
-      WHEN e.finops_traffic_type IN ('agent_gym_eval', 'autorater_judge', 'shadow_eval') THEN 'eval'
-      WHEN e.finops_traffic_type = 'optimize' THEN 'optimize'
+      WHEN w.finops_traffic_type IN ('production_inference', 'conflict_escalation') THEN 'prod'
+      WHEN w.finops_traffic_type IN ('agent_gym_eval', 'autorater_judge', 'shadow_eval') THEN 'eval'
+      WHEN w.finops_traffic_type = 'optimize' THEN 'optimize'
       ELSE 'prod'
     END AS traffic_lane,
-    SUM(IF(UPPER(e.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', e.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS pt_burndown_tokens,
-    SUM(IF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', e.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS paygo_burndown_tokens,
-    IF(COUNTIF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND e.total_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(IF(UPPER(e.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(e.total_cost_usd, 0.0), 0.0) * COALESCE(af.app_pool_share, 1.0))) AS paygo_spillover_usd,
-    SUM(e.weighted_burndown_tokens * COALESCE(af.app_pool_share, 1.0)) AS total_weighted_burndown_tokens,
-    IF(COUNTIF(e.total_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(e.total_cost_usd * COALESCE(af.app_pool_share, 1.0))) AS list_equivalent_cost_usd
-  FROM `agent_eval.v_capacity_hourly_burndown_export` AS e
-  LEFT JOIN app_funding AS af
-    ON e.apphub_application_id = af.apphub_application_id
-  GROUP BY 1, 2, 3, 4, 5, 6, 7
+    SUM(IF(UPPER(w.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS pt_burndown_tokens,
+    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS paygo_burndown_tokens,
+    IF(COUNTIF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(w.span_cost_usd, 0.0), 0.0) * COALESCE(af.app_pool_share, 1.0))) AS paygo_spillover_usd,
+    SUM(w.weighted_burndown_tokens * COALESCE(af.app_pool_share, 1.0)) AS total_weighted_burndown_tokens,
+    IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd * COALESCE(af.app_pool_share, 1.0))) AS list_equivalent_cost_usd
+  FROM `agent_eval.v_trace_waterfall` AS w
+  LEFT JOIN app_funding AS af ON w.source_region = af.source_region AND w.apphub_application_id = af.apphub_application_id
+  WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
+  GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
 ),
 hourly_totals AS (
   SELECT
     lh.*,
-    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.pool_key, lh.apphub_application_id) AS app_hour_burndown_tokens,
-    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.pool_key) AS hour_total_burndown_tokens,
+    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key, lh.apphub_application_id) AS app_hour_burndown_tokens,
+    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key) AS hour_total_burndown_tokens,
     COALESCE(pf.pool_total_funded_gsus, 0.0) AS pool_total_funded_gsus,
     COALESCE(po.fixed_term_order_share, 0.0) AS fixed_term_order_share,
     COALESCE(po.auto_renew_order_share, 0.0) AS auto_renew_order_share
   FROM lane_hourly AS lh
-  LEFT JOIN pool_funding AS pf
-    ON lh.pool_key = pf.pool_key
-  LEFT JOIN pool_orders AS po
-    ON lh.runtime_pool_id = po.runtime_pool_id
+  LEFT JOIN pool_funding AS pf ON lh.source_region = pf.source_region AND lh.pool_key = pf.pool_key
+  LEFT JOIN pool_orders AS po ON lh.source_region = po.source_region AND lh.runtime_pool_id = po.runtime_pool_id
 )
 SELECT
   usage_hour,
@@ -484,6 +406,7 @@ FROM hourly_totals;
 CREATE OR REPLACE VIEW `agent_eval.v_interaction_session_lineage` AS
 WITH session_traces AS (
   SELECT
+    source_region,
     apphub_application_id,
     session_id,
     trace_id,
@@ -499,16 +422,17 @@ WITH session_traces AS (
     LOGICAL_AND(span_call_ok AND status_code != 'ERROR') AS turn_ok
   FROM `agent_eval.v_trace_waterfall`
   WHERE session_id IS NOT NULL AND session_id != ''
-  GROUP BY apphub_application_id, session_id, trace_id
+  GROUP BY source_region, apphub_application_id, session_id, trace_id
 ),
 ranked_turns AS (
   SELECT
+    source_region,
     apphub_application_id,
     session_id,
     trace_id,
     COALESCE(
       explicit_turn_index,
-      ROW_NUMBER() OVER (PARTITION BY apphub_application_id, session_id ORDER BY trace_start_time, trace_id) - 1
+      ROW_NUMBER() OVER (PARTITION BY source_region, apphub_application_id, session_id ORDER BY trace_start_time, trace_id) - 1
     ) AS resolved_turn_index,
     trace_start_time,
     trace_end_time,
@@ -540,7 +464,7 @@ SELECT
   LOGICAL_AND(turn_ok) AS session_rule0_pass,
   MIN(IF(NOT turn_ok, resolved_turn_index, NULL)) AS first_failure_turn_index
 FROM ranked_turns
-GROUP BY apphub_application_id, session_id;
+GROUP BY source_region, apphub_application_id, session_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_nudge_feedback_summary` AS
 SELECT
@@ -555,17 +479,20 @@ SELECT
     NULLIF(COUNTIF(event_type IN ('feedback.thumbs_up', 'feedback.thumbs_down')), 0)
   ) AS positive_feedback_rate,
   ARRAY_AGG(feedback_reason IGNORE NULLS ORDER BY event_time DESC LIMIT 1)[SAFE_OFFSET(0)] AS latest_feedback_reason
-FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(
-  TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-  CURRENT_TIMESTAMP()
-)
+FROM ${NUDGE_EVENTS_SOURCE}
 WHERE nudge_id IS NOT NULL
 GROUP BY 1, 2;
 
 CREATE OR REPLACE VIEW `agent_eval.v_live_slo_and_429_breaches` AS
-WITH bucketed AS (
+WITH active_wt AS (
+  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, sla_latency_ms
+  FROM `${WORKLOAD_THRESHOLDS_RELATION}`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id ORDER BY updated_at DESC) = 1
+),
+bucketed AS (
   SELECT
     TIMESTAMP_SECONDS(300 * DIV(UNIX_SECONDS(w.start_time), 300)) AS window_5m_start,
+    w.source_region,
     w.apphub_application_id,
     COUNT(*) AS span_count,
     COUNTIF(w.http_status_code = 429) AS http_429_count,
@@ -575,17 +502,18 @@ WITH bucketed AS (
   WHERE w.model_name IS NOT NULL
     AND w.model_name != 'none'
     AND COALESCE(w.span_kind, 'chat') NOT IN ('execute_tool', 'retrieval')
-  GROUP BY window_5m_start, w.apphub_application_id
+  GROUP BY window_5m_start, w.source_region, w.apphub_application_id
 ),
 burst_5m AS (
   SELECT
     TIMESTAMP_SECONDS(300 * DIV(UNIX_SECONDS(minute_utc), 300)) AS window_5m_start,
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
     COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
     MAX(peak_burst_ratio) AS peak_burst_ratio,
     SUM(gateway_failover_count) AS gateway_failover_count,
     SUM(caller_retry_count) AS burst_caller_retry_count
-  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m`
-  GROUP BY 1, 2
+  FROM `${BURST_METRICS_RELATION}`
+  GROUP BY 1, 2, 3
 )
 SELECT
   b.window_5m_start,
@@ -611,29 +539,30 @@ SELECT
     ELSE 'OK'
   END AS breach_reason
 FROM bucketed AS b
-LEFT JOIN `agent_eval.workload_thresholds` AS wt
-  ON b.apphub_application_id = wt.apphub_application_id
+LEFT JOIN active_wt AS wt ON b.source_region = wt.source_region AND b.apphub_application_id = wt.apphub_application_id
 LEFT JOIN burst_5m AS bm
   ON b.window_5m_start = bm.window_5m_start
+  AND b.source_region = bm.source_region
   AND b.apphub_application_id = bm.apphub_application_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_lob_model_lifecycle_export` AS
 WITH active_apps AS (
-  SELECT app_id, business_unit, risk_tier
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`
+  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, app_id, business_unit, risk_tier
+  FROM `${APP_REGISTRY_RELATION}`
   WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, app_id ORDER BY effective_from DESC) = 1
 ),
 active_allowed AS (
   SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
     model,
     MAX(lifecycle_tier) AS lifecycle_tier,
     MIN(eol_date) AS eol_date,
     MAX(migration_target_model) AS migration_target_model,
     LOGICAL_AND(zdr_allowed) AS zdr_allowed
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models`
+  FROM `${ALLOWED_MODELS_RELATION}`
   WHERE effective_to IS NULL
-  GROUP BY model
+  GROUP BY 1, 2
 )
 SELECT
   COALESCE(ar.business_unit, w.business_unit, 'unassigned_bu') AS business_unit,
@@ -649,10 +578,10 @@ SELECT
   SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
   IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd
 FROM `agent_eval.v_trace_waterfall` AS w
-LEFT JOIN active_apps AS ar
-  ON w.apphub_application_id = ar.app_id
+LEFT JOIN active_apps AS ar ON w.source_region = ar.source_region AND w.apphub_application_id = ar.app_id
 LEFT JOIN active_allowed AS am
-  ON IF(
+  ON w.source_region = am.source_region
+  AND IF(
     STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
     REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
     REGEXP_REPLACE(

@@ -234,7 +234,7 @@ def test_all_bundled_corpora_36_column_parity_with_720h_lookback(
         cols_staged, staged_rows = _query_by_app(runner, _SUMMARY_VIEWS[1])
         cols_hub, hub_rows = _query_by_app(runner, _SUMMARY_VIEWS[2])
         assert cols_live == cols_staged == cols_hub
-        assert len(cols_live) == 36
+        assert len(cols_live) == 37
         assert set(live_rows) == set(staged_rows) == set(hub_rows)
         for app_id in sorted(live_rows):
             _assert_row_equal(
@@ -460,9 +460,7 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
             expected_sj_model_usd + expected_sj_judge_usd, abs=1e-12
         )
 
-        app_reg_rows = region.query("SELECT * FROM `silver_ref.app_registry`").rows
         with _open_isolated_gold_hub_runner() as hub:
-            hub.load_rows("silver_ref.app_registry", app_reg_rows, append=False)
             transfer_region_to_hub_offline(
                 region,
                 hub,

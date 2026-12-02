@@ -23,36 +23,12 @@ from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans, seed_sme_confusion
 
-_OPEN_TVF_STUBS: tuple[tuple[str, str], ...] = (
-    ("model_calls", "model_calls.json"),
-    ("requests", "requests.json"),
-    ("tool_calls_open", "tool_calls_open.json"),
-    ("events_open", "events_open.json"),
-    ("traces_open", "traces_open.json"),
-    ("outcomes_open", "outcomes_open.json"),
-    ("outcome_links", "outcome_links.json"),
-)
-_REF_AND_OPEN_TABLES: tuple[tuple[str, str], ...] = (
-    ("silver_ref.app_registry", "app_registry.json"),
-    ("silver_ref.tools", "tools.json"),
-    ("silver_ref.skill_registry", "skill_registry.json"),
-    ("silver_ref.capacity_pools", "capacity_pools.json"),
-    ("silver_ref.capacity_allocations", "capacity_allocations.json"),
-    ("silver_ref.allowed_models", "allowed_models.json"),
-    ("silver_open.burst_metrics_1m", "burst_metrics_1m.json"),
-)
-
-
-def _schema_columns(schema_file: str) -> tuple[str, ...]:
-    raw = json.loads((SQL_DIR / "silver" / "schema" / schema_file).read_text(encoding="utf-8"))
-    return tuple(str(col["name"]) for col in raw)
-
 
 def _open_isolated_gold_hub_runner(config: RunnerConfig | None = None) -> OfflineSqlRunner:
-    """Boot ONLY rendered `--mode gold-hub` SQL plus empty `silver_open`/`silver_ref` stubs.
+    """Boot ONLY rendered `--mode gold-hub` SQL into an empty runner with zero stand-ins.
 
-    Intentionally creates zero `silver_restricted`, `silver_internal`, `agent_eval_internal`,
-    or Bronze tables so any restricted leakage fails loudly at query time.
+    Creates zero `silver_*`, `agent_eval_internal`, or Bronze tables so any external
+    leakage or dangling reference fails loudly at query time (`ADR-056`).
     """
     cfg = config or RunnerConfig(
         current_date_utc="2026-11-25",
@@ -60,15 +36,6 @@ def _open_isolated_gold_hub_runner(config: RunnerConfig | None = None) -> Offlin
         default_dataset="agent_eval",
     )
     runner = OfflineSqlRunner(cfg)
-    for table_name, schema_file in _REF_AND_OPEN_TABLES:
-        runner.load_rows(table_name, (), extra_columns=_schema_columns(schema_file))
-    for fn_name, schema_file in _OPEN_TVF_STUBS:
-        backing = f"silver_open._hub_stub_{fn_name}"
-        runner.load_rows(backing, (), extra_columns=_schema_columns(schema_file))
-        runner.register_sql(
-            f"CREATE OR REPLACE TABLE FUNCTION `hub-proj.silver_open.{fn_name}`("  # noqa: S608
-            f"from_time TIMESTAMP, to_time TIMESTAMP) AS (SELECT * FROM `hub-proj.{backing}`);"
-        )
     stmts = render_bootstrap_statements(mode="gold-hub", project_id="hub-proj")
     for _, stmt in stmts:
         runner.register_sql(stmt)
@@ -188,6 +155,8 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
         re.findall(r"`hub-proj\.((?:agent_eval|agent_eval_handoff)\.[a-zA-Z0-9_]+)`", joined)
     )
     assert sorted(referenced - created) == [], f"Dangling hub refs: {sorted(referenced - created)}"
+    assert "silver_open" not in joined.lower()
+    assert "silver_ref" not in joined.lower()
     assert "eval_results" not in joined.lower()
     joined_no_literals = re.sub(r"'(?:\\.|[^'])*'", "''", joined)
     assert "reasoning_trace" not in joined_no_literals.lower()
@@ -268,8 +237,9 @@ def test_single_summary_body_prevents_live_staged_hub_drift() -> None:
             "SELECT * FROM `agent_eval.v_hub_agent_eval_and_finops_summary`"
         ).columns
     assert live_cols == staged_cols == hub_cols
+    assert "source_region" in live_cols
     assert "missing_session_context_count" in live_cols
-    assert len(live_cols) == 36
+    assert len(live_cols) == 37
 
 
 def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
@@ -376,8 +346,13 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
             sampling_stratum="ERROR_OR_SLA_TAIL",
         )
 
-        # Call regional staging twice to verify idempotent hand-off publication.
+        # Call regional staging twice to verify idempotent hand-off publication (open + restricted).
         for _ in range(2):
+            region.call_procedure(
+                "agent_eval.refresh_gold_open_staging",
+                "2026-11-25T09:00:00+00:00",
+                "2026-11-25T11:00:00+00:00",
+            )
             region.call_procedure(
                 "agent_eval_internal.refresh_gold_restricted_staging",
                 "2026-11-25T09:00:00+00:00",
@@ -411,11 +386,9 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
             "SELECT * FROM `agent_eval.v_hub_agent_eval_and_finops_summary` "
             "WHERE apphub_application_id = 'hub-parity-app'"
         ).rows[0]
-        app_reg_rows = region.query("SELECT * FROM `silver_ref.app_registry`").rows
 
-        # Feed an isolated `gold-hub` strictly through the Hub Transfer Port adapter.
+        # Feed an isolated 0-stand-in `gold-hub` strictly through the Hub Transfer Port adapter.
         with _open_isolated_gold_hub_runner() as hub:
-            hub.load_rows("silver_ref.app_registry", app_reg_rows, append=False)
             receipt = transfer_region_to_hub_offline(
                 region,
                 hub,
@@ -429,6 +402,15 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
             assert receipt.eval_verdict_count == 24
             assert receipt.sme_label_count > 0
             assert receipt.bq_query_job_count == 1
+            assert receipt.open_waterfall_count == 24
+            assert receipt.open_kpi_count >= 1
+            assert len(hub.query("SELECT * FROM `agent_eval.v_trace_waterfall`").rows) == 24
+            assert (
+                len(hub.query("SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export`").rows)
+                >= 1
+            )
+            health = hub.query("SELECT * FROM `agent_eval.v_hub_handoff_health`").rows
+            assert len(health) == 1 and health[0]["health_status"] == "HEALTHY"
             _assert_isolated_hub_parity(
                 hub, live_sum, staged_sum, colocated_hub_sum, text_free_verdicts.rows
             )

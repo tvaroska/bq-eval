@@ -1,0 +1,20 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for 1-minute burst metrics."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "minute_utc", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC minute bucket start timestamp."},
+  {"name": "runtime_pool_id", "type": "STRING", "mode": "REQUIRED", "description": "Runtime capacity pool identifier."},
+  {"name": "trace_owner_app_id", "type": "STRING", "mode": "NULLABLE", "description": "Resolved owning application identifier."},
+  {"name": "risk_tier", "type": "STRING", "mode": "NULLABLE", "description": "Risk tier label associated with the burst bucket."},
+  {"name": "window_sec", "type": "INT64", "mode": "REQUIRED", "description": "Duration of the rollup window in seconds (60)."},
+  {"name": "weighted_burndown_units", "type": "FLOAT64", "mode": "REQUIRED", "description": "Weighted GSU burndown units consumed during this minute."},
+  {"name": "committed_capacity_units", "type": "FLOAT64", "mode": "REQUIRED", "description": "Committed capacity units available during this minute."},
+  {"name": "peak_burst_ratio", "type": "FLOAT64", "mode": "REQUIRED", "description": "Peak ratio of demand to committed capacity during this minute."},
+  {"name": "pt_requests", "type": "INT64", "mode": "REQUIRED", "description": "Count of Provisioned Throughput requests in this minute."},
+  {"name": "priority_spillover_requests", "type": "INT64", "mode": "REQUIRED", "description": "Count of Priority PayGo spillover requests in this minute."},
+  {"name": "standard_spillover_requests", "type": "INT64", "mode": "REQUIRED", "description": "Count of Standard PayGo spillover requests in this minute."},
+  {"name": "involuntary_spillover_requests", "type": "INT64", "mode": "REQUIRED", "description": "Count of involuntary spillover requests in this minute."},
+  {"name": "http_429_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of HTTP 429 throttle responses in this minute."},
+  {"name": "gateway_failover_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of gateway failovers in this minute."},
+  {"name": "caller_retry_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of client caller retries in this minute."}
+]

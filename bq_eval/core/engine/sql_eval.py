@@ -579,14 +579,33 @@ def _split_top_level_sql(raw_sql: str) -> list[str]:
     return stmts
 
 
+_NAMED_VIEW_RE = re.compile(
+    r"CREATE\s+OR\s+REPLACE\s+VIEW\s+`([a-zA-Z0-9_.-]+)`\s+AS\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_named_view_templates(raw_sql: str) -> dict[str, str]:
+    """Index top-level `CREATE OR REPLACE VIEW` statements in `raw_sql` by qualified view name."""
+    by_name: dict[str, str] = {}
+    for stmt in _split_top_level_sql(raw_sql):
+        match = _NAMED_VIEW_RE.search(stmt)
+        if match is not None:
+            by_name[match.group(1)] = stmt
+    return by_name
+
+
 def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
-    """Render shared outcome roll-up views plus thin mode-appropriate CPVO selects."""
-    chunks = _split_top_level_sql(raw_sql)
-    if len(chunks) != 5:
+    """Render shared outcome roll-up and app-outcome views from named templates in `core/gold_outcome_rollup.sql`."""
+    templates = _extract_named_view_templates(raw_sql)
+    rollup_tpl = templates.get("agent_eval.v_hub_outcome_rollup")
+    app_tpl = templates.get("agent_eval.v_hub_app_outcomes")
+    if rollup_tpl is None or app_tpl is None:
         raise ValueError(
-            f"Expected 5 statements in core/gold_outcome_rollup.sql, found {len(chunks)}."
+            "core/gold_outcome_rollup.sql must define named template views "
+            "`agent_eval.v_hub_outcome_rollup` and `agent_eval.v_hub_app_outcomes` "
+            f"(found {sorted(templates)})."
         )
-    rollup_tpl, app_tpl, hub_cpvo_stmt, ent_cpvo_stmt, compat_cpvo_stmt = chunks
     variants: list[str] = []
     for binding in outcome_rollup_bindings_for_mode(mode):
         bound_rollup = (
@@ -605,13 +624,6 @@ def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
             1,
         ).replace("${OUTCOME_ROLLUP_RELATION}", binding.rollup_view_name)
         variants.append(f"{bound_rollup};\n\n{bound_app};\n")
-    if mode in ("gold-hub", "gold"):
-        variants.append(f"{hub_cpvo_stmt};\n")
-    if mode in ("regional-eval", "gold"):
-        bound_ent = ent_cpvo_stmt.replace(
-            "${LIVE_OUTCOME_ROLLUP_RELATION}", OUTCOME_BINDING_LIVE.rollup_view_name
-        )
-        variants.append(f"{bound_ent};\n\n{compat_cpvo_stmt};\n")
     return variants
 
 

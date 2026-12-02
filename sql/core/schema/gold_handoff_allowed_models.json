@@ -1,0 +1,22 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for the allowed model rule."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "provider", "type": "STRING", "mode": "REQUIRED", "description": "Model provider family."},
+  {"name": "model", "type": "STRING", "mode": "REQUIRED", "description": "Canonical model identifier."},
+  {"name": "region", "type": "STRING", "mode": "REQUIRED", "description": "Permitted serving region."},
+  {"name": "environment", "type": "STRING", "mode": "REQUIRED", "description": "Target environment scope."},
+  {"name": "business_unit", "type": "STRING", "mode": "REQUIRED", "description": "Business unit scope or wildcard."},
+  {"name": "risk_tier", "type": "STRING", "mode": "REQUIRED", "description": "Risk tier scope or wildcard."},
+  {"name": "app_id", "type": "STRING", "mode": "REQUIRED", "description": "Application scope or wildcard."},
+  {"name": "is_allowed", "type": "BOOL", "mode": "REQUIRED", "description": "True when the model is approved for use."},
+  {"name": "invokable_status", "type": "STRING", "mode": "REQUIRED", "description": "Lifecycle invokability status (active, deprecated, blocked)."},
+  {"name": "zdr_allowed", "type": "BOOL", "mode": "REQUIRED", "description": "True when Zero Data Retention terms are approved."},
+  {"name": "lifecycle_tier", "type": "STRING", "mode": "REQUIRED", "description": "GA lifecycle tier (long_term_ga, short_term_ga, preview, legacy_sunset)."},
+  {"name": "eol_date", "type": "DATE", "mode": "NULLABLE", "description": "Scheduled end-of-life date for the model."},
+  {"name": "deprecation_notice_days", "type": "INT64", "mode": "NULLABLE", "description": "Advance notice window in days before EOL."},
+  {"name": "migration_target_model", "type": "STRING", "mode": "NULLABLE", "description": "Recommended successor model identifier."},
+  {"name": "min_cache_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Minimum prefix-cache token floor."},
+  {"name": "effective_from", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "SCD-2 inclusive effective start timestamp."},
+  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."}
+]

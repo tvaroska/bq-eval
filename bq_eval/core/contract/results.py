@@ -110,6 +110,7 @@ class SQLTraceEvalSummary(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    source_region: str = "local"
     apphub_application_id: str
     rubric_id: str
     risk_tier: RiskTier | None = None

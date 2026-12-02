@@ -1,0 +1,119 @@
+-- Regional-Only Gold Stored State Tables (`ADR-048`, `ADR-054`, `ADR-055`, `ADR-056`).
+-- Deployed only in `regional-eval` and colocated `gold` modes; excluded from standalone `gold-hub`,
+-- which consumes text-free equivalents exclusively through `${GOLD_HANDOFF_DATASET}`.
+
+CREATE TABLE IF NOT EXISTS `agent_eval.sme_labels` (
+  label_id STRING NOT NULL OPTIONS (description = 'Unique SME calibration label identifier.'),
+  trace_id STRING NOT NULL OPTIONS (description = 'Audited trace identifier.'),
+  outcome_id STRING OPTIONS (description = 'Business outcome identifier (outcome.id).'),
+  apphub_application_id STRING NOT NULL OPTIONS (description = 'Application identifier.'),
+  rubric_id STRING NOT NULL OPTIONS (description = 'Calibrated rubric identifier.'),
+  rubric_version STRING OPTIONS (description = 'Pinned rubric version at calibration time.'),
+  rater_id STRING NOT NULL OPTIONS (description = 'Primary or consensus human SME rater identifier.'),
+  rater_a_id STRING OPTIONS (description = 'First blind independent human SME rater identifier.'),
+  rater_b_id STRING OPTIONS (description = 'Second blind independent human SME rater identifier.'),
+  adjudicator_id STRING OPTIONS (description = 'Optional tie-break human SME adjudicator identifier.'),
+  sampling_stratum STRING OPTIONS (description = 'Population stratum for stratum-specific Se_h / Sp_h calibration.'),
+  rule0_pass BOOL NOT NULL OPTIONS (description = 'Whether the trace passed deterministic Gold execution gates.'),
+  rater_a_score INT64 OPTIONS (description = 'First blind SME 4-point ordinal rating (1..4).'),
+  rater_b_score INT64 OPTIONS (description = 'Second blind SME 4-point ordinal rating (1..4).'),
+  human_ordinal_score INT64 OPTIONS (description = 'Adjudicated or consensus SME 4-point ordinal rating (1..4).'),
+  human_pass BOOL OPTIONS (description = 'SME binary pass ground truth.'),
+  judge_ordinal_score INT64 OPTIONS (description = 'Autorater 4-point ordinal rating on the same trace.'),
+  judge_pass BOOL OPTIONS (description = 'Autorater binary pass prediction on the same trace.'),
+  judge_model_snapshot_id STRING OPTIONS (description = 'Pinned judge model snapshot ID when calibrated.'),
+  judge_prompt_sha256 STRING OPTIONS (description = 'Pinned judge system-prompt SHA-256 when calibrated.'),
+  calibration_snapshot_id STRING OPTIONS (description = 'Pinned agent/skill/corpus/model snapshot digest for STALE_CALIBRATION invalidation.'),
+  validation_expiry_date DATE OPTIONS (description = 'Optional MRM SR 11-7 calibration TTL expiry date.'),
+  labeled_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC SME annotation timestamp.')
+)
+PARTITION BY DATE(labeled_at)
+CLUSTER BY apphub_application_id, rubric_id
+OPTIONS (
+  description = 'Dual-blind human SME audit labels for stratum-specific TPR, TNR, Youden J, Gwet AC2, and cut-point agreement.'
+);
+
+ALTER TABLE `agent_eval.sme_labels`
+  ADD COLUMN IF NOT EXISTS outcome_id STRING,
+  ADD COLUMN IF NOT EXISTS rubric_version STRING,
+  ADD COLUMN IF NOT EXISTS rater_a_id STRING,
+  ADD COLUMN IF NOT EXISTS rater_b_id STRING,
+  ADD COLUMN IF NOT EXISTS adjudicator_id STRING,
+  ADD COLUMN IF NOT EXISTS sampling_stratum STRING,
+  ADD COLUMN IF NOT EXISTS rater_a_score INT64,
+  ADD COLUMN IF NOT EXISTS rater_b_score INT64,
+  ADD COLUMN IF NOT EXISTS judge_model_snapshot_id STRING,
+  ADD COLUMN IF NOT EXISTS judge_prompt_sha256 STRING,
+  ADD COLUMN IF NOT EXISTS calibration_snapshot_id STRING,
+  ADD COLUMN IF NOT EXISTS validation_expiry_date DATE;
+
+CREATE TABLE IF NOT EXISTS `agent_eval.bq_query_jobs` (
+  job_id STRING NOT NULL OPTIONS (description = 'BigQuery job_id from INFORMATION_SCHEMA.JOBS_BY_PROJECT.'),
+  apphub_application_id STRING NOT NULL OPTIONS (description = 'Attributed application identifier from job labels or tool_calls.'),
+  outcome_id STRING OPTIONS (description = 'Optional business outcome identifier from job labels or tool_calls.'),
+  total_bytes_billed INT64 NOT NULL OPTIONS (description = 'Bytes billed for on-demand query pricing ($6.25/TiB).'),
+  total_slot_ms INT64 NOT NULL OPTIONS (description = 'Slot milliseconds consumed for capacity-slot pricing.'),
+  pricing_mode STRING NOT NULL OPTIONS (description = 'on_demand or capacity_slot.'),
+  query_cost_usd FLOAT64 NOT NULL OPTIONS (description = 'Attributed BigQuery execution cost in USD.'),
+  created_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC BigQuery job creation timestamp.')
+)
+PARTITION BY DATE(created_at)
+CLUSTER BY apphub_application_id, pricing_mode
+OPTIONS (
+  description = 'Reconciled INFORMATION_SCHEMA.JOBS query scan/slot costs folded into Gold CPVO.'
+);
+
+CREATE TABLE IF NOT EXISTS `agent_eval.eval_results` (
+  eval_id STRING NOT NULL OPTIONS (description = 'Unique evaluation record ID.'),
+  eval_run_id STRING OPTIONS (description = 'Logical run identifier grouping traces evaluated in one batch or experiment.'),
+  trace_id STRING NOT NULL OPTIONS (description = 'Evaluated W3C trace identifier.'),
+  outcome_id STRING OPTIONS (description = 'Business outcome identifier (outcome.id).'),
+  apphub_application_id STRING NOT NULL OPTIONS (description = 'Resolved application identifier.'),
+  rubric_id STRING NOT NULL OPTIONS (description = 'Rubric identifier from agent_eval.rubrics.'),
+  rubric_version STRING OPTIONS (description = 'Pinned semantic rubric version.'),
+  judge_model STRING NOT NULL OPTIONS (description = 'Autorater model identifier (gemini-3.8-flash or gemini-4-argon).'),
+  judge_model_snapshot_id STRING OPTIONS (description = 'Pinned immutable judge model snapshot identifier.'),
+  judge_prompt_sha256 STRING OPTIONS (description = 'Pinned SHA-256 digest of the rendered judge system prompt.'),
+  seed INT64 OPTIONS (description = 'Deterministic judge sampling seed.'),
+  sampling_stratum STRING NOT NULL OPTIONS (description = 'Sampling reason: FULL_100PCT, SAMPLE_10PCT, CANARY_5PCT, LAST_1H, or ERROR_OR_SLA_TAIL.'),
+  rule0_pass BOOL NOT NULL OPTIONS (description = 'Trace-level deterministic Gold gate status at evaluation time.'),
+  reasoning_trace STRING OPTIONS (description = 'Step-by-step rationale emitted before ordinal_score (or rejection status on REJECTED rows).'),
+  ordinal_score INT64 OPTIONS (description = '4-point ordinal rubric score (1..4; NULL when judge_status = REJECTED).'),
+  binary_pass BOOL OPTIONS (description = 'Deterministic threshold outcome (ordinal_score >= passing_score; NULL when judge_status = REJECTED).'),
+  judge_status STRING OPTIONS (description = 'Judge outcome status: SCORED or REJECTED (S-19).'),
+  judge_input_tokens INT64 NOT NULL OPTIONS (description = 'Prompt tokens consumed by the judge call.'),
+  judge_output_tokens INT64 NOT NULL OPTIONS (description = 'Completion tokens consumed by the judge call.'),
+  judge_thinking_tokens INT64 NOT NULL OPTIONS (description = 'Reasoning tokens consumed by the judge call.'),
+  case_id STRING OPTIONS (description = 'Optional golden test case_id for paired offline candidate comparisons.'),
+  shadow_of_trace_id STRING OPTIONS (description = 'Optional baseline trace_id for live shadow A/B comparisons.'),
+  experiment_id STRING OPTIONS (description = 'Optional live migration experiment identifier.'),
+  variant_id STRING OPTIONS (description = 'Optional candidate arm or variant identifier.'),
+  eval_split STRING OPTIONS (description = 'Optional train or holdout split label.'),
+  policy_sha256 STRING OPTIONS (description = 'SHA-256 hash of active policy text for zero-day amendment drift tracking.'),
+  amended_clause_ids STRING OPTIONS (description = 'Comma-separated clause IDs modified under the active policy revision.'),
+  target_clause_id STRING OPTIONS (description = 'Optional clause identifier evaluated by this trace/rubric pair for clause-scoped NFR gating.'),
+  is_synthetic BOOL OPTIONS (description = 'TRUE for synthetic/simulated judge rows excluded from production calibration and verified-outcome gates.'),
+  evaluated_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC judge execution timestamp.')
+)
+PARTITION BY DATE(evaluated_at)
+CLUSTER BY apphub_application_id, rubric_id, trace_id
+OPTIONS (
+  description = 'In-region Gold evaluation results with rationale text, provenance, REJECTED retention (S-19), and paired A/B keys.'
+);
+
+ALTER TABLE `agent_eval.eval_results`
+  ADD COLUMN IF NOT EXISTS outcome_id STRING,
+  ADD COLUMN IF NOT EXISTS rubric_version STRING,
+  ADD COLUMN IF NOT EXISTS judge_model_snapshot_id STRING,
+  ADD COLUMN IF NOT EXISTS judge_prompt_sha256 STRING,
+  ADD COLUMN IF NOT EXISTS seed INT64,
+  ADD COLUMN IF NOT EXISTS judge_status STRING,
+  ADD COLUMN IF NOT EXISTS case_id STRING,
+  ADD COLUMN IF NOT EXISTS shadow_of_trace_id STRING,
+  ADD COLUMN IF NOT EXISTS experiment_id STRING,
+  ADD COLUMN IF NOT EXISTS variant_id STRING,
+  ADD COLUMN IF NOT EXISTS eval_split STRING,
+  ADD COLUMN IF NOT EXISTS policy_sha256 STRING,
+  ADD COLUMN IF NOT EXISTS amended_clause_ids STRING,
+  ADD COLUMN IF NOT EXISTS target_clause_id STRING,
+  ADD COLUMN IF NOT EXISTS is_synthetic BOOL;

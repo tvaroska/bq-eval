@@ -40,7 +40,10 @@ packages = ["bq_eval"]
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
+  "unit: Fast pure-Python unit tests (translators, contracts, guards; <10s target).",
+  "sql_runner: Full Silver + Gold offline BigQuery-SQL runner execution tests.",
   "port: Ports, Adapters and Contracts tests (loopback HTTP and EvalBackend adapters).",
+  "slow: Heavy multi-corpus, wheel-build, or full E2E integration tests.",
 ]
 
 [tool.ruff]

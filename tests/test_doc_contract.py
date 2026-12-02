@@ -305,7 +305,22 @@ def test_receipts_recompute_from_spans_and_dry_run_manifest() -> None:
         )
     )
     manifest = bq_dry_run.collect_dry_run_manifest(project_id="showcase-project")
-    assert dry_run_receipt == manifest
+    for shared_key in (
+        "schema_version",
+        "project_id",
+        "skip_prefixes",
+        "checked",
+        "skipped",
+        "generated_statements",
+        "per_file",
+        "sql_file_sha256",
+    ):
+        assert dry_run_receipt[shared_key] == manifest[shared_key], f"drift on {shared_key}"
+    if dry_run_receipt.get("live_bq_dry_run_executed") is True:
+        assert dry_run_receipt["mode"] == "live_bq_dry_run"
+        assert dry_run_receipt["failures"] == []
+    else:
+        assert dry_run_receipt == manifest
     assert manifest["checked"] > 0
     assert manifest["skipped"] > 0
     assert "silver/spans.sql" in manifest["per_file"]
@@ -434,7 +449,19 @@ def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) ->
     live_receipt = json.loads(
         (res_dir / "m20_silver_gold_live_receipt.json").read_text(encoding="utf-8")
     )
-    assert write_live_receipt.validate_live_receipt_payload(live_receipt) == []
+    assert (
+        write_live_receipt.validate_live_receipt_payload(live_receipt, require_current_counts=True)
+        == []
+    )
+    two_proj = live_receipt["two_project_region_to_hub_live"]
+    assert two_proj["regional_eval_bootstrap"]["passed"] is True
+    assert two_proj["gold_hub_bootstrap"]["passed"] is True
+    assert two_proj["gold_hub_bootstrap"]["standin_tables"] == 0
+    assert two_proj["bq_same_location_transfer"]["committed"] is True
+    assert two_proj["gcs_bridge_transfer"]["committed"] is True
+    assert two_proj["summary_37col_parity"] is True
+    assert two_proj["cpvo_parity"] is True
+    assert two_proj["standalone_hub_finops_views_populated"] is True
     merged = write_live_receipt.build_receipt_payload(
         live_capture=live_receipt, commit_sha="deadbeef"
     )

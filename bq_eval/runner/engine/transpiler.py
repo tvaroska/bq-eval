@@ -16,6 +16,33 @@ from bq_eval.runner.engine.sqlite_udfs import (
     TIMESTAMP_UNIT_TO_US,
 )
 
+# Documented offline BigQuery-to-SQLite approximations; never silently widen without updating tests.
+OFFLINE_APPROXIMATIONS: tuple[tuple[str, str], ...] = (
+    (
+        "ANY_VALUE",
+        "Lowered to SQLite MAX(...) so arbitrary non-null selection is deterministic offline.",
+    ),
+    (
+        "KNOWN_JSON_IDENTIFIERS",
+        "Static 36-name JSON column/alias registry (`silver_rewrites._KNOWN_JSON_IDENTIFIERS`) "
+        "identifies JSON values for `TO_JSON_STRING` / `JSON_OBJECT` without a full BigQuery catalog.",
+    ),
+    (
+        "AI_GENERATE_TABLE",
+        "Offline runner substitutes a deterministic synthetic judge handler when executing "
+        "`AI.GENERATE_TABLE` unless a custom handler is injected.",
+    ),
+    (
+        "SESSION_USER",
+        "Evaluated from `RunnerConfig.session_user` via `BQ_SESSION_USER()` rather than IAM auth.",
+    ),
+    (
+        "APPROX_QUANTILES",
+        "Computed as exact sorted quantiles over in-memory group rows rather than BigQuery's "
+        "streaming approximate quantile sketch.",
+    ),
+)
+
 _SQLITE_AGG_MAP: dict[str, type[exp.Expr]] = {
     "LOGICAL_OR": exp.Max,
     "LOGICAL_AND": exp.Min,

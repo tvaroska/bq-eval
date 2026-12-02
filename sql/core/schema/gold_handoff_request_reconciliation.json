@@ -1,0 +1,22 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for request reconciliation."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the open staging window."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the open staging window."},
+  {"name": "usage_hour", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC hourly bucket reconciled between OTel spans and gateway logs."},
+  {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Resolved application identifier."},
+  {"name": "model_name", "type": "STRING", "mode": "REQUIRED", "description": "Normalized model identifier."},
+  {"name": "otel_span_count", "type": "INT64", "mode": "REQUIRED", "description": "OTel model span count in this hourly bucket."},
+  {"name": "server_request_count", "type": "INT64", "mode": "REQUIRED", "description": "Gateway server request count in this hourly bucket."},
+  {"name": "caller_retry_count", "type": "INT64", "mode": "REQUIRED", "description": "Client-reported retry count."},
+  {"name": "gateway_failover_attempts", "type": "INT64", "mode": "REQUIRED", "description": "Gateway failover attempt count."},
+  {"name": "inferred_ambiguous_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of server requests with ambiguous serving tier."},
+  {"name": "otel_429_count", "type": "INT64", "mode": "REQUIRED", "description": "OTel-reported HTTP 429 count."},
+  {"name": "server_429_count", "type": "INT64", "mode": "REQUIRED", "description": "Gateway-reported HTTP 429 count."},
+  {"name": "otel_total_tokens", "type": "INT64", "mode": "REQUIRED", "description": "Total OTel tokens in this hourly bucket."},
+  {"name": "server_total_tokens", "type": "INT64", "mode": "REQUIRED", "description": "Total gateway tokens in this hourly bucket."},
+  {"name": "token_drift_pct", "type": "FLOAT64", "mode": "REQUIRED", "description": "Percentage token drift between OTel and gateway counts."},
+  {"name": "pt_eligible_involuntary_spillover_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of PT-eligible calls that involuntarily spilled over."},
+  {"name": "intentional_shared_bypass_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of calls intentionally routed to shared tier."},
+  {"name": "reconciliation_status", "type": "STRING", "mode": "REQUIRED", "description": "Reconciliation status: RECONCILED or DRIFT_ALERT."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when this reconciliation row was staged."}
+]

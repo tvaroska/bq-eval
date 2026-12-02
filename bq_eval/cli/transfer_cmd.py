@@ -51,9 +51,25 @@ def register_transfer_handoff_subparser(
         help="Regional hand-off dataset (default: agent_eval_handoff).",
     )
     p.add_argument(
+        "--source-silver-ref-dataset",
+        default="silver_ref",
+        help="Regional Silver reference dataset (default: silver_ref).",
+    )
+    p.add_argument(
+        "--source-silver-open-dataset",
+        default="silver_open",
+        help="Regional Silver open dataset (default: silver_open).",
+    )
+    p.add_argument(
         "--hub-handoff-dataset",
         default="agent_eval_handoff",
         help="Hub hand-off dataset (default: agent_eval_handoff).",
+    )
+    p.add_argument(
+        "--active-window-hours",
+        type=int,
+        default=720,
+        help="Rolling active-window hours replaced for verdicts, BQ jobs, and burst metrics (default: 720).",
     )
     p.add_argument(
         "--transport",
@@ -189,7 +205,10 @@ def run_transfer_handoff_command(args: argparse.Namespace) -> int:
         hub_project=args.hub_project,
         source_gold_dataset=args.source_gold_dataset,
         source_handoff_dataset=args.source_handoff_dataset,
+        source_silver_ref_dataset=getattr(args, "source_silver_ref_dataset", "silver_ref"),
+        source_silver_open_dataset=getattr(args, "source_silver_open_dataset", "silver_open"),
         hub_handoff_dataset=args.hub_handoff_dataset,
+        active_window_hours=getattr(args, "active_window_hours", 720),
         transport=cast(HandoffTransportMode, args.transport),
         staging_gcs_uri=args.staging_gcs_uri,
         batch_id=args.batch_id,

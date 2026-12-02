@@ -43,42 +43,57 @@ from tests.conftest import REPO_ROOT, eval_traces, make_span
 def test_ddl_and_views_table_parity() -> None:
     """Verify single-definition Silver + Gold tables/models/views and `<= 35 KB` SQL file ceiling (`S-13`)."""
     ddl_sql = (REPO_ROOT / "sql" / "core" / "ddl.sql").read_text(encoding="utf-8")
+    regional_ddl_sql = (REPO_ROOT / "sql" / "core" / "gold_regional_ddl.sql").read_text(
+        encoding="utf-8"
+    )
     step2_sql = (REPO_ROOT / "sql" / "core" / "step2_stateless_eval.sql").read_text(
         encoding="utf-8"
     )
-    step3_sql = (REPO_ROOT / "sql" / "core" / "step3_saved_results.sql").read_text(encoding="utf-8")
     gold_views_sql = (
         (REPO_ROOT / "sql" / "core" / "gold_cost_views.sql").read_text(encoding="utf-8")
+        + (REPO_ROOT / "sql" / "core" / "gold_shared_cost_views.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "core" / "gold_eval_gates.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "core" / "gold_hub_handoff.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "core" / "summary_views.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "core" / "gold_outcome_rollup.sql").read_text(encoding="utf-8")
+        + (REPO_ROOT / "sql" / "core" / "gold_hub_cpvo.sql").read_text(encoding="utf-8")
+        + (REPO_ROOT / "sql" / "core" / "gold_regional_cpvo.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "core" / "gold_calibrated_summary.sql").read_text(encoding="utf-8")
         + (REPO_ROOT / "sql" / "finops" / "capacity_views.sql").read_text(encoding="utf-8")
     )
 
-    expected_ddl_tables = {
+    expected_shared_ddl_tables = {
         "agent_eval.workload_thresholds",
         "agent_eval.golden_cases",
-        "agent_eval.sme_labels",
+        "agent_eval.rubrics",
         "agent_eval.model_pricing_catalog",
-        "agent_eval.bq_query_jobs",
         "agent_eval.gold_worm_snapshots",
         "agent_eval.fleet_labels",
         "agent_eval.fleet_case_outcomes",
         "agent_eval.fleet_runs",
     }
-    created_tables = set(
+    expected_regional_ddl_tables = {
+        "agent_eval.sme_labels",
+        "agent_eval.bq_query_jobs",
+        "agent_eval.eval_results",
+    }
+    created_shared_tables = set(
         re.findall(r"CREATE TABLE IF NOT EXISTS `(agent_eval\.[a-z0-9_]+)`", ddl_sql)
     )
-    assert created_tables == expected_ddl_tables
+    created_regional_tables = set(
+        re.findall(r"CREATE TABLE IF NOT EXISTS `(agent_eval\.[a-z0-9_]+)`", regional_ddl_sql)
+    )
+    assert created_shared_tables == expected_shared_ddl_tables
+    assert created_regional_tables == expected_regional_ddl_tables
     assert "CREATE OR REPLACE VIEW" not in ddl_sql
     assert "CREATE MODEL" not in ddl_sql
-    assert "CREATE TABLE IF NOT EXISTS `agent_eval.eval_results`" in step3_sql
     assert "CREATE MODEL IF NOT EXISTS `agent_eval.gemini_3_8_flash_judge`" in step2_sql
     assert "CREATE MODEL IF NOT EXISTS `agent_eval.gemini_4_argon_judge`" in step2_sql
 
     expected_views = {
+        "agent_eval.v_regional_bq_query_jobs",
+        "agent_eval.v_regional_inference_request_reconciliation",
+        "agent_eval.v_regional_app_effective_risk_tier",
         "agent_eval.v_trace_waterfall",
         "agent_eval.v_bq_query_cost_attribution",
         "agent_eval.v_infra_cost_estimate",
@@ -96,6 +111,8 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_skill_lineage_roi",
         "agent_eval.v_eval_verdict_priced",
         "agent_eval.v_eval_calibration_metrics",
+        "agent_eval.v_hub_app_effective_risk_tier",
+        "agent_eval.v_hub_handoff_health",
         "agent_eval.v_live_outcome_slices",
         "agent_eval.v_live_outcome_traces",
         "agent_eval.v_hub_outcome_rollup",
@@ -105,6 +122,7 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_live_summary_trace_eval",
         "agent_eval.v_agent_eval_and_finops_summary",
         "agent_eval.v_capacity_hourly_burndown_export",
+        "agent_eval.v_staged_capacity_hourly_burndown_export",
         "agent_eval.v_inference_request_reconciliation",
         "agent_eval.v_app_risk_governance",
         "agent_eval.v_focus_three_pool_hourly_chargeback",
@@ -492,14 +510,13 @@ def test_progressive_gold_sql_and_time_shift_loadgen(tmp_path: Path) -> None:
     assert len(rows) == 8
     assert {r["rubric_id"] for r in rows} == set(CANONICAL_RUBRICS)
 
-    step2_sql = (REPO_ROOT / "sql" / "core" / "step2_stateless_eval.sql").read_text(
-        encoding="utf-8"
-    )
+    rubrics_sql = (REPO_ROOT / "sql" / "core" / "gold_rubrics.sql").read_text(encoding="utf-8")
+    ddl_sql = (REPO_ROOT / "sql" / "core" / "ddl.sql").read_text(encoding="utf-8")
     for r in rows:
-        assert f"'{r['rubric_id']}'" in step2_sql
-        assert f"'{r['rubric_prompt']}'" in step2_sql
-    assert "CREATE TABLE IF NOT EXISTS `agent_eval.rubrics`" in step2_sql
-    assert "MERGE INTO `agent_eval.rubrics`" in step2_sql
+        assert f"'{r['rubric_id']}'" in rubrics_sql
+        assert f"'{r['rubric_prompt']}'" in rubrics_sql
+    assert "CREATE TABLE IF NOT EXISTS `agent_eval.rubrics`" in ddl_sql
+    assert "MERGE INTO `agent_eval.rubrics`" in rubrics_sql
 
     templates = build_golden_seed_templates()
     assert len(templates) == 16

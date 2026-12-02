@@ -68,18 +68,18 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
     SELECT
       jc.*,
       (jc.uncached_input_tokens + jc.cached_input_tokens + jc.cache_write_5m_tokens + jc.cache_write_1h_tokens) AS prompt_context_tokens,
-      m.model_name AS m_model_name, m.provider AS m_provider, m.lifecycle_track AS m_lifecycle_track,
-      m.input_usd_per_1m AS m_input_usd_per_1m, m.cached_input_usd_per_1m AS m_cached_input_usd_per_1m,
-      m.cache_write_5m_usd_per_1m AS m_cache_write_5m_usd_per_1m, m.cache_write_1h_usd_per_1m AS m_cache_write_1h_usd_per_1m,
-      m.output_usd_per_1m AS m_output_usd_per_1m, m.long_context_threshold_tokens AS m_long_context_threshold_tokens,
-      m.long_context_input_usd_per_1m AS m_long_context_input_usd_per_1m, m.long_context_cached_usd_per_1m AS m_long_context_cached_usd_per_1m,
-      m.long_context_output_usd_per_1m AS m_long_context_output_usd_per_1m,
-      m.burndown_uncached_weight AS m_burndown_uncached_weight, m.burndown_cached_weight AS m_burndown_cached_weight,
-      m.burndown_cache_write_5m_weight AS m_burndown_cache_write_5m_weight, m.burndown_cache_write_1h_weight AS m_burndown_cache_write_1h_weight,
-      m.burndown_output_weight AS m_burndown_output_weight, m.burndown_long_uncached_weight AS m_burndown_long_uncached_weight,
-      m.burndown_long_cached_weight AS m_burndown_long_cached_weight, m.burndown_long_output_weight AS m_burndown_long_output_weight,
-      m.priority_paygo_multiplier AS m_priority_paygo_multiplier, m.flex_paygo_multiplier AS m_flex_paygo_multiplier,
-      m.min_cache_tokens AS m_min_cache_tokens,
+      m.model_name AS m_mn, m.provider AS m_prov, m.lifecycle_track AS m_lt,
+      m.input_usd_per_1m AS m_in, m.cached_input_usd_per_1m AS m_cin,
+      m.cache_write_5m_usd_per_1m AS m_cw5, m.cache_write_1h_usd_per_1m AS m_cw1,
+      m.output_usd_per_1m AS m_out, m.long_context_threshold_tokens AS m_lct,
+      m.long_context_input_usd_per_1m AS m_lin, m.long_context_cached_usd_per_1m AS m_lcin,
+      m.long_context_output_usd_per_1m AS m_lout,
+      m.burndown_uncached_weight AS m_bu, m.burndown_cached_weight AS m_bc,
+      m.burndown_cache_write_5m_weight AS m_b5, m.burndown_cache_write_1h_weight AS m_b1,
+      m.burndown_output_weight AS m_bo, m.burndown_long_uncached_weight AS m_blu,
+      m.burndown_long_cached_weight AS m_blc, m.burndown_long_output_weight AS m_blo,
+      m.priority_paygo_multiplier AS m_pm, m.flex_paygo_multiplier AS m_fm,
+      m.min_cache_tokens AS m_mct,
       ROW_NUMBER() OVER (PARTITION BY jc.trace_id, jc.span_id, jc.att_seq ORDER BY m.effective_start DESC, m.effective_end ASC) AS cat_rn
     FROM call_attempts AS jc
     LEFT JOIN `agent_eval.model_pricing_catalog` AS m
@@ -88,53 +88,49 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
   priced_attempts AS (
     SELECT
       c.*,
-      COALESCE(c.m_provider, d.provider, c.span_provider, 'google') AS provider,
-      COALESCE(c.m_lifecycle_track, d.lifecycle_track, 'long_term_ga') AS lifecycle_track,
-      COALESCE(c.m_min_cache_tokens, d.min_cache_tokens, 0) AS min_cache_tokens,
-      IF(c.m_model_name IS NOT NULL, c.m_long_context_threshold_tokens, d.long_context_threshold_tokens) AS eff_cliff_threshold,
-      (c.m_model_name IS NOT NULL OR d.model_name IS NOT NULL) AS has_sku_match,
-      (COALESCE(c.m_min_cache_tokens, d.min_cache_tokens, 0) <= 0 OR c.prompt_context_tokens >= COALESCE(c.m_min_cache_tokens, d.min_cache_tokens, 0)) AS att_meets_floor,
-      (IF(c.m_model_name IS NOT NULL, c.m_long_context_threshold_tokens, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_model_name IS NOT NULL, c.m_long_context_threshold_tokens, d.long_context_threshold_tokens)) AS att_is_cliff,
+      COALESCE(c.m_prov, d.provider, c.span_provider, 'google') AS provider,
+      COALESCE(c.m_lt, d.lifecycle_track, 'long_term_ga') AS lifecycle_track,
+      COALESCE(c.m_mct, d.min_cache_tokens, 0) AS min_cache_tokens,
+      IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) AS eff_cliff_threshold,
+      (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) AS has_sku_match,
+      (COALESCE(c.m_mct, d.min_cache_tokens, 0) <= 0 OR c.prompt_context_tokens >= COALESCE(c.m_mct, d.min_cache_tokens, 0)) AS att_meets_floor,
+      (IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens)) AS att_is_cliff,
       CASE
-        WHEN IF(c.m_model_name IS NOT NULL, c.m_long_context_threshold_tokens, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_model_name IS NOT NULL, c.m_long_context_threshold_tokens, d.long_context_threshold_tokens) THEN
-          (COALESCE(c.m_burndown_long_uncached_weight, d.burndown_long_uncached_weight, 2.0) * c.uncached_input_tokens)
-          + (COALESCE(c.m_burndown_long_cached_weight, d.burndown_long_cached_weight, 0.2) * c.cached_input_tokens)
-          + ((COALESCE(c.m_burndown_long_uncached_weight, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_burndown_uncached_weight, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_burndown_cache_write_5m_weight, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
-          + ((COALESCE(c.m_burndown_long_uncached_weight, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_burndown_uncached_weight, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_burndown_cache_write_1h_weight, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
-          + (COALESCE(c.m_burndown_long_output_weight, d.burndown_long_output_weight, 7.5) * (c.output_tokens + c.thinking_tokens))
+        WHEN IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) THEN
+          (COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) * c.uncached_input_tokens)
+          + (COALESCE(c.m_blc, d.burndown_long_cached_weight, 0.2) * c.cached_input_tokens)
+          + ((COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_b5, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
+          + ((COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_b1, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
+          + (COALESCE(c.m_blo, d.burndown_long_output_weight, 7.5) * (c.output_tokens + c.thinking_tokens))
         ELSE
-          (COALESCE(c.m_burndown_uncached_weight, d.burndown_uncached_weight, 1.0) * c.uncached_input_tokens)
-          + (COALESCE(c.m_burndown_cached_weight, d.burndown_cached_weight, 0.1) * c.cached_input_tokens)
-          + (COALESCE(c.m_burndown_cache_write_5m_weight, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
-          + (COALESCE(c.m_burndown_cache_write_1h_weight, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
-          + (COALESCE(c.m_burndown_output_weight, d.burndown_output_weight, 4.0) * (c.output_tokens + c.thinking_tokens))
+          (COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0) * c.uncached_input_tokens)
+          + (COALESCE(c.m_bc, d.burndown_cached_weight, 0.1) * c.cached_input_tokens)
+          + (COALESCE(c.m_b5, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
+          + (COALESCE(c.m_b1, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
+          + (COALESCE(c.m_bo, d.burndown_output_weight, 4.0) * (c.output_tokens + c.thinking_tokens))
       END AS att_burndown,
       CASE
-        WHEN NOT c.has_usage OR NOT (c.m_model_name IS NOT NULL OR d.model_name IS NOT NULL) THEN CAST(NULL AS FLOAT64)
+        WHEN NOT c.has_usage OR NOT (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) THEN CAST(NULL AS FLOAT64)
         WHEN c.prompt_context_tokens = 0 AND c.output_tokens = 0 AND c.thinking_tokens = 0 THEN 0.0
         ELSE
-          (
-            CASE UPPER(COALESCE(c.att_serving_tier, 'STANDARD'))
-              WHEN 'PRIORITY' THEN COALESCE(c.m_priority_paygo_multiplier, d.priority_paygo_multiplier, 1.8)
-              WHEN 'FLEX' THEN COALESCE(c.m_flex_paygo_multiplier, d.flex_paygo_multiplier, 0.5)
-              ELSE 1.0
-            END
-          ) * (
+          (CASE UPPER(COALESCE(c.att_serving_tier, 'STANDARD'))
+            WHEN 'PRIORITY' THEN COALESCE(c.m_pm, d.priority_paygo_multiplier, 1.8)
+            WHEN 'FLEX' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)
+            ELSE 1.0 END) * (
             CASE
-              WHEN IF(c.m_model_name IS NOT NULL, c.m_long_context_threshold_tokens, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_model_name IS NOT NULL, c.m_long_context_threshold_tokens, d.long_context_threshold_tokens) THEN
-                (c.uncached_input_tokens / 1e6) * COALESCE(c.m_long_context_input_usd_per_1m, d.long_context_input_usd_per_1m)
-                + (c.cached_input_tokens / 1e6) * COALESCE(c.m_long_context_cached_usd_per_1m, d.long_context_cached_usd_per_1m)
-                + (c.cache_write_5m_tokens / 1e6) * (COALESCE(c.m_long_context_input_usd_per_1m, d.long_context_input_usd_per_1m) * COALESCE(c.m_burndown_cache_write_5m_weight, d.burndown_cache_write_5m_weight, 1.0))
-                + (c.cache_write_1h_tokens / 1e6) * (COALESCE(c.m_long_context_input_usd_per_1m, d.long_context_input_usd_per_1m) * COALESCE(c.m_burndown_cache_write_1h_weight, d.burndown_cache_write_1h_weight, 1.0))
-                + ((c.output_tokens + c.thinking_tokens) / 1e6) * COALESCE(c.m_long_context_output_usd_per_1m, d.long_context_output_usd_per_1m)
+              WHEN IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) THEN
+                (c.uncached_input_tokens / 1e6) * COALESCE(c.m_lin, d.long_context_input_usd_per_1m)
+                + (c.cached_input_tokens / 1e6) * COALESCE(c.m_lcin, d.long_context_cached_usd_per_1m)
+                + (c.cache_write_5m_tokens / 1e6) * (COALESCE(c.m_lin, d.long_context_input_usd_per_1m) * COALESCE(c.m_b5, d.burndown_cache_write_5m_weight, 1.0))
+                + (c.cache_write_1h_tokens / 1e6) * (COALESCE(c.m_lin, d.long_context_input_usd_per_1m) * COALESCE(c.m_b1, d.burndown_cache_write_1h_weight, 1.0))
+                + ((c.output_tokens + c.thinking_tokens) / 1e6) * COALESCE(c.m_lout, d.long_context_output_usd_per_1m)
               ELSE
-                (c.uncached_input_tokens / 1e6) * COALESCE(c.m_input_usd_per_1m, d.input_usd_per_1m)
-                + (c.cached_input_tokens / 1e6) * COALESCE(c.m_cached_input_usd_per_1m, d.cached_input_usd_per_1m)
-                + (c.cache_write_5m_tokens / 1e6) * COALESCE(c.m_cache_write_5m_usd_per_1m, d.cache_write_5m_usd_per_1m, c.m_input_usd_per_1m, d.input_usd_per_1m)
-                + (c.cache_write_1h_tokens / 1e6) * COALESCE(c.m_cache_write_1h_usd_per_1m, d.cache_write_1h_usd_per_1m, c.m_input_usd_per_1m, d.input_usd_per_1m)
-                + ((c.output_tokens + c.thinking_tokens) / 1e6) * COALESCE(c.m_output_usd_per_1m, d.output_usd_per_1m)
-            END
-          )
+                (c.uncached_input_tokens / 1e6) * COALESCE(c.m_in, d.input_usd_per_1m)
+                + (c.cached_input_tokens / 1e6) * COALESCE(c.m_cin, d.cached_input_usd_per_1m)
+                + (c.cache_write_5m_tokens / 1e6) * COALESCE(c.m_cw5, d.cache_write_5m_usd_per_1m, c.m_in, d.input_usd_per_1m)
+                + (c.cache_write_1h_tokens / 1e6) * COALESCE(c.m_cw1, d.cache_write_1h_usd_per_1m, c.m_in, d.input_usd_per_1m)
+                + ((c.output_tokens + c.thinking_tokens) / 1e6) * COALESCE(c.m_out, d.output_usd_per_1m)
+            END)
       END AS att_cost_usd
     FROM catalog_matched AS c
     LEFT JOIN `agent_eval.v_default_model_pricing` AS d ON c.norm_model_name = d.model_name
@@ -185,9 +181,9 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_waterfall`(
   to_time TIMESTAMP
 ) AS (
 WITH outs AS (
-  SELECT outcome_id, outcome_owner
+  SELECT outcome_id, MAX(outcome_owner) AS outcome_owner
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(from_time, to_time)
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY outcome_id ORDER BY close_time DESC) = 1
+  GROUP BY outcome_id
 ),
 raw_spans AS (
   SELECT
@@ -329,100 +325,125 @@ LEFT JOIN active_alloc_cc AS ca ON u.apphub_application_id = ca.app_id
 WHERE u.span_rn = 1
 );
 
-CREATE OR REPLACE VIEW `agent_eval.v_trace_waterfall` AS
-SELECT
-  trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center, service_name,
-  agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track, tool_name, tool_call_status,
-  status_code, span_call_ok, finops_traffic_type, serving_traffic_type, request_type_header, http_status_code,
-  outcome_id, outcome_owner, source_mode, skill_id, skill_version, session_id, turn_index, start_time, end_time,
-  receive_time, latency_ms, ingestion_lag_ms, input_tokens, cached_input_tokens, cache_write_5m_tokens,
-  cache_write_1h_tokens, uncached_input_tokens, output_tokens, thinking_tokens, min_cache_tokens,
-  meets_min_cache_floor, is_long_context_cliff, weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec,
-  sandbox_mem_gb_sec, caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
-  thought_signature_present, tool_definitions_sha256
-FROM `agent_eval.gold_trace_waterfall`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP());
-
-CREATE OR REPLACE VIEW `agent_eval.v_bq_query_cost_attribution` AS
-WITH rj AS (
-  SELECT apphub_application_id, job_id, total_bytes_billed, total_slot_ms,
-    COALESCE(NULLIF(query_cost_usd, 0.0), IF(pricing_mode = 'capacity_slot', (total_slot_ms / 3600000.0) * 0.04, (total_bytes_billed / 1099511627776.0) * 6.25)) AS job_cost_usd,
-    FALSE AS is_uf
-  FROM `${BQ_QUERY_JOBS_RELATION}`
+CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_inference_request_reconciliation`(
+  from_time TIMESTAMP,
+  to_time TIMESTAMP
+) AS (
+WITH req_raw AS (
+  SELECT
+    client_request_id, span_id, request_time,
+    COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
+    IF(
+      STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
+      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
+      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:\d{3}|ga|rc|qcd|preview)$', '')
+    ) AS model_name,
+    attempt_index, http_status_code, tier_source, serving_tier,
+    JSON_VALUE(labels, '$.request_type_header') AS request_type_header,
+    GREATEST(COALESCE(input_tokens, 0), COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_5m_tokens, 0) + COALESCE(cache_write_1h_tokens, 0)) + COALESCE(output_tokens, 0) + COALESCE(reasoning_tokens, 0) AS req_total_tokens
+  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`(from_time, to_time)
+  WHERE COALESCE(response_model, request_model) IS NOT NULL AND COALESCE(response_model, request_model) != 'none'
 ),
-ut AS (
-  SELECT COALESCE(tc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
-    COALESCE(tc.job_id, CONCAT('unlinked:', tc.trace_id, ':', tc.span_id)) AS job_id,
-    COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) AS total_bytes_billed, COALESCE(tc.slot_ms, 0) AS total_slot_ms,
-    IF(COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0, (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) / 1099511627776.0) * 6.25, (COALESCE(tc.slot_ms, 0) / 3600000.0) * 0.04) AS job_cost_usd,
-    TRUE AS is_uf
-  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) AS tc
-  LEFT JOIN `${BQ_QUERY_JOBS_RELATION}` AS j ON tc.job_id IS NOT NULL AND tc.job_id = j.job_id
-  WHERE j.job_id IS NULL AND (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0 OR COALESCE(tc.slot_ms, 0) > 0)
+req_clock AS (
+  SELECT client_request_id, span_id, MIN(TIMESTAMP_TRUNC(request_time, HOUR)) AS req_hour,
+    GREATEST(0, COUNT(*) - 1) AS gw_failover_attempts, MAX(request_type_header) AS req_type_header
+  FROM req_raw WHERE client_request_id IS NOT NULL GROUP BY 1, 2
+),
+otel_hourly AS (
+  SELECT
+    COALESCE(rc.req_hour, TIMESTAMP_TRUNC(mc.start_time, HOUR)) AS usage_hour,
+    COALESCE(mc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
+    IF(
+      STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
+      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
+      REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:\d{3}|ga|rc|qcd|preview)$', '')
+    ) AS model_name,
+    COUNT(*) AS otel_span_count, COUNTIF(mc.http_status_code = 429) AS otel_429_count,
+    SUM(COALESCE(mc.caller_retry_count, 0)) AS caller_retry_count, SUM(COALESCE(rc.gw_failover_attempts, 0)) AS gateway_failover_attempts,
+    SUM(COALESCE(mc.input_tokens, 0) + COALESCE(mc.cache_read_tokens, 0) + COALESCE(mc.cache_write_tokens, 0) + COALESCE(mc.output_tokens, 0) + COALESCE(mc.reasoning_tokens, 0)) AS otel_total_tokens,
+    COUNTIF(UPPER(COALESCE(mc.serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) != 'shared') AS otel_pt_eligible_spillover_count,
+    COUNTIF(LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) = 'shared') AS otel_shared_bypass_count
+  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(from_time, to_time) AS mc
+  LEFT JOIN req_clock AS rc ON mc.client_request_id IS NOT NULL AND mc.client_request_id = rc.client_request_id AND mc.span_id = rc.span_id
+  WHERE COALESCE(mc.response_model, mc.request_model) IS NOT NULL AND COALESCE(mc.response_model, mc.request_model) != 'none'
+  GROUP BY 1, 2, 3
+),
+server_hourly AS (
+  SELECT
+    TIMESTAMP_TRUNC(request_time, HOUR) AS usage_hour, apphub_application_id, model_name,
+    COUNT(*) AS server_request_count, COUNTIF(attempt_index > 1) AS server_failover_attempts,
+    COUNTIF(http_status_code = 429) AS server_429_count, COUNTIF(tier_source = 'inferred_ambiguous') AS inferred_ambiguous_count,
+    SUM(req_total_tokens) AS server_total_tokens,
+    COUNTIF(UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(request_type_header, '')) != 'shared') AS pt_eligible_involuntary_spillover_count,
+    COUNTIF(LOWER(COALESCE(request_type_header, '')) = 'shared') AS intentional_shared_bypass_count
+  FROM req_raw GROUP BY 1, 2, 3
+),
+joined_rec AS (
+  SELECT
+    COALESCE(o.usage_hour, s.usage_hour) AS usage_hour,
+    COALESCE(o.apphub_application_id, s.apphub_application_id) AS apphub_application_id,
+    COALESCE(o.model_name, s.model_name) AS model_name,
+    COALESCE(o.otel_span_count, 0) AS otel_span_count, COALESCE(s.server_request_count, 0) AS server_request_count,
+    COALESCE(o.caller_retry_count, 0) AS caller_retry_count,
+    COALESCE(s.server_failover_attempts, o.gateway_failover_attempts, 0) AS gateway_failover_attempts,
+    COALESCE(s.inferred_ambiguous_count, 0) AS inferred_ambiguous_count,
+    COALESCE(o.otel_429_count, 0) AS otel_429_count, COALESCE(s.server_429_count, 0) AS server_429_count,
+    COALESCE(o.otel_total_tokens, 0) AS otel_total_tokens, COALESCE(s.server_total_tokens, 0) AS server_total_tokens,
+    (s.server_request_count IS NOT NULL) AS has_server_rows,
+    COALESCE(s.pt_eligible_involuntary_spillover_count, o.otel_pt_eligible_spillover_count, 0) AS pt_eligible_involuntary_spillover_count,
+    COALESCE(s.intentional_shared_bypass_count, o.otel_shared_bypass_count, 0) AS intentional_shared_bypass_count
+  FROM otel_hourly AS o
+  FULL OUTER JOIN server_hourly AS s ON o.usage_hour = s.usage_hour AND o.apphub_application_id = s.apphub_application_id AND o.model_name = s.model_name
 )
-SELECT apphub_application_id, COUNT(*) AS query_job_count, COUNTIF(is_uf) AS unlinked_tool_query_count,
-  SUM(total_bytes_billed) AS total_bytes_billed, SUM(total_slot_ms) AS total_slot_ms, SUM(job_cost_usd) AS bq_query_cost_usd
-FROM (SELECT * FROM rj UNION ALL SELECT * FROM ut) GROUP BY apphub_application_id;
-
-CREATE OR REPLACE VIEW `agent_eval.v_infra_cost_estimate` AS
-WITH nw AS (
-  SELECT w.outcome_id, w.trace_id, w.span_id, w.parent_span_id, COALESCE(w.service_name, 'agent-service') AS svc,
-    COALESCE(w.outcome_owner, w.apphub_application_id) AS app_id, w.start_time, w.latency_ms,
-    COALESCE(w.sandbox_cpu_sec, 0.0) AS scpu, COALESCE(w.sandbox_mem_gb_sec, 0.0) AS smem,
-    CASE WHEN UPPER(TRIM(COALESCE(w.otel_span_kind, 'INTERNAL'))) IN ('1', 'INTERNAL', 'SPAN_KIND_INTERNAL') THEN 'INTERNAL' WHEN UPPER(TRIM(COALESCE(w.otel_span_kind, 'INTERNAL'))) IN ('2', 'SERVER', 'SPAN_KIND_SERVER') THEN 'SERVER' ELSE 'OTHER' END AS nok,
-    wt.storage_usd_per_outcome AS stg, COALESCE(wt.is_external_counterparty, FALSE) AS icp
-  FROM `agent_eval.v_trace_waterfall` AS w
-  LEFT JOIN `agent_eval.workload_thresholds` AS wt ON COALESCE(w.outcome_owner, w.apphub_application_id) = wt.apphub_application_id
-  WHERE w.outcome_id IS NOT NULL
-),
-rk AS (
-  SELECT nw.*, ROW_NUMBER() OVER (PARTITION BY nw.trace_id, nw.svc ORDER BY CASE WHEN nw.nok = 'SERVER' THEN 0 WHEN nw.nok = 'INTERNAL' THEN 1 ELSE 2 END, IF(nw.parent_span_id IS NULL, 0, 1), nw.start_time ASC, nw.span_id ASC) AS srn
-  FROM nw WHERE NOT nw.icp
-),
-oi AS (
-  SELECT w.outcome_id,
-    ANY_VALUE(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 THEN w.app_id END) AS apphub_application_id,
-    SUM(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 THEN w.latency_ms / 1000.0 ELSE 0.0 END) AS total_server_seconds,
-    SUM(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 THEN (w.latency_ms / 1000.0) * 0.000053 ELSE 0.0 END)
-      + SUM((GREATEST(0.0, w.scpu) * 0.000024) + (GREATEST(0.0, w.smem) * 0.0000025)) AS estimated_compute_usd,
-    MAX(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 AND w.stg >= 0.0 THEN w.stg END) AS explicit_storage_usd,
-    COALESCE(MAX(CASE WHEN w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1 AND w.stg >= 0.0 THEN w.stg END), 0.000020) AS estimated_storage_usd
-  FROM rk AS w GROUP BY w.outcome_id
-  HAVING COUNTIF(w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1) > 0
-)
-SELECT outcome_id, apphub_application_id, total_server_seconds, estimated_compute_usd,
-  explicit_storage_usd, estimated_storage_usd, estimated_compute_usd + estimated_storage_usd AS estimated_infra_cost_usd
-FROM oi;
-
-CREATE OR REPLACE VIEW `agent_eval.v_attribution_coverage` AS
 SELECT
-  w.apphub_application_id,
-  COUNT(DISTINCT w.trace_id) AS total_traces,
-  COUNT(DISTINCT IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.trace_id, NULL)) AS attributed_traces,
-  COUNT(DISTINCT IF(w.outcome_id IS NULL OR w.outcome_id = '', w.trace_id, NULL)) AS unattributed_traces,
-  COUNTIF(w.span_cost_usd IS NULL) AS unpriced_spans,
-  SUM(IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', COALESCE(w.span_cost_usd, 0.0), 0.0)) AS attributed_spend_usd,
-  SUM(IF(w.outcome_id IS NULL OR w.outcome_id = '', COALESCE(w.span_cost_usd, 0.0), 0.0)) AS unattributed_spend_usd,
-  COUNTIF(w.finops_traffic_type NOT IN ('production_inference', 'conflict_escalation', 'agent_gym_eval', 'autorater_judge', 'optimize')) AS unclassified_traffic_spans,
-  SUM(IF(w.finops_traffic_type NOT IN ('production_inference', 'conflict_escalation', 'agent_gym_eval', 'autorater_judge', 'optimize'), COALESCE(w.span_cost_usd, 0.0), 0.0)) AS unclassified_traffic_spend_usd,
-  IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_spend_usd,
-  IF(
-    COUNTIF(w.span_cost_usd IS NULL) > 0,
-    100.0 * COALESCE(SAFE_DIVIDE(COUNT(DISTINCT IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.trace_id, NULL)), NULLIF(COUNT(DISTINCT w.trace_id), 0)), 0.0),
-    100.0 * COALESCE(SAFE_DIVIDE(SUM(IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.span_cost_usd, 0.0)), NULLIF(SUM(w.span_cost_usd), 0.0)), SAFE_DIVIDE(COUNT(DISTINCT IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.trace_id, NULL)), NULLIF(COUNT(DISTINCT w.trace_id), 0)), 0.0)
-  ) AS attribution_coverage_pct,
-  (
-    w.apphub_application_id != 'unregistered_app' AND COUNTIF(w.span_cost_usd IS NULL) = 0
-    AND 100.0 * COALESCE(SAFE_DIVIDE(SUM(IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.span_cost_usd, 0.0)), NULLIF(SUM(w.span_cost_usd), 0.0)), SAFE_DIVIDE(COUNT(DISTINCT IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.trace_id, NULL)), NULLIF(COUNT(DISTINCT w.trace_id), 0)), 0.0) >= 99.0
-  ) AS passes_coverage_gate
-FROM `agent_eval.v_trace_waterfall` AS w GROUP BY w.apphub_application_id;
+  usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count, caller_retry_count,
+  gateway_failover_attempts, inferred_ambiguous_count, otel_429_count, server_429_count, otel_total_tokens, server_total_tokens,
+  CASE WHEN NOT has_server_rows THEN 0.0 WHEN otel_total_tokens = 0 AND server_total_tokens = 0 THEN 0.0 WHEN server_total_tokens = 0 THEN 100.0
+    ELSE 100.0 * SAFE_DIVIDE(CAST(otel_total_tokens - server_total_tokens AS FLOAT64), CAST(server_total_tokens AS FLOAT64)) END AS token_drift_pct,
+  pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count,
+  CASE WHEN NOT has_server_rows THEN 'RECONCILED' WHEN otel_total_tokens = 0 AND server_total_tokens = 0 THEN 'RECONCILED' WHEN server_total_tokens = 0 THEN 'DRIFT_ALERT'
+    WHEN ABS(100.0 * SAFE_DIVIDE(CAST(otel_total_tokens - server_total_tokens AS FLOAT64), CAST(server_total_tokens AS FLOAT64))) <= 2.0 THEN 'RECONCILED'
+    ELSE 'DRIFT_ALERT' END AS reconciliation_status
+FROM joined_rec
+);
 
-CREATE OR REPLACE VIEW `agent_eval.v_counterparty_spend` AS
+CREATE OR REPLACE VIEW `agent_eval.v_regional_bq_query_jobs` AS
+SELECT '${SOURCE_REGION}' AS source_region, job_id, apphub_application_id, outcome_id, total_bytes_billed, total_slot_ms, pricing_mode,
+  COALESCE(NULLIF(query_cost_usd, 0.0), IF(pricing_mode = 'capacity_slot', (total_slot_ms / 3600000.0) * 0.04, (total_bytes_billed / 1099511627776.0) * 6.25)) AS query_cost_usd, created_at
+FROM `${BQ_QUERY_JOBS_RELATION}`
+UNION ALL
+SELECT '${SOURCE_REGION}' AS source_region, COALESCE(tc.job_id, CONCAT('unlinked:', tc.trace_id, ':', tc.span_id)) AS job_id,
+  COALESCE(tc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id, tc.outcome_id,
+  COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) AS total_bytes_billed, COALESCE(tc.slot_ms, 0) AS total_slot_ms,
+  IF(COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0, 'on_demand_tool_fallback', 'capacity_slot_tool_fallback') AS pricing_mode,
+  IF(COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0, (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) / 1099511627776.0) * 6.25, (COALESCE(tc.slot_ms, 0) / 3600000.0) * 0.04) AS query_cost_usd,
+  tc.start_time AS created_at
+FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.tool_calls_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP()) AS tc
+LEFT JOIN `${BQ_QUERY_JOBS_RELATION}` AS j ON tc.job_id IS NOT NULL AND tc.job_id = j.job_id
+WHERE j.job_id IS NULL AND (COALESCE(tc.bytes_billed, tc.bytes_scanned, 0) > 0 OR COALESCE(tc.slot_ms, 0) > 0);
+
+CREATE OR REPLACE VIEW `agent_eval.v_regional_inference_request_reconciliation` AS
 SELECT
-  w.apphub_application_id, w.service_name, w.agent_name, COALESCE(w.source_mode, 'UNSPECIFIED') AS source_mode,
-  COUNT(DISTINCT w.trace_id) AS distinct_traces, COUNT(*) AS span_count,
-  SUM(w.input_tokens) AS total_input_tokens, SUM(w.output_tokens) AS total_output_tokens, SUM(w.thinking_tokens) AS total_thinking_tokens,
-  IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS external_model_cost_usd
-FROM `agent_eval.v_trace_waterfall` AS w
-LEFT JOIN `agent_eval.workload_thresholds` AS wt ON w.apphub_application_id = wt.apphub_application_id
-WHERE COALESCE(wt.is_external_counterparty, FALSE)
-GROUP BY 1, 2, 3, 4;
+  usage_hour,
+  apphub_application_id,
+  model_name,
+  otel_span_count,
+  server_request_count,
+  caller_retry_count,
+  gateway_failover_attempts,
+  inferred_ambiguous_count,
+  otel_429_count,
+  server_429_count,
+  otel_total_tokens,
+  server_total_tokens,
+  token_drift_pct,
+  pt_eligible_involuntary_spillover_count,
+  intentional_shared_bypass_count,
+  reconciliation_status
+FROM `agent_eval.gold_inference_request_reconciliation`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP());
+
+CREATE OR REPLACE VIEW `agent_eval.v_regional_app_effective_risk_tier` AS
+SELECT '${SOURCE_REGION}' AS source_region, COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id, COUNT(*) AS trace_cnt,
+  MIN(CASE WHEN unregistered_app OR COALESCE(app_identity_bound, FALSE) IS FALSE THEN 'RL-1' ELSE COALESCE(risk_tier, 'RL-3b') END) AS effective_risk_tier
+FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP())
+GROUP BY 1, 2;

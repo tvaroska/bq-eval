@@ -3,6 +3,8 @@
   {"name": "batch_id", "type": "STRING", "mode": "REQUIRED", "description": "Deterministic batch identifier for idempotent Hub transfer auditing."},
   {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transferred window."},
   {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transferred window."},
+  {"name": "watermark_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Prior Hub high-water staged_at timestamp consumed by this transfer batch."},
+  {"name": "watermark_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "New Hub high-water staged_at timestamp committed by this transfer batch."},
   {"name": "transport_mode", "type": "STRING", "mode": "REQUIRED", "description": "Adapter transport used (bq_same_location, gcs_bridge, or offline)."},
   {"name": "trace_eval_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_trace_eval."},
   {"name": "outcome_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_outcomes."},
@@ -10,6 +12,10 @@
   {"name": "eval_verdict_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_eval_verdicts."},
   {"name": "sme_label_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_sme_labels."},
   {"name": "bq_query_job_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred row count for gold_handoff_bq_query_jobs."},
+  {"name": "tombstone_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred tombstone count deleting merged or removed Hub rows."},
+  {"name": "staging_run_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred regional staging run status rows (SUCCEEDED or REFUSED)."},
+  {"name": "open_waterfall_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred open waterfall row count for standalone Hub FinOps views."},
+  {"name": "open_kpi_count", "type": "INT64", "mode": "REQUIRED", "description": "Transferred open hourly burndown KPI row count for standalone Hub views."},
   {"name": "manifest_sha256", "type": "STRING", "mode": "REQUIRED", "description": "SHA-256 integrity digest over canonical transferred batch counts and keys."},
   {"name": "transferred_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when the Hub committed this transfer batch."}
 ]
