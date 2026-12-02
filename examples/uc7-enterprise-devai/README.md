@@ -34,7 +34,7 @@ flowchart LR
 ## 4. Gold Add-On Pipeline & Key Checks
 
 - **Pre-merge `< 5s` gate ([`eval_adapter.py`](../../bq_eval/runner/engine/eval_adapter.py)):** `run_ci_only_eval()` runs Silver + `v_optimizer_gold_export` locally in `< 5s` warm CPU time tagged `CI_ONLY`.
-- **Container sandbox flag ([`gold_eval_gates.sql`](../../sql/core/gold_eval_gates.sql)):** `SANDBOX_ERR` catches sandbox errors/timeouts; `v_interaction_session_lineage` tracks dynamic `tool_definitions_sha256` churn.
+- **Container sandbox flag ([`eval_gates.sql`](../../sql/gold/regional/eval_gates.sql)):** `SANDBOX_ERR` catches sandbox errors/timeouts; `v_interaction_session_lineage` tracks dynamic `tool_definitions_sha256` churn.
 
 ## 5. Current Implementation Status vs. Target Walkthrough
 

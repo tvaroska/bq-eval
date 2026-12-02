@@ -72,8 +72,9 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
             assert any("silver/capacity/requests.sql" in label for label, _ in stmts)
         elif mode == "regional-eval":
             assert any(label.startswith("silver/") for label, _ in stmts)
-            assert any("core/gold_eval_gates.sql" in label for label, _ in stmts)
-            assert not any("finops/capacity_views.sql" in label for label, _ in stmts)
+            assert any("gold/regional/eval_gates.sql" in label for label, _ in stmts)
+            assert not any("gold/hub/finops_monitoring.sql" in label for label, _ in stmts)
+            assert not any("gold/hub/handoff_health.sql" in label for label, _ in stmts)
             assert "v_eval_verdicts_text_free" in joined
         elif mode == "gold-hub":
             assert not any(label.startswith("silver/") for label, _ in stmts)
@@ -152,7 +153,7 @@ def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:
     shutil.copytree(SQL_DIR, mutated_sql)
 
     # Open-only Gold file referencing silver_restricted MUST fail offline validation (`ADR-049`).
-    cost_file = mutated_sql / "core" / "gold_cost_views.sql"
+    cost_file = mutated_sql / "gold" / "regional" / "cost_views.sql"
     orig_cost = cost_file.read_text(encoding="utf-8")
     cost_file.write_text(
         orig_cost  # noqa: S608
@@ -299,18 +300,22 @@ def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
         for required in (
             "bq_eval/_bundled/sql/silver/spans.sql",
             "bq_eval/_bundled/sql/silver/capacity/requests.sql",
-            "bq_eval/_bundled/sql/core/ddl.sql",
-            "bq_eval/_bundled/sql/core/pricing_seed.sql",
-            "bq_eval/_bundled/sql/core/gold_cost_views.sql",
-            "bq_eval/_bundled/sql/core/gold_eval_gates.sql",
-            "bq_eval/_bundled/sql/core/summary_views.sql",
-            "bq_eval/_bundled/sql/core/step2_stateless_eval.sql",
-            "bq_eval/_bundled/sql/finops/capacity_views.sql",
-            "bq_eval/_bundled/sql/core/schema/outward/v_capacity_hourly_burndown_export.json",
-            "bq_eval/_bundled/sql/core/schema/outward/v_optimizer_gold_export.json",
-            "bq_eval/_bundled/sql/core/schema/outward/v_gold_worm_snapshot_candidates.json",
-            "bq_eval/_bundled/sql/core/schema/outward/v_app_risk_governance.json",
-            "bq_eval/_bundled/sql/core/schema/outward/v_lob_model_lifecycle_export.json",
+            "bq_eval/_bundled/sql/gold/shared/ddl.sql",
+            "bq_eval/_bundled/sql/gold/shared/pricing_seed.sql",
+            "bq_eval/_bundled/sql/gold/regional/cost_views.sql",
+            "bq_eval/_bundled/sql/gold/regional/eval_gates.sql",
+            "bq_eval/_bundled/sql/gold/regional/outcome_adapters.sql",
+            "bq_eval/_bundled/sql/gold/regional/local_judges.sql",
+            "bq_eval/_bundled/sql/gold/hub/finops_monitoring.sql",
+            "bq_eval/_bundled/sql/gold/outward/hub_capacity_and_governance.sql",
+            "bq_eval/_bundled/sql/gold/outward/regional_audit_and_optimizer.sql",
+            "bq_eval/_bundled/sql/gold/templates/gold_hub_transfer.sql.tpl",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_capacity_hourly_burndown_export.json",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_staged_capacity_hourly_burndown_export.json",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_optimizer_gold_export.json",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_gold_worm_snapshot_candidates.json",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_app_risk_governance.json",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_lob_model_lifecycle_export.json",
             "bq_eval/core/assets/blind_sme_workbench.html",
             "bq_eval/_bundled/benchmarks/results/m2_live_receipt.json",
             "bq_eval/_bundled/benchmarks/results/m16_live_cloud_proof.json",

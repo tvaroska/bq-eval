@@ -1,5 +1,6 @@
 [
-  {"name": "usage_hour", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC hour bucket start timestamp for hourly capacity burndown aggregation."},
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Originating deployment region identifier preventing multi-region pooling in the Hub."},
+  {"name": "usage_hour", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC hour bucket start timestamp for staged hourly capacity burndown aggregation."},
   {"name": "timestamp", "type": "STRING", "mode": "REQUIRED", "description": "RFC 3339 UTC hour timestamp string matching capacity wire contract."},
   {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Canonical registered application identifier or unregistered_app fallback."},
   {"name": "tenant", "type": "STRING", "mode": "REQUIRED", "description": "Capacity-export tenant alias matching apphub_application_id."},

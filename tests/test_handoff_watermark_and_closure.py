@@ -144,6 +144,24 @@ def test_watermark_catchup_late_trace_and_settle_boundary() -> None:
             ).rows
         }
         assert hub_tids == {"tr-wm-1", "tr-boundary", "tr-late-6am"}
+        hub_oids = {
+            str(r["outcome_id"])
+            for r in hub.query(
+                "SELECT outcome_id FROM `agent_eval_handoff.gold_handoff_outcomes`"
+            ).rows
+        }
+        assert hub_oids == {"out-wm-1", "out-wm-2", "out-late-6am"}
+        hub_ot_pairs = {
+            (str(r["outcome_id"]), str(r["trace_id"]))
+            for r in hub.query(
+                "SELECT outcome_id, trace_id FROM `agent_eval_handoff.gold_handoff_outcome_traces`"
+            ).rows
+        }
+        assert hub_ot_pairs == {
+            ("out-wm-1", "tr-wm-1"),
+            ("out-wm-2", "tr-boundary"),
+            ("out-late-6am", "tr-late-6am"),
+        }
         assert r2.watermark_from_time == r1.watermark_to_time
         assert r2.watermark_to_time.startswith("2026-11-25T11:10:00")
 
@@ -311,6 +329,14 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
         assert health["last_staging_status"] == "REFUSED"
         assert "zero unit_entitlements" in str(health["last_refusal_reason"])
 
+        reg_health = region.query(
+            "SELECT staging_health_status, last_staging_status, last_refusal_reason "
+            "FROM `agent_eval.v_regional_handoff_staging_health` WHERE source_region = 'us-central1'"
+        ).rows[0]
+        assert reg_health["staging_health_status"] == "STAGING_REFUSED"
+        assert reg_health["last_staging_status"] == "REFUSED"
+        assert "zero unit_entitlements" in str(reg_health["last_refusal_reason"])
+
 
 def test_cross_region_colliding_ids_and_per_region_calibration() -> None:
     """Identical trace/outcome/app/eval IDs across two regions never collide and calibrate per region."""
@@ -455,7 +481,7 @@ def test_python_and_terraform_share_single_transfer_template_and_closure_rejects
     """Terraform uses the exact same `gold_hub_transfer.sql.tpl`, and mode closure rejects undeclared refs."""
     tf_main = (REPO_ROOT / "terraform" / "main.tf").read_text(encoding="utf-8")
     assert (
-        'templatefile("${path.module}/../sql/core/templates/gold_hub_transfer.sql.tpl"' in tf_main
+        'templatefile("${path.module}/../sql/gold/templates/gold_hub_transfer.sql.tpl"' in tf_main
     )
     assert "BEGIN TRANSACTION;" not in tf_main
     for tname in HANDOFF_SCHEMA_TABLES:
@@ -470,7 +496,7 @@ def test_python_and_terraform_share_single_transfer_template_and_closure_rejects
     # Positive control: undeclared silver_open reference in gold-hub fails closure validation.
     mut_sql = tmp_path / "sql"
     shutil.copytree(SQL_DIR, mut_sql)
-    cpvo_path = mut_sql / "core" / "gold_hub_cpvo.sql"
+    cpvo_path = mut_sql / "gold" / "hub" / "cpvo_views.sql"
     bad_view = (
         "\nCREATE OR REPLACE VIEW `agent_eval.v_bad_open_leak` AS "
         "SELECT 1 AS x FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m`;\n"

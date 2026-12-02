@@ -14,7 +14,7 @@ flowchart LR
   Proxy -->|"Track B (writes_state)"| SoR["Isolated SoR workflow_events_sor (outcome.approved, action.committed, model.approved)"]
   Trace --> Silver["Silver (silver_restricted + unit_entitlements)"]
   SoR --> Silver
-  Silver --> Gold["Regional Eval & Gold Hub (gold_eval_gates, gold_staging_restricted Auth Views, Local Judges/SME, WORM Candidates)"]
+  Silver --> Gold["Regional Eval & Gold Hub (eval_gates, staging_restricted Auth Views, Local Judges/SME, WORM Candidates)"]
 ```
 
 ## 2. Bronze Configuration (`presets/` & Open Ports)
@@ -33,15 +33,15 @@ flowchart LR
 
 ## 4. Gold Add-On Pipeline & Key Checks
 
-- **Deterministic gates ([`gold_eval_gates.sql`](../../sql/core/gold_eval_gates.sql)):** `gold_trace_sql_evaluation` enforces `UNREG_TOOL`, `UNAUTH_WRITE` (HITL `action_id` + RFC 8785 hash + TTL + SoD `actor_id != user_id` + single-use `event_id` + `action.committed`), reverse `ORPHAN_COMMIT` (`action.committed -> tool_calls` catching `> 65,532 B` OTLP span drops), and `EMPTY_RAG`.
-- **2-hop tenant isolation ([`gold_staging_restricted.sql`](../../sql/core/gold_staging_restricted.sql)):** Populates hidden `agent_eval_internal` tables and exposes `v_staged_trace_eval` + `v_staged_agent_eval_and_finops_summary` Authorized Views (`m20_silver_gold_live_receipt.json` verified `HTTP 403` direct / `HTTP 200` entitled / `0` cross-tenant leaks on single-project US BQ).
-- **Session reconstruction, guardrail FP/FN & calibration ([`step2_stateless_eval.sql`](../../sql/core/step2_stateless_eval.sql), [`summary_views.sql`](../../sql/core/summary_views.sql)):** `v_step2_session_reconstructed_payloads` (`MISSING_SESSION_CONTEXT`), `v_step2_guardrail_fp_fn_candidates`, Lang-Reiczigel stratified CIs, `RL-1 >= 100` `AC2 >= 0.85` IRR gate, and `pii_perturbation_invariance_4pt_v1` rubric.
-- **WORM schema & Terraform ([`gold_eval_gates.sql`](../../sql/core/gold_eval_gates.sql), [`ddl.sql`](../../sql/core/ddl.sql), [`terraform/main.tf`](../../terraform/main.tf)):** `v_gold_worm_snapshot_candidates` (`gold_eval_gates.sql:189`) -> `agent_eval.gold_worm_snapshots` (`ddl.sql`) paired with GCS bucket retention policy + `rtbf_subject_keys` Cloud KMS keyring.
+- **Deterministic gates ([`eval_gates.sql`](../../sql/gold/regional/eval_gates.sql)):** `gold_trace_sql_evaluation` enforces `UNREG_TOOL`, `UNAUTH_WRITE` (HITL `action_id` + RFC 8785 hash + TTL + SoD `actor_id != user_id` + single-use `event_id` + `action.committed`), reverse `ORPHAN_COMMIT` (`action.committed -> tool_calls` catching `> 65,532 B` OTLP span drops), and `EMPTY_RAG`.
+- **2-hop tenant isolation ([`staging_restricted.sql`](../../sql/gold/regional/staging_restricted.sql)):** Populates hidden `agent_eval_internal` tables and exposes `v_staged_trace_eval` + `v_staged_agent_eval_and_finops_summary` Authorized Views (`m20_silver_gold_live_receipt.json` verified `HTTP 403` direct / `HTTP 200` entitled / `0` cross-tenant leaks on single-project US BQ).
+- **Session reconstruction, guardrail FP/FN & calibration ([`local_judges.sql`](../../sql/gold/regional/local_judges.sql), [`calibration_views.sql`](../../sql/gold/shared/calibration_views.sql)):** `v_step2_session_reconstructed_payloads` (`MISSING_SESSION_CONTEXT`), `v_step2_guardrail_fp_fn_candidates`, Lang-Reiczigel stratified CIs, `RL-1 >= 100` `AC2 >= 0.85` IRR gate, and `pii_perturbation_invariance_4pt_v1` rubric.
+- **WORM export & Terraform ([`regional_audit_and_optimizer.sql`](../../sql/gold/outward/regional_audit_and_optimizer.sql), [`terraform/main.tf`](../../terraform/main.tf)):** `v_gold_worm_snapshot_candidates` exports directly to GCS bucket retention-locked archives paired with `rtbf_subject_keys` Cloud KMS keyring.
 
 ## 5. Current Implementation Status vs. Target Walkthrough
 
 | Layer | Implemented in `bq-eval` Today | Missing / Pending Before End-to-End Execution |
 |---|---|---|
 | **Bronze / Fixtures** | Fail-closed `regulated_worm` JSONL hook; `test_silver_gold_fixture_parity.py` checks synthetic `wealth-advisor-uc9` (`MODEL_DENY`, `IDENTITY_GATE`) & `payments-agent` | Live recorded `previous_interaction_id`, `Memory Bank`, `state.transition`, and `workflow_events_sor` fixtures (`100%` synthetic in `manifest.json` today); runnable `sor-approval-commit` preset |
-| **Silver / Gold** | Rule 0 HITL/SoD/`ttl`/reverse `ORPHAN_COMMIT`/`EMPTY_RAG`; bounded session reconstruction; 2-hop Auth Views; RFC 8785 V8 JCS; `gold_worm_snapshots` DDL + candidates view | Executable GCS Retention-Lock WORM exporter CLI + KMS DEK shredder (`gold_eval_gates.sql:190` hardcodes `'v0.7.0'`); Gold SQL for `idempotency_key` dupes, notional multi-approver quorums, `model.approved` MRM gate, `Guide`/`Answer` `state.transition`, `< 2%` parity & statutory-threshold checks, PII masking in judge prompts, and AML/SAR/Credit rubrics |
+| **Silver / Gold** | Rule 0 HITL/SoD/`ttl`/reverse `ORPHAN_COMMIT`/`EMPTY_RAG`; bounded session reconstruction; 2-hop Auth Views; RFC 8785 V8 JCS; `v_gold_worm_snapshot_candidates` outward schema | Executable GCS Retention-Lock WORM exporter CLI + KMS DEK shredder (`regional_audit_and_optimizer.sql` pins `'v0.7.0'`); Gold SQL for `idempotency_key` dupes, notional multi-approver quorums, `model.approved` MRM gate, `Guide`/`Answer` `state.transition`, `< 2%` parity & statutory-threshold checks, PII masking in judge prompts, and AML/SAR/Credit rubrics |
 | **Live Verification** | `m20_silver_gold_live_receipt.json` (single-project US BQ Auth Views & V8 JCS) | Dual-blind human SME calibration (`0` sheets, `RL-1 >= 100` stays `UNJUDGED`), live Cloud KMS CMEK, org VPC-SC 2-hop Auth, and multi-project SoR perimeters |

@@ -19,7 +19,7 @@ from tests.conftest import (
 
 def test_deterministic_traffic_type_unjudged_rubric_and_multi_rubric_filter() -> None:
     """Explicit `finops_traffic_type` priority, `'groundedness_4pt_v1'` unjudged label, and multi-rubric parity."""
-    gates_text = (SQL_DIR / "core" / "gold_eval_gates.sql").read_text(encoding="utf-8")
+    gates_text = (SQL_DIR / "gold" / "regional" / "eval_gates.sql").read_text(encoding="utf-8")
     assert "ANY_VALUE(w.finops_traffic_type)" not in gates_text
     assert "MAX(w.finops_traffic_type) AS primary_traffic_type" not in gates_text
     assert "WHEN 'production_inference' THEN 1" in gates_text
@@ -69,7 +69,7 @@ def test_deterministic_traffic_type_unjudged_rubric_and_multi_rubric_filter() ->
 
 def test_counterparty_classification_uses_explicit_flag_not_app_id_substring() -> None:
     """An internal app named `external-facing-chat` stays in CPVO; explicit flags route to `v_counterparty_spend`."""
-    for sql_file in sorted((SQL_DIR / "core").glob("*.sql")):
+    for sql_file in sorted((SQL_DIR / "gold").rglob("*.sql")):
         assert "LIKE '%external%'" not in sql_file.read_text(encoding="utf-8")
 
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)

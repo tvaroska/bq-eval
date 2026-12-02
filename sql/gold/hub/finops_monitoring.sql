@@ -1,88 +1,10 @@
--- Gold FinOps Capacity, 3-Pool FOCUS 1.2, Session Lineage, Nudge Feedback, SLO Breaches & LOB Lifecycle Views (`ADR-001`, `ADR-048`, `ADR-056`).
--- Strict open-only boundary: parameterized across regional open relations and Hub hand-off tables so standalone `gold-hub` has zero Silver dependencies.
-
-CREATE OR REPLACE VIEW `agent_eval.v_capacity_hourly_burndown_export` AS
-SELECT
-  TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
-  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', TIMESTAMP_TRUNC(w.start_time, HOUR)) AS timestamp,
-  w.apphub_application_id,
-  w.apphub_application_id AS tenant,
-  w.model_name,
-  w.model_name AS model,
-  w.finops_traffic_type,
-  w.serving_traffic_type,
-  COUNT(DISTINCT w.trace_id) AS distinct_traces,
-  COUNT(*) AS span_count,
-  COUNTIF(w.status_code = 'OK') AS ok_span_count,
-  COUNTIF(w.status_code = 'ERROR') AS error_span_count,
-  COUNTIF(w.http_status_code = 429) AS http_429_count,
-  COUNTIF(UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN ('PRIORITY', 'STANDARD', 'FLEX')) AS spillover_span_count,
-  SUM(w.input_tokens) AS input_tokens,
-  SUM(w.cached_input_tokens) AS cached_input_tokens,
-  SUM(w.cached_input_tokens) AS cached_tokens,
-  SUM(w.cache_write_5m_tokens) AS cache_write_5m_tokens,
-  SUM(w.cache_write_1h_tokens) AS cache_write_1h_tokens,
-  SUM(w.uncached_input_tokens) AS uncached_input_tokens,
-  SUM(w.output_tokens) AS output_tokens,
-  SUM(w.thinking_tokens) AS thinking_tokens,
-  SUM(w.thinking_tokens) AS thoughts_tokens,
-  COUNTIF(w.is_long_context_cliff) AS long_context_cliff_spans,
-  SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
-  SUM(w.weighted_burndown_tokens) AS precomputed_weighted_burndown_tokens,
-  IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd
-FROM `agent_eval.v_trace_waterfall` AS w
-WHERE w.model_name IS NOT NULL
-  AND w.model_name != 'none'
-GROUP BY
-  usage_hour,
-  timestamp,
-  w.apphub_application_id,
-  w.model_name,
-  w.finops_traffic_type,
-  w.serving_traffic_type;
-
-CREATE OR REPLACE VIEW `agent_eval.v_staged_capacity_hourly_burndown_export` AS
-SELECT
-  usage_hour,
-  timestamp,
-  apphub_application_id,
-  tenant,
-  model_name,
-  model,
-  finops_traffic_type,
-  serving_traffic_type,
-  SUM(distinct_traces) AS distinct_traces,
-  SUM(span_count) AS span_count,
-  SUM(ok_span_count) AS ok_span_count,
-  SUM(error_span_count) AS error_span_count,
-  SUM(http_429_count) AS http_429_count,
-  SUM(spillover_span_count) AS spillover_span_count,
-  SUM(input_tokens) AS input_tokens,
-  SUM(cached_input_tokens) AS cached_input_tokens,
-  SUM(cached_tokens) AS cached_tokens,
-  SUM(cache_write_5m_tokens) AS cache_write_5m_tokens,
-  SUM(cache_write_1h_tokens) AS cache_write_1h_tokens,
-  SUM(uncached_input_tokens) AS uncached_input_tokens,
-  SUM(output_tokens) AS output_tokens,
-  SUM(thinking_tokens) AS thinking_tokens,
-  SUM(thoughts_tokens) AS thoughts_tokens,
-  SUM(long_context_cliff_spans) AS long_context_cliff_spans,
-  SUM(weighted_burndown_tokens) AS weighted_burndown_tokens,
-  SUM(precomputed_weighted_burndown_tokens) AS precomputed_weighted_burndown_tokens,
-  IF(COUNTIF(total_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(total_cost_usd)) AS total_cost_usd
-FROM `${STAGED_OPEN_KPI_RELATION}`
-GROUP BY
-  usage_hour,
-  timestamp,
-  apphub_application_id,
-  tenant,
-  model_name,
-  model,
-  finops_traffic_type,
-  serving_traffic_type;
+-- Hub Region-Keyed FinOps Monitoring, Reconciliation, 3-Pool FOCUS 1.2, Session & SLO Views (`ADR-001`, `ADR-048`, `ADR-056`, `ADR-057`).
+-- Deployed in `gold-hub` and colocated `gold` modes; every view carries `source_region` so multi-region rows never pool.
+-- Outward capacity (live & staged), governance, and lifecycle contract views live in `sql/gold/outward/hub_capacity_and_governance.sql`.
 
 CREATE OR REPLACE VIEW `agent_eval.v_inference_request_reconciliation` AS
 SELECT
+  ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
   usage_hour,
   apphub_application_id,
   model_name,
@@ -119,146 +41,7 @@ SELECT
     ELSE 'DRIFT_ALERT'
   END AS reconciliation_status
 FROM `${REQUEST_RECONCILIATION_RELATION}`
-GROUP BY 1, 2, 3;
-
-CREATE OR REPLACE VIEW `agent_eval.v_app_risk_governance` AS
-WITH active_apps AS (
-  SELECT
-    ${APP_REGISTRY_SOURCE_REGION_EXPR} AS source_region,
-    app_id,
-    risk_tier,
-    effective_from
-  FROM `${APP_REGISTRY_RELATION}`
-  WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${APP_REGISTRY_SOURCE_REGION_EXPR}, app_id ORDER BY effective_from DESC) = 1
-),
-distinct_apps AS (
-  SELECT app_id, risk_tier
-  FROM active_apps
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC, source_region ASC) = 1
-),
-active_wt AS (
-  SELECT apphub_application_id, autonomy_tier, lifecycle_track_policy, funded_gsus, pt_commitment_months, spillover_tier
-  FROM `${WORKLOAD_THRESHOLDS_RELATION}`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
-),
-active_alloc AS (
-  SELECT
-    app_id,
-    SUM(funded_units) AS alloc_funded_gsus
-  FROM `${CAPACITY_ALLOCATIONS_RELATION}`
-  WHERE effective_to IS NULL AND app_id IS NOT NULL
-  GROUP BY app_id
-),
-app_models AS (
-  SELECT
-    w.apphub_application_id,
-    w.model_name,
-    ANY_VALUE(w.lifecycle_track) AS model_lifecycle_track,
-    COUNT(*) AS model_span_count
-  FROM `agent_eval.v_trace_waterfall` AS w
-  WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
-  GROUP BY 1, 2
-),
-judged_rubrics AS (
-  SELECT DISTINCT source_region, apphub_application_id, rubric_id
-  FROM `agent_eval.v_eval_verdicts_text_free`
-  WHERE COALESCE(judge_status, 'SCORED') = 'SCORED'
-    AND binary_pass IS NOT NULL
-    AND NOT COALESCE(is_synthetic, FALSE)
-),
-rubric_irr_gov AS (
-  SELECT
-    tet.source_region,
-    tet.apphub_application_id,
-    CASE
-      WHEN jr.rubric_id IS NULL OR COALESCE(cm.opairs, 0) = 0 THEN CAST(NULL AS FLOAT64)
-      ELSE cm.gac2
-    END AS gwet_ac2,
-    CASE
-      WHEN jr.rubric_id IS NULL OR COALESCE(cm.opairs, 0) = 0 THEN CAST(NULL AS BOOL)
-      ELSE
-        cm.opairs >= IF(COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') = 'RL-1', 100, 10)
-        AND cm.gac2
-          >= CASE COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') WHEN 'RL-1' THEN 0.85 WHEN 'RL-2' THEN 0.85 WHEN 'RL-4' THEN 0.75 WHEN 'RL-5' THEN 0.75 ELSE 0.80 END
-        AND COALESCE(cm.bca, 0.0) >= 0.85
-        AND (
-          COALESCE(cm.dpairs, 0) = 0
-          OR (
-            cm.dpairs >= IF(COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') = 'RL-1', 100, 10)
-            AND COALESCE(cm.sac2, 0.0)
-              >= CASE COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') WHEN 'RL-1' THEN 0.85 WHEN 'RL-2' THEN 0.85 WHEN 'RL-4' THEN 0.75 WHEN 'RL-5' THEN 0.75 ELSE 0.80 END
-          )
-        )
-    END AS passes_irr_gate
-  FROM `${TRACE_EFF_TIER_RELATION}` AS tet
-  LEFT JOIN active_apps AS aa ON tet.source_region = aa.source_region AND tet.apphub_application_id = aa.app_id
-  LEFT JOIN judged_rubrics AS jr ON tet.source_region = jr.source_region AND tet.apphub_application_id = jr.apphub_application_id
-  LEFT JOIN `agent_eval.v_eval_calibration_metrics` AS cm
-    ON tet.source_region = cm.source_region
-    AND tet.apphub_application_id = cm.app_id
-    AND jr.rubric_id = cm.rubric_id
-),
-app_irr AS (
-  SELECT
-    apphub_application_id,
-    CASE
-      WHEN COUNTIF(gwet_ac2 IS NULL) > 0 THEN CAST(NULL AS FLOAT64)
-      ELSE MIN(gwet_ac2)
-    END AS gwet_ac2,
-    CASE
-      WHEN COUNTIF(passes_irr_gate IS NULL) > 0 THEN CAST(NULL AS BOOL)
-      ELSE LOGICAL_AND(passes_irr_gate)
-    END AS passes_irr_gate
-  FROM rubric_irr_gov
-  GROUP BY apphub_application_id
-)
-SELECT
-  r.app_id AS apphub_application_id,
-  COALESCE(r.risk_tier, 'RL-3b') AS risk_tier,
-  COALESCE(wt.autonomy_tier, 'HUMAN_IN_LOOP') AS autonomy_tier,
-  COALESCE(wt.lifecycle_track_policy, 'long_term_ga_only') AS lifecycle_track_policy,
-  COALESCE(ca.alloc_funded_gsus, wt.funded_gsus, 0.0) AS funded_gsus,
-  COALESCE(wt.pt_commitment_months, 0) AS pt_commitment_months,
-  COALESCE(wt.spillover_tier, 'standard') AS spillover_tier,
-  am.model_name,
-  COALESCE(am.model_lifecycle_track, 'long_term_ga') AS model_lifecycle_track,
-  CASE COALESCE(r.risk_tier, 'RL-3b')
-    WHEN 'RL-1' THEN 0.85
-    WHEN 'RL-2' THEN 0.85
-    WHEN 'RL-3a' THEN 0.80
-    WHEN 'RL-3b' THEN 0.80
-    WHEN 'RL-4' THEN 0.75
-    WHEN 'RL-5' THEN 0.75
-    ELSE 0.80
-  END AS required_ac2_gate,
-  s.gwet_ac2,
-  IF(
-    s.gwet_ac2 IS NULL,
-    CAST(NULL AS BOOL),
-    COALESCE(s.passes_irr_gate, FALSE)
-    AND s.gwet_ac2 >= CASE COALESCE(r.risk_tier, 'RL-3b')
-      WHEN 'RL-1' THEN 0.85
-      WHEN 'RL-2' THEN 0.85
-      WHEN 'RL-3a' THEN 0.80
-      WHEN 'RL-3b' THEN 0.80
-      WHEN 'RL-4' THEN 0.75
-      WHEN 'RL-5' THEN 0.75
-      ELSE 0.80
-    END
-  ) AS passes_ac2_gate,
-  NOT (
-    (
-      COALESCE(wt.pt_commitment_months, 0) >= 3
-      OR (COALESCE(ca.alloc_funded_gsus, wt.funded_gsus, 0.0) > 0.0 AND COALESCE(wt.lifecycle_track_policy, 'long_term_ga_only') = 'long_term_ga_only')
-    )
-    AND COALESCE(am.model_lifecycle_track, 'long_term_ga') IN ('short_term_ga', 'preview', 'legacy_sunset')
-  ) AS pt_commitment_allowed
-FROM distinct_apps AS r
-LEFT JOIN active_wt AS wt ON r.app_id = wt.apphub_application_id
-LEFT JOIN active_alloc AS ca ON r.app_id = ca.app_id
-LEFT JOIN app_models AS am ON r.app_id = am.apphub_application_id
-LEFT JOIN app_irr AS s ON r.app_id = s.apphub_application_id;
+GROUP BY 1, 2, 3, 4;
 
 CREATE OR REPLACE VIEW `agent_eval.v_focus_three_pool_hourly_chargeback` AS
 WITH active_apps AS (
@@ -365,6 +148,7 @@ hourly_totals AS (
   LEFT JOIN pool_orders AS po ON lh.source_region = po.source_region AND lh.runtime_pool_id = po.runtime_pool_id
 )
 SELECT
+  source_region,
   usage_hour,
   apphub_application_id,
   cost_center,
@@ -446,6 +230,7 @@ ranked_turns AS (
   FROM session_traces
 )
 SELECT
+  source_region,
   apphub_application_id,
   session_id,
   COUNT(DISTINCT resolved_turn_index) AS turn_count,
@@ -468,6 +253,7 @@ GROUP BY source_region, apphub_application_id, session_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_nudge_feedback_summary` AS
 SELECT
+  ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
   COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
   nudge_id,
   COUNT(*) AS feedback_events,
@@ -481,7 +267,7 @@ SELECT
   ARRAY_AGG(feedback_reason IGNORE NULLS ORDER BY event_time DESC LIMIT 1)[SAFE_OFFSET(0)] AS latest_feedback_reason
 FROM ${NUDGE_EVENTS_SOURCE}
 WHERE nudge_id IS NOT NULL
-GROUP BY 1, 2;
+GROUP BY 1, 2, 3;
 
 CREATE OR REPLACE VIEW `agent_eval.v_live_slo_and_429_breaches` AS
 WITH active_wt AS (
@@ -516,6 +302,7 @@ burst_5m AS (
   GROUP BY 1, 2, 3
 )
 SELECT
+  b.source_region,
   b.window_5m_start,
   b.apphub_application_id,
   b.span_count,
@@ -544,51 +331,3 @@ LEFT JOIN burst_5m AS bm
   ON b.window_5m_start = bm.window_5m_start
   AND b.source_region = bm.source_region
   AND b.apphub_application_id = bm.apphub_application_id;
-
-CREATE OR REPLACE VIEW `agent_eval.v_lob_model_lifecycle_export` AS
-WITH active_apps AS (
-  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, app_id, business_unit, risk_tier
-  FROM `${APP_REGISTRY_RELATION}`
-  WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, app_id ORDER BY effective_from DESC) = 1
-),
-active_allowed AS (
-  SELECT
-    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
-    model,
-    MAX(lifecycle_tier) AS lifecycle_tier,
-    MIN(eol_date) AS eol_date,
-    MAX(migration_target_model) AS migration_target_model,
-    LOGICAL_AND(zdr_allowed) AS zdr_allowed
-  FROM `${ALLOWED_MODELS_RELATION}`
-  WHERE effective_to IS NULL
-  GROUP BY 1, 2
-)
-SELECT
-  COALESCE(ar.business_unit, w.business_unit, 'unassigned_bu') AS business_unit,
-  w.apphub_application_id,
-  COALESCE(ar.risk_tier, 'RL-3b') AS risk_tier,
-  w.model_name,
-  w.provider,
-  COALESCE(am.lifecycle_tier, w.lifecycle_track, 'long_term_ga') AS lifecycle_track,
-  am.eol_date,
-  am.migration_target_model,
-  COALESCE(am.zdr_allowed, TRUE) AS zdr_allowed,
-  COUNT(*) AS call_count,
-  SUM(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
-  IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd)) AS total_cost_usd
-FROM `agent_eval.v_trace_waterfall` AS w
-LEFT JOIN active_apps AS ar ON w.source_region = ar.source_region AND w.apphub_application_id = ar.app_id
-LEFT JOIN active_allowed AS am
-  ON w.source_region = am.source_region
-  AND IF(
-    STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
-    REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
-    REGEXP_REPLACE(
-      REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''),
-      r'-(?:\d{3}|ga|rc|qcd|preview)$',
-      ''
-    )
-  ) = am.model
-WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
-GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9;

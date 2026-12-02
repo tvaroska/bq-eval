@@ -8,7 +8,7 @@ from tests.conftest import SQL_DIR, open_runner_for_spans
 
 def test_sql_app_daily_quota_view_and_procedure_splitter() -> None:
     """`v_step2_app_daily_quota_status` enforces per-app sub-caps and procedure splits atomically."""
-    quota_path = SQL_DIR / "core" / "step3_daily_quota_guard.sql"
+    quota_path = SQL_DIR / "gold" / "regional" / "quota_guard.sql"
     quota_text = quota_path.read_text(encoding="utf-8")
     assert "DATE(evaluated_at) >= DATE_SUB(v_quota_date_utc, INTERVAL 7 DAY)" in quota_text
     stmts = split_sql_statements(quota_text)

@@ -1,4 +1,4 @@
-"""3P/PayGo, 3-Pool FOCUS 1.2, `capacity` v1.1 handoff, session lineage, nudges & clause gates on Silver+Gold."""
+"""3P/PayGo, 3-Pool FOCUS 1.2, `capacity` v1.2 handoff, session lineage, nudges & clause gates on Silver+Gold."""
 
 from __future__ import annotations
 
@@ -533,7 +533,7 @@ def test_clause_gate_exact_and_session_lineage_and_nudge_feedback() -> None:
 def test_residual_schedule_preserves_zero_traffic_hours_and_capacity_export_cli(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Zero-traffic hours stay in the hourly grid as `0.0` and `bq-eval capacity-export` emits schema `1.1`."""
+    """Zero-traffic hours stay in the hourly grid as `0.0` and `bq-eval capacity-export` emits schema `1.2`."""
     t0 = datetime(2026, 11, 22, 10, 0, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -563,14 +563,30 @@ def test_residual_schedule_preserves_zero_traffic_hours_and_capacity_export_cli(
         model="gemini-3.8-flash",
         provisioned_gsus=4,
     )
+    assert req.source_region == "local"
     assert req.revenue_tpm_by_hour == (1000.0, 0.0, 0.0, 2000.0)
+
+    mixed_rows = [
+        hourly_rows[0].model_copy(update={"source_region": "us-central1"}),
+        hourly_rows[-1].model_copy(update={"source_region": "europe-west1"}),
+    ]
+    with pytest.raises(ValueError, match="Cannot pool multiple source_regions"):
+        build_capacity_residual_schedule_request(
+            mixed_rows,
+            model="gemini-3.8-flash",
+            provisioned_gsus=4,
+        )
 
     rc = cli_main(["capacity-export", "--corpus", "m2-live", "--provisioned-gsus", "4"])
     assert rc == 0
     exported = json.loads(capsys.readouterr().out)
-    assert exported["schema_version"] == "1.1"
+    assert exported["schema_version"] == "1.2"
     assert exported["corpus_id"] == "m2-live"
+    assert "residual_schedule_request" not in exported
+    assert set(exported["residual_schedule_requests"]) == {"local"}
+    assert exported["residual_schedule_requests"]["local"]["source_region"] == "local"
     assert exported["three_pool_chargeback"]["reconciliation_drift_usd"] < 1e-12
+    assert all(row["source_region"] == "local" for row in exported["three_pool_chargeback"]["rows"])
     assert isinstance(exported["burst_metrics_1m"], list)
     assert len(exported["app_risk_governance"]) >= 1
     assert len(exported["lob_model_lifecycle"]) >= 1

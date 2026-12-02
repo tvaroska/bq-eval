@@ -70,12 +70,13 @@ oi AS (
   FROM rk AS w GROUP BY w.outcome_id, w.source_region
   HAVING COUNTIF(w.nok IN ('SERVER', 'INTERNAL') AND w.srn = 1) > 0
 )
-SELECT outcome_id, apphub_application_id, total_server_seconds, estimated_compute_usd,
+SELECT source_region, outcome_id, apphub_application_id, total_server_seconds, estimated_compute_usd,
   explicit_storage_usd, estimated_storage_usd, estimated_compute_usd + estimated_storage_usd AS estimated_infra_cost_usd
 FROM oi;
 
 CREATE OR REPLACE VIEW `agent_eval.v_attribution_coverage` AS
 SELECT
+  w.source_region,
   w.apphub_application_id,
   COUNT(DISTINCT w.trace_id) AS total_traces,
   COUNT(DISTINCT IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.trace_id, NULL)) AS attributed_traces,
@@ -95,7 +96,8 @@ SELECT
     w.apphub_application_id != 'unregistered_app' AND COUNTIF(w.span_cost_usd IS NULL) = 0
     AND 100.0 * COALESCE(SAFE_DIVIDE(SUM(IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.span_cost_usd, 0.0)), NULLIF(SUM(w.span_cost_usd), 0.0)), SAFE_DIVIDE(COUNT(DISTINCT IF(w.outcome_id IS NOT NULL AND w.outcome_id != '', w.trace_id, NULL)), NULLIF(COUNT(DISTINCT w.trace_id), 0)), 0.0) >= 99.0
   ) AS passes_coverage_gate
-FROM `agent_eval.v_trace_waterfall` AS w GROUP BY w.apphub_application_id;
+FROM `agent_eval.v_trace_waterfall` AS w
+GROUP BY w.source_region, w.apphub_application_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_counterparty_spend` AS
 WITH active_wt AS (
@@ -104,6 +106,7 @@ WITH active_wt AS (
   QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id ORDER BY updated_at DESC) = 1
 )
 SELECT
+  w.source_region,
   w.apphub_application_id, w.service_name, w.agent_name, COALESCE(w.source_mode, 'UNSPECIFIED') AS source_mode,
   COUNT(DISTINCT w.trace_id) AS distinct_traces, COUNT(*) AS span_count,
   SUM(w.input_tokens) AS total_input_tokens, SUM(w.output_tokens) AS total_output_tokens, SUM(w.thinking_tokens) AS total_thinking_tokens,
@@ -111,4 +114,4 @@ SELECT
 FROM `agent_eval.v_trace_waterfall` AS w
 LEFT JOIN active_wt AS wt ON w.source_region = wt.source_region AND w.apphub_application_id = wt.apphub_application_id
 WHERE COALESCE(wt.is_external_counterparty, FALSE)
-GROUP BY 1, 2, 3, 4;
+GROUP BY 1, 2, 3, 4, 5;

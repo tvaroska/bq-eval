@@ -15,6 +15,12 @@ from bq_eval.core.contract.handoff import (
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
 )
+from bq_eval.core.contract.sql_manifest import (
+    OUTWARD_CONTRACT_VIEWS as OUTWARD_CONTRACT_VIEWS,
+)
+from bq_eval.core.engine.manifest_validator import (
+    validate_manifest_invariants as validate_manifest_invariants,
+)
 from bq_eval.deploy.contract.bootstrap import DeploySettings
 from bq_eval.deploy.engine.silver_deploy import extract_top_level_select_aliases
 
@@ -37,18 +43,12 @@ _FORBIDDEN_HUB_EVAL_RESULTS_RE = re.compile(r"\bEVAL_RESULTS\b")
 _FORBIDDEN_HUB_SME_LABELS_RE = re.compile(r"\bSME_LABELS\b")
 _FORBIDDEN_HUB_BQ_JOBS_RE = re.compile(r"\bBQ_QUERY_JOBS\b")
 
-OUTWARD_CONTRACT_VIEWS: tuple[str, ...] = (
-    "v_capacity_hourly_burndown_export",
-    "v_optimizer_gold_export",
-    "v_gold_worm_snapshot_candidates",
-    "v_app_risk_governance",
-    "v_lob_model_lifecycle_export",
-)
 _OUTWARD_VIEWS_BY_MODE: dict[str, tuple[str, ...]] = {
     "gold": OUTWARD_CONTRACT_VIEWS,
     "regional-eval": ("v_optimizer_gold_export", "v_gold_worm_snapshot_candidates"),
     "gold-hub": (
         "v_capacity_hourly_burndown_export",
+        "v_staged_capacity_hourly_burndown_export",
         "v_app_risk_governance",
         "v_lob_model_lifecycle_export",
     ),
@@ -123,8 +123,11 @@ def parse_create_table_columns(
     return table_short, tuple(parsed)
 
 
+_COMMENT_OR_LITERAL_RE = re.compile(r"--[^\n]*|/\*[\s\S]*?\*/|'(?:\\.|[^'])*'")
+
+
 def _strip_single_quoted_literals(sql: str) -> str:
-    return re.sub(r"'(?:\\.|[^'])*'", "''", sql)
+    return _COMMENT_OR_LITERAL_RE.sub(lambda m: "''" if m.group(0).startswith("'") else " ", sql)
 
 
 def parse_insert_statements(stmt: str) -> list[tuple[str, list[str], list[str]]]:
@@ -183,7 +186,7 @@ def _validate_schema_rows(
     raw_rows: object,
 ) -> tuple[tuple[HandoffColumnSpec, ...], list[str]]:
     if not isinstance(raw_rows, list) or not raw_rows:
-        return (), [f"sql/core/schema/{table_name}.json must be a non-empty JSON list"]
+        return (), [f"sql/gold/schema/{table_name}.json must be a non-empty JSON list"]
     errs: list[str] = []
     specs: list[HandoffColumnSpec] = []
     seen: set[str] = set()
@@ -204,8 +207,8 @@ def _validate_schema_rows(
 def load_handoff_schemas(
     sql_dir: Path,
 ) -> tuple[dict[str, tuple[HandoffColumnSpec, ...]], list[str]]:
-    """Load and validate all `sql/core/schema/gold_handoff_*.json` contract files."""
-    schema_dir = sql_dir / "core" / "schema"
+    """Load and validate all `sql/gold/schema/gold_handoff_*.json` contract files."""
+    schema_dir = sql_dir / "gold" / "schema"
     if not schema_dir.is_dir():
         return {}, [f"Missing Gold hand-off schema directory: {schema_dir}"]
     actual = {p.stem for p in schema_dir.glob("*.json")}
@@ -213,7 +216,7 @@ def load_handoff_schemas(
     errs: list[str] = []
     if actual != expected:
         errs.append(
-            f"sql/core/schema/ mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
+            f"sql/gold/schema/ mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
         )
     schemas: dict[str, tuple[HandoffColumnSpec, ...]] = {}
     for table_name in HANDOFF_SCHEMA_TABLES:
@@ -240,7 +243,7 @@ def _check_ddl_against_schemas(
             if altered in schemas:
                 errs.append(
                     f"{label}: ALTER TABLE on hand-off table {altered} is disallowed; "
-                    f"update sql/core/schema/{altered}.json and core/gold_handoff_ddl.sql together"
+                    f"update sql/gold/schema/{altered}.json and gold/shared/handoff_ddl.sql together"
                 )
             continue
         parsed = parse_create_table_columns(stmt)
@@ -253,7 +256,7 @@ def _check_ddl_against_schemas(
         expected_cols = tuple((c.name, c.type, c.mode) for c in schemas[tname])
         if actual_cols != expected_cols:
             errs.append(
-                f"{label}: DDL columns for {tname} do not exactly match sql/core/schema/{tname}.json "
+                f"{label}: DDL columns for {tname} do not exactly match sql/gold/schema/{tname}.json "
                 f"(ddl={len(actual_cols)} cols, schema={len(expected_cols)} cols)"
             )
     missing = sorted(set(schemas) - seen_tables)
@@ -360,8 +363,8 @@ def validate_handoff_contracts(
 def load_outward_view_schemas(
     sql_dir: Path,
 ) -> tuple[dict[str, tuple[HandoffColumnSpec, ...]], list[str]]:
-    """Load and validate all `sql/core/schema/outward/*.json` outward contract files."""
-    outward_dir = sql_dir / "core" / "schema" / "outward"
+    """Load and validate all `sql/gold/schema/outward/*.json` outward contract files."""
+    outward_dir = sql_dir / "gold" / "schema" / "outward"
     if not outward_dir.is_dir():
         return {}, [f"Missing outward view contract directory: {outward_dir}"]
     actual = {p.stem for p in outward_dir.glob("*.json")}
@@ -369,7 +372,7 @@ def load_outward_view_schemas(
     errs: list[str] = []
     if actual != expected:
         errs.append(
-            f"sql/core/schema/outward/ mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
+            f"sql/gold/schema/outward/ mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
         )
     schemas: dict[str, tuple[HandoffColumnSpec, ...]] = {}
     for vname in OUTWARD_CONTRACT_VIEWS:
@@ -378,7 +381,7 @@ def load_outward_view_schemas(
             continue
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, list) or not raw:
-            errs.append(f"sql/core/schema/outward/{vname}.json must be a non-empty JSON list")
+            errs.append(f"sql/gold/schema/outward/{vname}.json must be a non-empty JSON list")
             continue
         specs: list[HandoffColumnSpec] = []
         seen: set[str] = set()
@@ -418,7 +421,7 @@ def validate_outward_view_contracts(
         expected_cols = [c.name for c in schemas[vname]]
         if actual_cols != expected_cols:
             errs.append(
-                f"{label}: outward contract view {vname} drifted from sql/core/schema/outward/{vname}.json "
+                f"{label}: outward contract view {vname} drifted from sql/gold/schema/outward/{vname}.json "
                 f"(extra={sorted(set(actual_cols) - set(expected_cols))}, "
                 f"missing={sorted(set(expected_cols) - set(actual_cols))})"
             )

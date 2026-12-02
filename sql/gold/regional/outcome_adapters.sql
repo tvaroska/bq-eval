@@ -1,5 +1,5 @@
 -- Gold Step-1 Cost per Outcome, Shared Effective Outcome TVFs, and Live Summary Adapters (`ADR-033`, `ADR-048`, `ADR-049`, `ADR-054`).
--- Outcome roll-up & CPVO views live in `sql/core/gold_outcome_rollup.sql`; calibrated summary lives in `sql/core/gold_calibrated_summary.sql`.
+-- Outcome roll-up lives in `sql/gold/shared/outcome_rollup.sql`; calibrated summary lives in `sql/gold/shared/calibrated_summary.sql`.
 
 CREATE OR REPLACE VIEW `agent_eval.v_step1_cost_per_outcome` AS
 SELECT
@@ -40,6 +40,12 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
       linked_outcome_id,
       SAFE_DIVIDE(1.0, COUNT(*) OVER (PARTITION BY primary_outcome_id)) AS lsh
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(from_time, to_time)
+  ),
+  active_wt AS (
+    -- Pick the newest threshold row per app so multiple versions never multiply outcome spans or costs.
+    SELECT apphub_application_id, storage_usd_per_outcome, is_external_counterparty
+    FROM `agent_eval.workload_thresholds`
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
   ),
   wft AS (
     SELECT
@@ -89,7 +95,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
           ELSE 'O'
         END AS ok
       FROM `agent_eval.gold_trace_waterfall`(from_time, to_time) AS w
-      LEFT JOIN `agent_eval.workload_thresholds` AS wp
+      LEFT JOIN active_wt AS wp
         ON COALESCE(w.outcome_owner, w.apphub_application_id) = wp.apphub_application_id
       WHERE w.outcome_id IS NOT NULL
     ) AS w0
@@ -232,7 +238,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
       LOGICAL_OR(w.hes) AS shes
     FROM ew AS w
     LEFT JOIN ro AS o ON w.eoid = o.outcome_id
-    LEFT JOIN `agent_eval.workload_thresholds` AS wt
+    LEFT JOIN active_wt AS wt
       ON COALESCE(o.outcome_owner, w.g_fo, w.outcome_owner, w.apphub_application_id, 'unregistered_app') = wt.apphub_application_id
     WHERE w.is_w AND NOT COALESCE(wt.is_external_counterparty, FALSE)
     GROUP BY 1, 2, 3, 4, 5

@@ -24,7 +24,7 @@ flowchart LR
 |---|---|---|
 | Agent & SQL tool spans | Collector Adapter Port ([attributes.md](../../specs/attributes.md)) | Emit `db.query.job_id`, `db.query.bytes_scanned`, `db.query.bytes_billed`, and `db.query.slot_ms` on warehouse query `execute_tool` spans alongside execution-time RFC 8785 `bq_eval.args_sha256` for runaway query loop detection. |
 | M:N & delayed post-mortems | [`incident-postmortem`](../../presets/events/README.md) (`workflow_events_sor`) | Emit primary `outcome.id` on spans, secondary links via `outcome.linked` (`linked_outcome_id` in `payload_json`), and delayed authoritative `postmortem.verified` events `7–30 days` post-incident. |
-| Authoritative BQ billing | [`sql/core/ddl.sql`](../../sql/core/ddl.sql) | Periodically sync `INFORMATION_SCHEMA.JOBS_BY_PROJECT` rows (`job_id`, `total_bytes_billed`, `total_slot_ms`, `pricing_mode`, `query_cost_usd`) into `agent_eval.bq_query_jobs`. |
+| Authoritative BQ billing | [`sql/gold/regional/ddl.sql`](../../sql/gold/regional/ddl.sql) | Periodically sync `INFORMATION_SCHEMA.JOBS_BY_PROJECT` rows (`job_id`, `total_bytes_billed`, `total_slot_ms`, `pricing_mode`, `query_cost_usd`) into `agent_eval.bq_query_jobs`. |
 
 ## 3. Silver Tables Read
 
@@ -33,8 +33,8 @@ flowchart LR
 
 ## 4. Gold Add-On Pipeline & Key Checks
 
-- **Warehouse compute & M:N `CPVO` ([`gold_cost_views.sql`](../../sql/core/gold_cost_views.sql), [`summary_views.sql`](../../sql/core/summary_views.sql)):** `v_bq_query_cost_attribution` reconciles `bq_query_jobs` against `tool_calls_open.job_id`; `v_enterprise_cost_per_verified_outcome` allocates multi-incident spend via `outcome_links` (`1 / N` shares) and folds BigQuery scan/slot USD + LLM + judge cost into `CPVO` (`m16_live_cloud_proof.json` verified live query-cost attribution rows).
-- **Repeated query bounds ([`ddl.sql`](../../sql/core/ddl.sql), [`gold_eval_gates.sql`](../../sql/core/gold_eval_gates.sql)):** `workload_thresholds.max_repeated_tool_calls` bounds identical repeated warehouse queries (`TOOL_LOOP`).
+- **Warehouse compute & M:N `CPVO` ([`cost_views.sql`](../../sql/gold/shared/cost_views.sql), [`cpvo_views.sql`](../../sql/gold/regional/cpvo_views.sql)):** `v_bq_query_cost_attribution` reconciles `bq_query_jobs` against `tool_calls_open.job_id`; `v_enterprise_cost_per_verified_outcome` allocates multi-incident spend via `outcome_links` (`1 / N` shares) and folds BigQuery scan/slot USD + LLM + judge cost into `CPVO` (`m16_live_cloud_proof.json` verified live query-cost attribution rows).
+- **Repeated query bounds ([`ddl.sql`](../../sql/gold/shared/ddl.sql), [`eval_gates.sql`](../../sql/gold/regional/eval_gates.sql)):** `workload_thresholds.max_repeated_tool_calls` bounds identical repeated warehouse queries (`TOOL_LOOP`).
 
 ## 5. Current Implementation Status vs. Target Walkthrough
 

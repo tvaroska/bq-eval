@@ -1,10 +1,10 @@
-"""Typed versioned `v1.1` outward envelope for `bq-eval capacity-export` (`ADR-056`)."""
+"""Typed versioned `v1.2` outward envelope for `bq-eval capacity-export` (`ADR-056`, `ADR-058`)."""
 
 from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bq_eval.core.contract.types import NonNegFloat, UnitFloat
 from bq_eval.finops.contract.chargeback import (
@@ -12,7 +12,7 @@ from bq_eval.finops.contract.chargeback import (
     ThreePoolChargebackSummary,
 )
 
-CAPACITY_EXPORT_SCHEMA_VERSION: Literal["1.1"] = "1.1"
+CAPACITY_EXPORT_SCHEMA_VERSION: Literal["1.2"] = "1.2"
 
 
 class BurstMetric1mRow(BaseModel):
@@ -20,6 +20,7 @@ class BurstMetric1mRow(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    source_region: str = Field(default="local", min_length=1)
     minute_utc: str = Field(..., min_length=1)
     runtime_pool_id: str = Field(..., min_length=1)
     trace_owner_app_id: str | None = None
@@ -42,6 +43,7 @@ class AppRiskGovernanceRow(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    source_region: str = Field(default="local", min_length=1)
     apphub_application_id: str = Field(..., min_length=1)
     risk_tier: str = Field(..., min_length=1)
     autonomy_tier: str = Field(..., min_length=1)
@@ -62,6 +64,7 @@ class LobModelLifecycleRow(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    source_region: str = Field(default="local", min_length=1)
     business_unit: str = Field(..., min_length=1)
     apphub_application_id: str = Field(..., min_length=1)
     risk_tier: str = Field(..., min_length=1)
@@ -76,17 +79,31 @@ class LobModelLifecycleRow(BaseModel):
     total_cost_usd: NonNegFloat | None = None
 
 
-class CapacityExportEnvelopeV1_1(BaseModel):
-    """Versioned `v1.1` wire payload emitted by `bq-eval capacity-export`."""
+class CapacityExportEnvelopeV1_2(BaseModel):
+    """Versioned `v1.2` wire payload emitted by `bq-eval capacity-export` with explicit per-region keys."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal["1.1"] = CAPACITY_EXPORT_SCHEMA_VERSION
+    schema_version: Literal["1.2"] = CAPACITY_EXPORT_SCHEMA_VERSION
     corpus_id: str = Field(..., min_length=1)
     model: str = Field(..., min_length=1)
     hours: tuple[str, ...] = Field(..., min_length=1)
     three_pool_chargeback: ThreePoolChargebackSummary
-    residual_schedule_request: CapacityResidualSchedulePayload
+    residual_schedule_requests: dict[str, CapacityResidualSchedulePayload] = Field(
+        ..., min_length=1
+    )
     burst_metrics_1m: tuple[BurstMetric1mRow, ...] = ()
     app_risk_governance: tuple[AppRiskGovernanceRow, ...] = ()
     lob_model_lifecycle: tuple[LobModelLifecycleRow, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_regional_schedule_keys(self) -> CapacityExportEnvelopeV1_2:
+        for region_key, req in self.residual_schedule_requests.items():
+            if not region_key.strip():
+                raise ValueError("residual_schedule_requests keys must be non-empty region names.")
+            if req.source_region != region_key:
+                raise ValueError(
+                    f"residual_schedule_requests[{region_key!r}].source_region "
+                    f"({req.source_region!r}) must match its map key."
+                )
+        return self

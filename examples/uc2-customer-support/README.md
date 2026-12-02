@@ -33,8 +33,8 @@ flowchart LR
 
 ## 4. Gold Add-On Pipeline & Key Checks
 
-- **Deterministic sandbox & escalation rules ([`gold_eval_gates.sql`](../../sql/core/gold_eval_gates.sql)):** `SANDBOX_ERR` fails turns whenever isolated code execution errors, times out, or is blocked (`Rule 0`); [`escalation_policy_4pt_v1`](../../sql/core/step2_rubrics.csv) and `groundedness_4pt_v1` score abstention and citation fidelity.
-- **SLO & `CPVO` outputs ([`summary_views.sql`](../../sql/core/summary_views.sql), [`gold_eval_gates.sql`](../../sql/core/gold_eval_gates.sql), [`capacity_views.sql`](../../sql/finops/capacity_views.sql)):** `v_enterprise_cost_per_verified_outcome` (`summary_views.sql`) folds orchestrator, specialist, sandbox compute (`sandbox_cpu_sec`, `sandbox_mem_gb_sec`), rejected/escalated spend, and autorater spend into `CPVO` (while `v_cost_per_verified_outcome` in `gold_eval_gates.sql` computes AI + infra-rate CPVO without `sandbox_*`); `v_live_slo_and_429_breaches` tracks latency/throttle SLA signals and `capacity_views.sql` feeds capacity sizing.
+- **Deterministic sandbox & escalation rules ([`eval_gates.sql`](../../sql/gold/regional/eval_gates.sql)):** `SANDBOX_ERR` fails turns whenever isolated code execution errors, times out, or is blocked (`Rule 0`); [`escalation_policy_4pt_v1`](../../sql/gold/shared/rubrics.csv) and `groundedness_4pt_v1` score abstention and citation fidelity.
+- **SLO & `CPVO` outputs ([`cpvo_views.sql`](../../sql/gold/regional/cpvo_views.sql), [`finops_monitoring.sql`](../../sql/gold/hub/finops_monitoring.sql), [`hub_capacity_and_governance.sql`](../../sql/gold/outward/hub_capacity_and_governance.sql)):** `v_enterprise_cost_per_verified_outcome` folds orchestrator, specialist, sandbox compute (`sandbox_cpu_sec`, `sandbox_mem_gb_sec`), rejected/escalated spend, and autorater spend into `CPVO` (while `v_cost_per_verified_outcome` computes AI + infra-rate CPVO without `sandbox_*`); `v_live_slo_and_429_breaches` tracks latency/throttle SLA signals and `hub_capacity_and_governance.sql` feeds capacity sizing.
 
 ## 5. Current Implementation Status vs. Target Walkthrough
 

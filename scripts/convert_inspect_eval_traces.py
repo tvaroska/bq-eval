@@ -6,7 +6,7 @@ Supports two stdlib-only steps so it runs cleanly in both `bq-eval/.venv` and In
   assigns observable telemetry strata (`ERROR_OR_SLA_TAIL` vs. `HEALTHY_POPULATION`), and hash-samples `N`
   cases across strata and scenarios.
 - `score`: Calls Vertex AI Gemini (`temperature=0.0`, `seed=42`, XML-escaped `<untrusted_text>`) using
-  a canonical 4-point ordinal rubric from `sql/core/step2_rubrics.csv` and appends judge verdicts so the
+  a canonical 4-point ordinal rubric from `sql/gold/shared/rubrics.csv` and appends judge verdicts so the
   output feeds directly into `scripts/blind_sme_kit.py export`.
 """
 
@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_RUBRICS_CSV = REPO_ROOT / "sql" / "core" / "step2_rubrics.csv"
+DEFAULT_RUBRICS_CSV = REPO_ROOT / "sql" / "gold" / "shared" / "rubrics.csv"
 _IGNORED_DIFF_FIELDS = frozenset({"updated_at"})
 _TOOL_ERR_RE = re.compile(
     r'(?:"status"\s*:\s*(?:4\d\d|5\d\d)|HTTP\s+(?:4\d\d|5\d\d)|"error"\s*:\s*"[^"]+|Traceback \(most recent)',

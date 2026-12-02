@@ -100,6 +100,8 @@ BEGIN
   DECLARE v_now TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
   DECLARE v_run_id STRING DEFAULT GENERATE_UUID();
   DECLARE v_trace_scan_from TIMESTAMP DEFAULT TIMESTAMP_SUB(p_from_time, INTERVAL ${SETTLE_MINUTES} MINUTE);
+  DECLARE v_outcome_lb_from TIMESTAMP DEFAULT TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY);
+  DECLARE v_outcome_as_of TIMESTAMP DEFAULT p_to_time;
   DECLARE v_ent_cnt INT64 DEFAULT 0;
   DECLARE v_partial_unit_cnt INT64 DEFAULT 0;
   DECLARE v_open_trace_cnt INT64 DEFAULT 0;
@@ -109,6 +111,7 @@ BEGIN
   DECLARE v_refusal_reason STRING DEFAULT NULL;
 
   BEGIN
+    -- Guard 1 & 2: fail closed unless caller holds full-unit (tenant_id = '*') entitlements.
     CREATE OR REPLACE TEMP TABLE _tmp_caller_ent AS
     SELECT business_unit, has_full_unit_access
     FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.caller_entitlements`();
@@ -141,6 +144,7 @@ BEGIN
     SELECT trace_id, business_unit AS raw_business_unit, tenant_id
     FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(v_trace_scan_from, p_to_time);
 
+    -- Guard 3: fail closed if silver_open and silver_restricted disagree on settled turn counts for entitled units.
     CREATE OR REPLACE TEMP TABLE _tmp_open_settled AS
     SELECT trace_id, COALESCE(business_unit, '__unowned__') AS bu_key
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(v_trace_scan_from, p_to_time)
@@ -230,13 +234,23 @@ BEGIN
     ) AS pconv
       ON te.conversation_id = pconv.conversation_id;
 
+    -- Never rewind outcomes past the newest succeeded staging horizon during manual backfills of older windows.
+    SET v_outcome_as_of = COALESCE(
+      (
+        SELECT MAX(window_to_time)
+        FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
+        WHERE source_region = '${SOURCE_REGION}'
+          AND run_status = 'SUCCEEDED'
+          AND window_to_time > p_to_time
+      ),
+      p_to_time
+    );
+
+    -- Identify outcomes touched in [v_trace_scan_from, p_to_time), resolving merges through v_outcome_as_of.
     CREATE OR REPLACE TEMP TABLE _tmp_active_outcomes_all AS
     WITH win_links AS (
       SELECT primary_outcome_id, linked_outcome_id
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(
-        TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-        p_to_time
-      )
+      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(v_outcome_lb_from, v_outcome_as_of)
     )
     SELECT DISTINCT outcome_id FROM (
       SELECT COALESCE(wl.linked_outcome_id, w.outcome_id) AS outcome_id
@@ -260,29 +274,20 @@ BEGIN
     SELECT
       trace_id,
       COALESCE(business_unit, '__unowned__') AS bu_key,
-      (is_turn IS TRUE AND last_span_arrival_time <= TIMESTAMP_SUB(p_to_time, INTERVAL ${SETTLE_MINUTES} MINUTE)) AS is_settled_turn
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(
-      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-      p_to_time
-    );
+      (is_turn IS TRUE AND last_span_arrival_time <= TIMESTAMP_SUB(v_outcome_as_of, INTERVAL ${SETTLE_MINUTES} MINUTE)) AS is_settled_turn
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(v_outcome_lb_from, v_outcome_as_of);
 
     CREATE OR REPLACE TEMP TABLE _tmp_lb_rest_traces AS
     SELECT
       trace_id,
       business_unit AS raw_business_unit,
       tenant_id,
-      (is_turn IS TRUE AND last_span_arrival_time <= TIMESTAMP_SUB(p_to_time, INTERVAL ${SETTLE_MINUTES} MINUTE)) AS is_settled_turn
-    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(
-      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-      p_to_time
-    );
+      (is_turn IS TRUE AND last_span_arrival_time <= TIMESTAMP_SUB(v_outcome_as_of, INTERVAL ${SETTLE_MINUTES} MINUTE)) AS is_settled_turn
+    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(v_outcome_lb_from, v_outcome_as_of);
 
     CREATE OR REPLACE TEMP TABLE _tmp_eff_ot_all AS
     SELECT ot.*
-    FROM `agent_eval.gold_effective_outcome_traces`(
-      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-      p_to_time
-    ) AS ot
+    FROM `agent_eval.gold_effective_outcome_traces`(v_outcome_lb_from, v_outcome_as_of) AS ot
     INNER JOIN _tmp_active_outcomes_all AS ao ON ot.outcome_id = ao.outcome_id;
 
     CREATE OR REPLACE TEMP TABLE _tmp_outcome_scope AS
@@ -294,18 +299,12 @@ BEGIN
       LEFT JOIN _tmp_lb_open_traces AS lt ON ot.trace_id = lt.trace_id
       UNION DISTINCT
       SELECT oo.outcome_id, oo.business_unit AS bu_key
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(
-        TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-        p_to_time
-      ) AS oo
+      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(v_outcome_lb_from, v_outcome_as_of) AS oo
       INNER JOIN _tmp_active_outcomes_all AS ao ON oo.outcome_id = ao.outcome_id
       WHERE oo.business_unit IS NOT NULL
       UNION DISTINCT
       SELECT oo.outcome_id, '__unowned__' AS bu_key
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(
-        TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-        p_to_time
-      ) AS oo
+      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(v_outcome_lb_from, v_outcome_as_of) AS oo
       INNER JOIN _tmp_active_outcomes_all AS ao ON oo.outcome_id = ao.outcome_id
       WHERE oo.business_unit IS NULL
         AND NOT EXISTS (SELECT 1 FROM _tmp_eff_ot_all AS ot WHERE ot.outcome_id = oo.outcome_id)
@@ -324,6 +323,7 @@ BEGIN
     LEFT JOIN _tmp_full_units AS u ON o.bu_key = u.business_unit
     GROUP BY o.outcome_id;
 
+    -- Guard 4: refuse if any active outcome spans business units outside caller entitlements.
     SET v_cross_bu_cnt = (SELECT COUNT(*) FROM _tmp_outcome_scope WHERE entitled_bu_cnt > 0 AND other_bu_cnt > 0);
     IF v_cross_bu_cnt > 0 THEN
       SET v_refusal_reason = CONCAT(
@@ -340,6 +340,7 @@ BEGIN
     CREATE OR REPLACE TEMP TABLE _tmp_active_outcomes AS
     SELECT outcome_id FROM _tmp_outcome_scope WHERE entitled_bu_cnt > 0 AND other_bu_cnt = 0;
 
+    -- Guard 5: refuse if any settled look-back outcome trace visible in silver_open is missing from silver_restricted.
     SET v_lb_missing_cnt = (
       SELECT COUNT(DISTINCT ot.trace_id)
       FROM _tmp_eff_ot_all AS ot
@@ -377,10 +378,7 @@ BEGIN
   CREATE OR REPLACE TEMP TABLE _tmp_out_tenant AS
   WITH lb_links AS (
     SELECT primary_outcome_id, linked_outcome_id
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(
-      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-      p_to_time
-    )
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(v_outcome_lb_from, v_outcome_as_of)
   ),
   raw_t AS (
     SELECT ot.outcome_id, tt.raw_business_unit AS bu, tt.tenant_id
@@ -388,10 +386,7 @@ BEGIN
     LEFT JOIN _tmp_lb_rest_traces AS tt ON ot.trace_id = tt.trace_id
     UNION ALL
     SELECT COALESCE(ll.linked_outcome_id, e.outcome_id) AS outcome_id, CAST(NULL AS STRING) AS bu, e.tenant_id
-    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(
-      TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-      p_to_time
-    ) AS e
+    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(v_outcome_lb_from, v_outcome_as_of) AS e
     LEFT JOIN lb_links AS ll ON e.outcome_id = ll.primary_outcome_id
     WHERE e.outcome_id IS NOT NULL
   )
@@ -410,10 +405,7 @@ BEGIN
     ot.tenant_id, s.source_mode, s.agent_name, s.outcome_status, s.is_verified, s.activity_time,
     s.trace_count, s.span_count, s.input_tokens, s.output_tokens, s.thinking_tokens, s.unpriced_spans,
     s.model_cost_usd, s.span_judge_cost_usd, s.ai_cost_usd, s.infra_cost_usd, v_now AS staged_at
-  FROM `agent_eval.gold_effective_outcome_slices`(
-    TIMESTAMP_SUB(p_from_time, INTERVAL ${OUTCOME_LOOKBACK_DAYS} DAY),
-    p_to_time
-  ) AS s
+  FROM `agent_eval.gold_effective_outcome_slices`(v_outcome_lb_from, v_outcome_as_of) AS s
   INNER JOIN _tmp_active_outcomes AS ao ON s.outcome_id = ao.outcome_id
   LEFT JOIN _tmp_out_tenant AS ot ON s.outcome_id = ot.outcome_id;
 

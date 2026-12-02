@@ -93,7 +93,7 @@ def _assert_ddl_insert_and_hub_guard_negatives(tmp_path: Path) -> None:
         return dst
 
     mut_alter = _copy("mut_alter")
-    alter_p = mut_alter / "core" / "gold_handoff_ddl.sql"
+    alter_p = mut_alter / "gold" / "shared" / "handoff_ddl.sql"
     alter_p.write_text(
         alter_p.read_text(encoding="utf-8")
         + "\nALTER TABLE `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes` ADD COLUMN extra_col STRING;\n",
@@ -106,7 +106,7 @@ def _assert_ddl_insert_and_hub_guard_negatives(tmp_path: Path) -> None:
     assert any("ALTER TABLE" in err for err in r_alter.errors), r_alter.errors
 
     mut_colless = _copy("mut_colless")
-    colless_p = mut_colless / "core" / "gold_staging_restricted.sql"
+    colless_p = mut_colless / "gold" / "regional" / "staging_restricted.sql"
     colless_p.write_text(
         colless_p.read_text(encoding="utf-8").replace(
             "    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcome_traces` (\n"
@@ -125,7 +125,7 @@ def _assert_ddl_insert_and_hub_guard_negatives(tmp_path: Path) -> None:
     assert any("gold_handoff_outcome_traces" in err for err in r_colless.errors), r_colless.errors
 
     mut_unquoted = _copy("mut_unquoted")
-    hub_p = mut_unquoted / "core" / "gold_hub_handoff.sql"
+    hub_p = mut_unquoted / "gold" / "shared" / "calibration_views.sql"
     hub_p.write_text(
         hub_p.read_text(encoding="utf-8")  # noqa: S608
         + "\nCREATE OR REPLACE VIEW `agent_eval.v_bad_unquoted` AS SELECT eval_id FROM agent_eval.eval_results;\n",
@@ -147,7 +147,7 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
         return dst
 
     mut_schema = _copy_sql("mut_schema")
-    schema_p = mut_schema / "core" / "schema" / "gold_handoff_trace_eval.json"
+    schema_p = mut_schema / "gold" / "schema" / "gold_handoff_trace_eval.json"
     cols = json.loads(schema_p.read_text(encoding="utf-8"))
     cols.append(
         {
@@ -165,7 +165,7 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
     assert any("gold_handoff_trace_eval" in err for err in r_schema.errors), r_schema.errors
 
     mut_ddl = _copy_sql("mut_ddl")
-    ddl_p = mut_ddl / "core" / "gold_handoff_ddl.sql"
+    ddl_p = mut_ddl / "gold" / "shared" / "handoff_ddl.sql"
     ddl_p.write_text(
         ddl_p.read_text(encoding="utf-8").replace(
             "  infra_cost_usd FLOAT64,\n  staged_at TIMESTAMP NOT NULL",
@@ -179,7 +179,7 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
     assert any("gold_handoff_outcomes" in err for err in r_ddl.errors), r_ddl.errors
 
     mut_ins = _copy_sql("mut_ins")
-    stg_p = mut_ins / "core" / "gold_staging_restricted.sql"
+    stg_p = mut_ins / "gold" / "regional" / "staging_restricted.sql"
     stg_p.write_text(
         stg_p.read_text(encoding="utf-8").replace(
             "      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at\n    )\n    SELECT\n      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,\n      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at",
@@ -195,7 +195,7 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
     assert any("gold_handoff_outcome_traces" in err for err in r_ins.errors), r_ins.errors
 
     mut_view = _copy_sql("mut_view")
-    v_p = mut_view / "core" / "step3_saved_results.sql"
+    v_p = mut_view / "gold" / "shared" / "verdicts_and_ab.sql"
     v_p.write_text(
         v_p.read_text(encoding="utf-8").replace(
             "  is_synthetic,\n  evaluated_at",
@@ -221,7 +221,7 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
     _assert_ddl_insert_and_hub_guard_negatives(tmp_path)
 
     mut_forb = _copy_sql("mut_forb")
-    forb_p = mut_forb / "core" / "schema" / "gold_handoff_eval_verdicts.json"
+    forb_p = mut_forb / "gold" / "schema" / "gold_handoff_eval_verdicts.json"
     forb_cols = json.loads(forb_p.read_text(encoding="utf-8"))
     forb_cols.append(
         {

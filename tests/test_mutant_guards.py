@@ -381,7 +381,7 @@ def test_silver_spans_dedup_and_unattested_traffic_type_mutants_killed() -> None
 
 
 def test_unjudged_tail_and_bq_client_error_mutants_killed() -> None:
-    """`T-20`: Kills unjudged-tail stratum mutant (`summary_views.sql:205`) and `bq_client.py` non-zero exit mutant."""
+    """`T-20`: Kills unjudged-tail stratum mutant (`sql/gold/hub/calibrated_summary.sql`) and `bq_client.py` non-zero exit mutant."""
     import subprocess
 
     from bq_eval.deploy.engine.bq_client import bq_cli_query_runner
@@ -396,7 +396,7 @@ def test_unjudged_tail_and_bq_client_error_mutants_killed() -> None:
     with pytest.raises(OSError, match="BigQuery query failed: boom"):
         runner_fn("SELECT 1")
 
-    # summary_views.sql: unjudged tail stratum (tp_c > 0, tj_c = 0) MUST stay UNCALIBRATED.
+    # calibrated_summary.sql: unjudged tail stratum (tp_c > 0, tj_c = 0) MUST stay UNCALIBRATED.
     base = datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
     spans = [
         make_span(

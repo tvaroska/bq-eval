@@ -439,7 +439,7 @@ class OfflineEvalBackend:
             hourly_rows: Sequence[Mapping[str, object]] = (
                 runner.query(
                     "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` "
-                    "ORDER BY timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
+                    "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
                 ).rows
                 if include_burndown
                 else ()
@@ -575,7 +575,7 @@ class OfflineEvalBackend:
             populate_runner_from_spans(runner, spans)
             return runner.query(
                 "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` "
-                "ORDER BY timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
+                "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
             ).rows
 
     def build_judge_sql(  # noqa: PLR0913

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -17,11 +18,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline  # noqa: E402
-from scripts.bq_dry_run import compute_sql_file_sha256  # noqa: E402
+from scripts.bq_dry_run import (  # noqa: E402
+    collect_sql_and_template_files,
+    compute_sql_file_sha256,
+)
 
 RECEIPT_PATH = REPO_ROOT / "benchmarks" / "results" / "m20_silver_gold_live_receipt.json"
 SHA256SUMS_PATH = REPO_ROOT / "benchmarks" / "results" / "SHA256SUMS"
 SQL_DIR = REPO_ROOT / "sql"
+_HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 REQUIRED_LIVE_TVFS: tuple[str, ...] = (
     "events_open",
@@ -72,6 +77,7 @@ def _validate_bootstrap_section(
     project_id: str,
     *,
     require_current_counts: bool = False,
+    sql_changed_since_live_capture: bool = False,
 ) -> list[str]:
     boot = payload.get("bootstrap_gold_mode")
     if not isinstance(boot, Mapping):
@@ -84,9 +90,11 @@ def _validate_bootstrap_section(
         actual = boot.get(key)
         if not isinstance(actual, int) or isinstance(actual, bool) or actual <= 0:
             errors.append(f"bootstrap_gold_mode.{key}: expected positive int, got {actual!r}")
-        elif require_current_counts and actual != expected_val:
+        elif (
+            not sql_changed_since_live_capture and require_current_counts and actual != expected_val
+        ):
             errors.append(f"bootstrap_gold_mode.{key}: expected {expected_val}, got {actual!r}")
-        elif actual > expected_val:
+        elif not sql_changed_since_live_capture and actual > expected_val:
             errors.append(
                 f"bootstrap_gold_mode.{key}: recorded {actual} exceeds offline {expected_val}"
             )
@@ -122,6 +130,60 @@ def _validate_isolation_section(payload: Mapping[str, object]) -> list[str]:
     return errors
 
 
+def _validate_sql_hashes_section(
+    payload: Mapping[str, object],
+    *,
+    superseded: bool,
+    require_current_counts: bool,
+) -> list[str]:
+    errors: list[str] = []
+    recorded_hashes = payload.get("sql_file_sha256")
+    if superseded:
+        scope = payload.get("live_capture_scope")
+        if not isinstance(scope, str) or len(scope.strip()) < 8:
+            errors.append(
+                "sql_changed_since_live_capture=true requires a descriptive live_capture_scope."
+            )
+        commit_sha = payload.get("git_commit_sha")
+        if not isinstance(commit_sha, str) or commit_sha in {"", "unknown"}:
+            errors.append(
+                "sql_changed_since_live_capture=true requires a non-empty recorded git_commit_sha."
+            )
+        if not isinstance(recorded_hashes, Mapping) or not recorded_hashes:
+            errors.append("Superseded receipt must preserve its recorded sql_file_sha256 mapping.")
+            return errors
+        bad = sorted(
+            str(k)
+            for k, v in recorded_hashes.items()
+            if not isinstance(v, str) or not _HEX_SHA256_RE.fullmatch(v)
+        )
+        if bad:
+            errors.append(f"Recorded sql_file_sha256 contains invalid digests: {bad}")
+        return errors
+    if recorded_hashes is None:
+        return (
+            ["Missing sql_file_sha256 freshness manifest in receipt."]
+            if require_current_counts
+            else []
+        )
+    if not isinstance(recorded_hashes, Mapping):
+        return ["sql_file_sha256 must be a mapping of relative SQL paths to SHA-256 hex."]
+    current_hashes = compute_sql_file_sha256(collect_sql_and_template_files(SQL_DIR))
+    if dict(recorded_hashes) != current_hashes:
+        missing_f = sorted(set(current_hashes) - set(recorded_hashes))
+        extra_f = sorted(set(recorded_hashes) - set(current_hashes))
+        changed_f = sorted(
+            k
+            for k in set(current_hashes) & set(recorded_hashes)
+            if recorded_hashes[k] != current_hashes[k]
+        )
+        errors.append(
+            "sql_file_sha256 drifted from current sql/**/*.{sql,tpl} "
+            f"(missing={missing_f}, extra={extra_f}, changed={changed_f})"
+        )
+    return errors
+
+
 def validate_live_receipt_payload(
     payload: Mapping[str, object],
     *,
@@ -129,8 +191,12 @@ def validate_live_receipt_payload(
     require_current_counts: bool = False,
 ) -> list[str]:
     """Validate recomputable offline counts and structural live-capture invariants on a receipt."""
+    superseded = payload.get("sql_changed_since_live_capture") is True
     errors = _validate_bootstrap_section(
-        payload, project_id, require_current_counts=require_current_counts
+        payload,
+        project_id,
+        require_current_counts=require_current_counts,
+        sql_changed_since_live_capture=superseded,
     )
     errors.extend(_validate_isolation_section(payload))
     tvfs = payload.get("silver_tvf_uncached_live")
@@ -148,26 +214,11 @@ def validate_live_receipt_payload(
     )
     if not isinstance(jcs, Mapping) or not all(jcs.get(k) is True for k in jcs_keys):
         errors.append("v8_js_jcs_live_checks must record all three live parity flags as true.")
-    recorded_hashes = payload.get("sql_file_sha256")
-    if recorded_hashes is not None:
-        if not isinstance(recorded_hashes, Mapping):
-            errors.append("sql_file_sha256 must be a mapping of relative SQL paths to SHA-256 hex.")
-        else:
-            current_hashes = compute_sql_file_sha256(sorted(SQL_DIR.rglob("*.sql")))
-            if dict(recorded_hashes) != current_hashes:
-                missing_f = sorted(set(current_hashes) - set(recorded_hashes))
-                extra_f = sorted(set(recorded_hashes) - set(current_hashes))
-                changed_f = sorted(
-                    k
-                    for k in set(current_hashes) & set(recorded_hashes)
-                    if recorded_hashes[k] != current_hashes[k]
-                )
-                errors.append(
-                    "sql_file_sha256 drifted from current sql/**/*.sql "
-                    f"(missing={missing_f}, extra={extra_f}, changed={changed_f})"
-                )
-    elif require_current_counts:
-        errors.append("Missing sql_file_sha256 freshness manifest in receipt.")
+    errors.extend(
+        _validate_sql_hashes_section(
+            payload, superseded=superseded, require_current_counts=require_current_counts
+        )
+    )
     return errors
 
 
@@ -177,13 +228,14 @@ def build_receipt_payload(
     project_id: str = "showcase-project",
     commit_sha: str | None = None,
 ) -> dict[str, object]:
-    """Merge live BigQuery measurements with offline-recomputed bootstrap counts, SQL hashes, and git SHA."""
+    """Merge live BigQuery measurements with offline-recomputed bootstrap counts, SQL+template hashes, and git SHA."""
     out = dict(live_capture)
     raw_boot = out.get("bootstrap_gold_mode")
     boot = dict(raw_boot) if isinstance(raw_boot, Mapping) else {}
     boot.update(compute_offline_bootstrap_counts(project_id=project_id))
     out["bootstrap_gold_mode"] = boot
-    out["sql_file_sha256"] = compute_sql_file_sha256(sorted(SQL_DIR.rglob("*.sql")))
+    out["sql_file_sha256"] = compute_sql_file_sha256(collect_sql_and_template_files(SQL_DIR))
+    out["sql_changed_since_live_capture"] = False
     out["git_commit_sha"] = commit_sha or current_git_commit_sha()
     return out
 

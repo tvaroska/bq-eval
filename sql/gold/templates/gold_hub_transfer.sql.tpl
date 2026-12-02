@@ -1,14 +1,18 @@
--- Single Authoritative Region-to-Hub Same-Location Watermark Transfer Template (`ADR-055`, `ADR-056`).
--- Rendered identically by Python `handoff_transfer.render_same_location_transfer_sql` and Terraform `templatefile(...)`.
+-- Single Authoritative Region-to-Hub Watermark Transfer Template (`ADR-055`, `ADR-056`, `ADR-057`, `ADR-058`).
+-- Rendered identically by Python same-location, Mode-3 GCS bridge, offline runner, and Terraform `templatefile(...)`.
 -- Source: ${source_project}.${source_handoff_dataset} -> Hub: ${hub_project}.${hub_handoff_dataset}
 
+-- @section:declarations
 DECLARE v_from TIMESTAMP DEFAULT ${from_expr};
 DECLARE v_to TIMESTAMP DEFAULT ${to_expr};
+-- Expand active lookback to cover late-arriving verdicts, query jobs, and 1m bursts even during narrow windows.
 DECLARE v_active_from TIMESTAMP DEFAULT LEAST(v_from, TIMESTAMP_SUB(v_to, INTERVAL ${active_window_hours} HOUR));
 DECLARE v_batch STRING DEFAULT ${batch_expr};
 DECLARE v_wm_from TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00.000000 UTC';
 DECLARE v_wm_to TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00.000000 UTC';
 
+-- @section:watermark_lookup
+-- Advance from the Hub's last committed staged_at watermark so backfilled or >2h late regional rows are never missed.
 SET v_wm_from = COALESCE(
   (
     SELECT MAX(watermark_to_time)
@@ -18,6 +22,8 @@ SET v_wm_from = COALESCE(
   TIMESTAMP '1970-01-01 00:00:00.000000 UTC'
 );
 
+-- @section:extract_temp_tables
+-- Snapshot all 18 regional text-free inputs into session temp tables before starting the Hub commit transaction.
 CREATE OR REPLACE TEMP TABLE _xfer_gold_handoff_trace_eval AS
 SELECT ${cols_trace_eval}
 FROM `${source_project}.${source_handoff_dataset}.gold_handoff_trace_eval`
@@ -140,6 +146,8 @@ CREATE OR REPLACE TEMP TABLE _xfer_gold_handoff_workload_thresholds AS
 SELECT '${source_region}' AS source_region, v_from AS window_from_time, v_to AS window_to_time, ${non_prov_workload_thresholds}
 FROM `${source_project}.${source_gold_dataset}.workload_thresholds`;
 
+-- @section:commit_transaction
+-- Advance the high-water staged_at watermark monotonically across all 9 staged hand-off tables.
 SET v_wm_to = COALESCE(
   (
     SELECT MAX(ts)
@@ -160,7 +168,16 @@ SET v_wm_to = COALESCE(
 );
 
 BEGIN TRANSACTION;
-  -- Apply regional deletion tombstones before upserting refreshed slices.
+  -- Upsert tombstones monotonically first (never wiping strictly newer Hub tombstones on older replays)
+  -- so both existing and same-batch tombstones guard trace/outcome inserts below.
+  DELETE FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_tombstones`
+  WHERE source_region = '${source_region}'
+    AND staged_at IN (SELECT DISTINCT staged_at FROM _xfer_gold_handoff_tombstones);
+  INSERT INTO `${hub_project}.${hub_handoff_dataset}.gold_handoff_tombstones` (${cols_tombstones})
+  SELECT ${cols_tombstones} FROM _xfer_gold_handoff_tombstones;
+
+  -- Apply regional deletion tombstones before upserting refreshed slices; guard inserts
+  -- against strictly newer Hub tombstones so out-of-order replays cannot resurrect deleted rows.
   DELETE FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_outcomes`
   WHERE source_region = '${source_region}'
     AND outcome_id IN (SELECT DISTINCT entity_id FROM _xfer_gold_handoff_tombstones WHERE entity_type = 'outcome');
@@ -181,7 +198,12 @@ BEGIN TRANSACTION;
       OR trace_id IN (SELECT DISTINCT trace_id FROM _xfer_gold_handoff_trace_eval)
     );
   INSERT INTO `${hub_project}.${hub_handoff_dataset}.gold_handoff_trace_eval` (${cols_trace_eval})
-  SELECT ${cols_trace_eval} FROM _xfer_gold_handoff_trace_eval;
+  SELECT ${cols_trace_eval} FROM _xfer_gold_handoff_trace_eval AS x
+  WHERE NOT EXISTS (
+    SELECT 1 FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_tombstones` AS tb
+    WHERE tb.source_region = '${source_region}' AND tb.entity_type = 'trace'
+      AND tb.entity_id = x.trace_id AND tb.staged_at > x.staged_at
+  );
 
   DELETE FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_outcomes`
   WHERE source_region = '${source_region}'
@@ -191,7 +213,12 @@ BEGIN TRANSACTION;
       OR outcome_id IN (SELECT DISTINCT outcome_id FROM _xfer_gold_handoff_outcomes)
     );
   INSERT INTO `${hub_project}.${hub_handoff_dataset}.gold_handoff_outcomes` (${cols_outcomes})
-  SELECT ${cols_outcomes} FROM _xfer_gold_handoff_outcomes;
+  SELECT ${cols_outcomes} FROM _xfer_gold_handoff_outcomes AS x
+  WHERE NOT EXISTS (
+    SELECT 1 FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_tombstones` AS tb
+    WHERE tb.source_region = '${source_region}' AND tb.entity_type = 'outcome'
+      AND tb.entity_id = x.outcome_id AND tb.staged_at > x.staged_at
+  );
 
   DELETE FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_outcome_traces`
   WHERE source_region = '${source_region}'
@@ -201,7 +228,12 @@ BEGIN TRANSACTION;
       OR outcome_id IN (SELECT DISTINCT outcome_id FROM _xfer_gold_handoff_outcome_traces)
     );
   INSERT INTO `${hub_project}.${hub_handoff_dataset}.gold_handoff_outcome_traces` (${cols_outcome_traces})
-  SELECT ${cols_outcome_traces} FROM _xfer_gold_handoff_outcome_traces;
+  SELECT ${cols_outcome_traces} FROM _xfer_gold_handoff_outcome_traces AS x
+  WHERE NOT EXISTS (
+    SELECT 1 FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_tombstones` AS tb
+    WHERE tb.source_region = '${source_region}' AND tb.entity_type = 'outcome'
+      AND tb.entity_id = x.outcome_id AND tb.staged_at > x.staged_at
+  );
 
   DELETE FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_eval_verdicts`
   WHERE source_region = '${source_region}'
@@ -225,15 +257,6 @@ BEGIN TRANSACTION;
     );
   INSERT INTO `${hub_project}.${hub_handoff_dataset}.gold_handoff_bq_query_jobs` (${cols_bq_query_jobs})
   SELECT ${cols_bq_query_jobs} FROM _xfer_gold_handoff_bq_query_jobs;
-
-  DELETE FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_tombstones`
-  WHERE source_region = '${source_region}'
-    AND (
-      (window_from_time >= v_from AND window_to_time <= v_to)
-      OR staged_at IN (SELECT DISTINCT staged_at FROM _xfer_gold_handoff_tombstones)
-    );
-  INSERT INTO `${hub_project}.${hub_handoff_dataset}.gold_handoff_tombstones` (${cols_tombstones})
-  SELECT ${cols_tombstones} FROM _xfer_gold_handoff_tombstones;
 
   DELETE FROM `${hub_project}.${hub_handoff_dataset}.gold_handoff_staging_runs`
   WHERE source_region = '${source_region}'
@@ -331,6 +354,7 @@ BEGIN TRANSACTION;
     (SELECT COUNT(*) FROM _xfer_gold_handoff_staging_runs) AS staging_run_count,
     (SELECT COUNT(*) FROM _xfer_gold_handoff_open_waterfall) AS open_waterfall_count,
     (SELECT COUNT(*) FROM _xfer_gold_handoff_open_kpi) AS open_kpi_count,
+    -- @expr:manifest_sha256_start
     TO_HEX(SHA256(CONCAT(
       '${source_region}|', v_batch, '|',
       FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', v_from), '|',
@@ -353,6 +377,8 @@ BEGIN TRANSACTION;
       CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_capacity_allocations) AS STRING), '|',
       CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_allowed_models) AS STRING), '|',
       CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_workload_thresholds) AS STRING)
-    ))) AS manifest_sha256,
+    )))
+    -- @expr:manifest_sha256_end
+    AS manifest_sha256,
     CURRENT_TIMESTAMP() AS transferred_at;
 COMMIT TRANSACTION;

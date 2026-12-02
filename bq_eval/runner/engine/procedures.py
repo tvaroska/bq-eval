@@ -36,6 +36,10 @@ _TEMP_TABLE_RE = re.compile(
     r"^CREATE\s+(OR\s+REPLACE\s+)?TEMP(?:ORARY)?\s+TABLE\s+([`A-Za-z0-9_.-]+)\s+AS\s+([\s\S]+)$",
     re.IGNORECASE,
 )
+_TEMP_DDL_RE = re.compile(
+    r"^CREATE\s+(OR\s+REPLACE\s+)?TEMP(?:ORARY)?\s+TABLE\s+([`A-Za-z0-9_.-]+)\s*\(([\s\S]+)\)$",
+    re.IGNORECASE,
+)
 _ARRAY_STRUCT_RE = re.compile(
     r"^ARRAY\s*\(\s*SELECT\s+AS\s+STRUCT\s+([\s\S]+)\)$",
     re.IGNORECASE,
@@ -228,7 +232,14 @@ def _is_procedural_keyword(sql: str, word: str, start: int, end: int) -> bool:
     k = end
     while k < len(sql) and sql[k].isspace():
         k += 1
-    return k < len(sql) and sql[k] != "("
+    if k >= len(sql) or sql[k] == "(":
+        return False
+    if word == "IF":
+        nxt, nxt_end = _next_word(sql, end)
+        # Distinguish DDL `DROP TABLE IF EXISTS` / `CREATE TABLE IF NOT EXISTS` from procedural `IF ... THEN`.
+        if nxt == "EXISTS" or (nxt == "NOT" and _next_word(sql, nxt_end)[0] == "EXISTS"):
+            return False
+    return True
 
 
 def _advance_body_word(
@@ -656,7 +667,18 @@ class _ProcedureExecutor:
     def _exec_temp_ctas(self, stmt: str) -> None:
         m = _TEMP_TABLE_RE.match(stmt)
         if m is None:
-            raise ValueError(f"Unsupported CREATE TEMP TABLE: {stmt[:120]!r}")
+            dm = _TEMP_DDL_RE.match(stmt)
+            if dm is None:
+                raise ValueError(f"Unsupported CREATE TEMP TABLE: {stmt[:120]!r}")
+            replace = dm.group(1) is not None
+            tbl = dm.group(2).replace("`", "").rsplit(".", 1)[-1]
+            col_names = tuple(
+                part.strip().split()[0].strip("`")
+                for part in _split_top_level_commas(dm.group(3))
+                if part.strip()
+            )
+            _materialize_rows_temp_table(self.runner, tbl, col_names, (), replace=replace)
+            return
         replace = m.group(1) is not None
         tbl = m.group(2).replace("`", "").rsplit(".", 1)[-1]
         sub_sel = _substitute_vars(m.group(3).strip(), self.env, self.var_types, self.array_tables)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -654,3 +655,101 @@ def test_bigquery_transfer_adapters_and_cli_rendering(
     )
     assert bad_rc == 2
     capsys.readouterr()
+
+
+def _run_rendered_gcs_bridge_offline(
+    region: OfflineSqlRunner,
+    hub: OfflineSqlRunner,
+    export_sql: str,
+    load_sql: str,
+    *,
+    drop_table_row: str | None = None,
+) -> None:
+    """Execute rendered Mode-3 `(export_sql, load_sql)` via an in-memory GCS Parquet store."""
+    from bq_eval.deploy.engine.bootstrap import split_sql_statements_stdlib
+
+    gcs_store: dict[str, tuple[tuple[str, ...], list[dict[str, Any]]]] = {}
+    export_re = re.compile(
+        r"(?is)^EXPORT\s+DATA\s+OPTIONS\s*\([^)]*uri\s*=\s*'([^']+)'[^)]*\)\s*AS\s+([\s\S]+)$"
+    )
+    export_preamble: list[str] = []
+    export_selects: list[tuple[str, str]] = []
+    for stmt in split_sql_statements_stdlib(export_sql):
+        em = export_re.match(stmt)
+        if em is not None:
+            export_selects.append((em.group(1), em.group(2).strip()))
+        else:
+            export_preamble.append(stmt)
+    region.execute_script(";\n".join(export_preamble) + ";")
+    # Capture EXPORT DATA queries while region temp tables remain active on the same connection.
+    for uri, select_sql in export_selects:
+        sql_with_vars = (
+            select_sql.replace("v_batch", "'xfer-us-central1-gcs-bridge'")
+            .replace("v_from", "TIMESTAMP '2026-11-25 09:00:00.000000 UTC'")
+            .replace("v_to", "TIMESTAMP '2026-11-25 11:00:00.000000 UTC'")
+        )
+        res = region.query(sql_with_vars)
+        rows = [dict(r) for r in res.rows]
+        if drop_table_row and f"/{drop_table_row}/" in uri and rows:
+            rows = rows[:-1]
+        gcs_store[uri] = (res.columns, rows)
+
+    load_re = re.compile(
+        r"(?is)LOAD\s+DATA\s+OVERWRITE\s+`[^.]+\.([^`]+)`[\s\S]*?uris\s*=\s*\['([^']+)'\]\s*\);"
+    )
+    loaded_uris: list[tuple[str, str]] = []
+
+    def _strip_load(match: re.Match[str]) -> str:
+        loaded_uris.append((match.group(1), match.group(2)))
+        return ""
+
+    executable_load_sql = load_re.sub(_strip_load, load_sql)
+    for stage_fqn, uri in loaded_uris:
+        cols, rows = gcs_store[uri]
+        hub.load_rows(stage_fqn, rows, extra_columns=cols, append=False)
+    hub.execute_script(executable_load_sql)
+
+
+def test_gcs_bridge_rendered_sql_executes_offline_and_blocks_tampering() -> None:
+    """Rendered Mode-3 GCS bridge export/load scripts execute offline and refuse tampered row counts."""
+    spec = HandoffTransferSpec(
+        source_region="us-central1",
+        from_time=_WINDOW_FROM,
+        to_time=_WINDOW_TO,
+        source_project="test-proj",
+        hub_project="hub-proj",
+        transport="gcs_bridge",
+        staging_gcs_uri="gs://hub-us-bridge/handoff",
+        batch_id="xfer-us-central1-gcs-bridge",
+    )
+    export_sql, load_sql = render_gcs_bridge_transfer_sql(spec)
+    with (
+        _open_regional_runner(source_region="us-central1") as region,
+        _open_isolated_gold_hub_runner() as hub,
+        _open_isolated_gold_hub_runner() as tamper_hub,
+    ):
+        _seed_region_workload(
+            region, prefix="gcs", app_id="gcs-app", business_unit="retail", bq_cost_usd=0.06
+        )
+        region.call_procedure("agent_eval.refresh_gold_open_staging", _WINDOW_FROM, _WINDOW_TO)
+        region.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging", _WINDOW_FROM, _WINDOW_TO
+        )
+        _run_rendered_gcs_bridge_offline(region, hub, export_sql, load_sql)
+        batches = hub.query("SELECT * FROM `agent_eval_handoff.gold_handoff_batches`").rows
+        assert len(batches) == 1
+        assert batches[0]["transport_mode"] == "gcs_bridge"
+        assert int(str(batches[0]["trace_eval_count"])) == 18
+        assert int(str(batches[0]["outcome_count"])) == 4
+
+        with pytest.raises(RuntimeError, match="loaded row manifest mismatch"):
+            _run_rendered_gcs_bridge_offline(
+                region,
+                tamper_hub,
+                export_sql,
+                load_sql,
+                drop_table_row="gold_handoff_trace_eval",
+            )
+        assert (
+            tamper_hub.query("SELECT * FROM `agent_eval_handoff.gold_handoff_batches`").rows == ()
+        )

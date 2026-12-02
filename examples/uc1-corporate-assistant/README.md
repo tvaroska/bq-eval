@@ -12,7 +12,7 @@ flowchart LR
   App["Corporate Assistant (ADK + MCP Tools)"] -->|"OTLP Shape 2/3"| Gw["Central Gateway & Inline-Artifact Port"]
   Gw -->|"Preventive < 1m user.id + DLP"| Bronze["Bronze (_AllSpans + Shape 3 Ref Bucket)"]
   Bronze --> Silver["Silver (spans, model_calls, tool_calls, events, trace_payloads, traces)"]
-  Silver --> Gold["Gold (gold_eval_gates, v_interaction_session_lineage, step2_stateless_eval, step3_daily_quota_guard)"]
+  Silver --> Gold["Gold (eval_gates, v_interaction_session_lineage, local_judges, quota_guard)"]
 ```
 
 ## 2. Bronze Configuration (`presets/` & Open Ports)
@@ -32,14 +32,14 @@ flowchart LR
 
 ## 4. Gold Add-On Pipeline & Key Checks
 
-- **Deterministic gates ([`gold_eval_gates.sql`](../../sql/core/gold_eval_gates.sql)):** 5-minute audit over Silver failing closed on unattested `RL-3` traces (`IDENTITY_GATE`), root/tool errors (`ROOT_ERR`, `TOOL_ERR`, `TOOL_CAP`, `TOOL_LOOP`), and missing content.
-- **Session, churn & guardrail FP/FN ([`capacity_views.sql`](../../sql/finops/capacity_views.sql), [`step2_stateless_eval.sql`](../../sql/core/step2_stateless_eval.sql)):** `v_interaction_session_lineage` tracks `thought_signature_present` and `tool_definitions_churn_detected`; `v_step2_guardrail_fp_fn_candidates` audits `guardrail.intervention` (`control_action = 'block'`) FP/FN rates; [`step2_rubrics.csv`](../../sql/core/step2_rubrics.csv) provides `groundedness_4pt_v1`, `completeness_4pt_v1`, and `tool_trajectory_4pt_v1`.
-- **Quota & cost ([`step3_daily_quota_guard.sql`](../../sql/core/step3_daily_quota_guard.sql), [`gold_cost_views.sql`](../../sql/core/gold_cost_views.sql)):** `gold_call_costs` prices `> 200K` context cliffs and separates gateway failovers from client retries (`caller_retry_count`).
+- **Deterministic gates ([`eval_gates.sql`](../../sql/gold/regional/eval_gates.sql)):** 5-minute audit over Silver failing closed on unattested `RL-3` traces (`IDENTITY_GATE`), root/tool errors (`ROOT_ERR`, `TOOL_ERR`, `TOOL_CAP`, `TOOL_LOOP`), and missing content.
+- **Session, churn & guardrail FP/FN ([`finops_monitoring.sql`](../../sql/gold/hub/finops_monitoring.sql), [`local_judges.sql`](../../sql/gold/regional/local_judges.sql)):** `v_interaction_session_lineage` tracks `thought_signature_present` and `tool_definitions_churn_detected`; `v_step2_guardrail_fp_fn_candidates` audits `guardrail.intervention` (`control_action = 'block'`) FP/FN rates; [`rubrics.csv`](../../sql/gold/shared/rubrics.csv) provides `groundedness_4pt_v1`, `completeness_4pt_v1`, and `tool_trajectory_4pt_v1`.
+- **Quota & cost ([`quota_guard.sql`](../../sql/gold/regional/quota_guard.sql), [`cost_views.sql`](../../sql/gold/regional/cost_views.sql)):** `gold_call_costs` prices `> 200K` context cliffs and separates gateway failovers from client retries (`caller_retry_count`).
 
 ## 5. Current Implementation Status vs. Target Walkthrough
 
 | Layer | Implemented in `bq-eval` Today | Missing / Pending Before End-to-End Execution |
 |---|---|---|
 | **Bronze / Fixtures** | `recorded_allspans.jsonl` (ADK Format 1 & 2), `recorded_alllogs_eval.jsonl` (1 row), `recorded_shape3/` (3-span probe), `adk-2.14` spec | Runnable `presets/` YAML/Python files; `100 MB` Gateway Inline-Artifact port; `supports_parquet=True` Shape-3 writer ([hook.py](../../bq_eval/upload/engine/hook.py)); `attempts = 1` month-end spike harness |
-| **Silver / Gold** | Core Rule 0, `v_interaction_session_lineage`, `> 200K` cliffs, `step3_daily_quota_guard`, `v_step2_guardrail_fp_fn_candidates` | Gold SQL enforcing `token_enforced` vs `parameter_matched` OBO binding, mandatory disclaimers/citations, retriever-miss (`available_tool_count` vs `selected_tool_names`), and per-user spend views |
+| **Silver / Gold** | Core Rule 0, `v_interaction_session_lineage`, `> 200K` cliffs, `quota_guard`, `v_step2_guardrail_fp_fn_candidates` | Gold SQL enforcing `token_enforced` vs `parameter_matched` OBO binding, mandatory disclaimers/citations, retriever-miss (`available_tool_count` vs `selected_tool_names`), and per-user spend views |
 | **Live Calibration** | Offline showcase replay ([`run_showcase_demo.py`](../run_showcase_demo.py)) and single-project sandbox receipt ([`m20_silver_gold_live_receipt.json`](../../benchmarks/results/m20_silver_gold_live_receipt.json)) | Blind dual-human SME sheets (`0` collected yet), live `shadow_of_trace_id` A/B traffic, and org directory join example |

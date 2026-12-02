@@ -100,7 +100,7 @@ locals {
       "gold_handoff_workload_thresholds",
       "gold_handoff_batches",
     ] :
-    tbl => [for col in jsondecode(file("${path.module}/../sql/core/schema/${tbl}.json")) : col.name]
+    tbl => [for col in jsondecode(file("${path.module}/../sql/gold/schema/${tbl}.json")) : col.name]
   }
   handoff_non_prov_cols = {
     for tbl in [
@@ -580,7 +580,7 @@ resource "google_bigquery_data_transfer_config" "hub_handoff_transfer" {
   service_account_name   = var.handoff_transfer_service_account_email != "" ? var.handoff_transfer_service_account_email : null
 
   params = {
-    query = templatefile("${path.module}/../sql/core/templates/gold_hub_transfer.sql.tpl", {
+    query = templatefile("${path.module}/../sql/gold/templates/gold_hub_transfer.sql.tpl", {
       source_project               = var.project_id
       source_handoff_dataset       = local.effective_eval_handoff_dataset_id
       source_gold_dataset          = local.effective_eval_dataset_id

@@ -89,7 +89,7 @@ FORBIDDEN_HANDOFF_COLUMNS: frozenset[str] = frozenset(
 
 
 class HandoffColumnSpec(BaseModel):
-    """Single BigQuery column definition in `sql/core/schema/gold_handoff_*.json`."""
+    """Single BigQuery column definition in `sql/gold/schema/gold_handoff_*.json`."""
 
     model_config = ConfigDict(frozen=True)
 

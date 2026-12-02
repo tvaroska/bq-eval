@@ -515,7 +515,7 @@ FROM AI.EVALUATE_AGENT(
 
 @dataclass(frozen=True)
 class OutcomeRollupBinding:
-    """Target view names and relation bindings for `core/gold_outcome_rollup.sql`."""
+    """Target view names and relation bindings for `gold/shared/outcome_rollup.sql`."""
 
     rollup_view_name: str
     app_outcomes_view_name: str
@@ -596,13 +596,13 @@ def _extract_named_view_templates(raw_sql: str) -> dict[str, str]:
 
 
 def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
-    """Render shared outcome roll-up and app-outcome views from named templates in `core/gold_outcome_rollup.sql`."""
+    """Render shared outcome roll-up and app-outcome views from named templates in `gold/shared/outcome_rollup.sql`."""
     templates = _extract_named_view_templates(raw_sql)
     rollup_tpl = templates.get("agent_eval.v_hub_outcome_rollup")
     app_tpl = templates.get("agent_eval.v_hub_app_outcomes")
     if rollup_tpl is None or app_tpl is None:
         raise ValueError(
-            "core/gold_outcome_rollup.sql must define named template views "
+            "gold/shared/outcome_rollup.sql must define named template views "
             "`agent_eval.v_hub_outcome_rollup` and `agent_eval.v_hub_app_outcomes` "
             f"(found {sorted(templates)})."
         )
@@ -629,7 +629,7 @@ def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
 
 @dataclass(frozen=True)
 class SummaryViewBinding:
-    """Target view name and open-schema relation bindings for `core/gold_calibrated_summary.sql`."""
+    """Target view name and open-schema relation bindings for `gold/shared/calibrated_summary.sql`."""
 
     view_name: str
     traces_relation: str
@@ -675,7 +675,7 @@ def summary_bindings_for_mode(mode: str) -> tuple[SummaryViewBinding, ...]:
 
 
 def render_calibrated_summary_sql(raw_sql: str, binding: SummaryViewBinding) -> str:
-    """Bind view name and input relations onto `core/gold_calibrated_summary.sql`."""
+    """Bind view name and input relations onto `gold/shared/calibrated_summary.sql`."""
     rendered = raw_sql.replace(
         "CREATE OR REPLACE VIEW `agent_eval.v_agent_eval_and_finops_summary`",
         f"CREATE OR REPLACE VIEW `{binding.view_name}`",

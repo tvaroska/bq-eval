@@ -821,7 +821,7 @@ def test_calibration_stratum_floors() -> None:
                 irr_threshold=bad_thr,
             )
 
-    # SQL RL-1 floor (100 pairs & 100 judged): 20 pairs on RL-1 stays UNCALIBRATED (kills `summary_views.sql` 100->10 mutant).
+    # SQL RL-1 floor (100 pairs & 100 judged): 20 pairs on RL-1 stays UNCALIBRATED (kills `calibrated_summary.sql` 100->10 mutant).
     rl1_spans = _span_batch("rl1f", "rl1-floor-app", 20)
     with open_runner_for_spans(rl1_spans) as runner:
         runner.conn.execute(

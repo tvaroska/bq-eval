@@ -1,4 +1,5 @@
 [
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Originating deployment region identifier stamped onto optimizer candidate rows."},
   {"name": "eval_run_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluation run identifier grouping optimizer candidate trajectories."},
   {"name": "candidate_id", "type": "STRING", "mode": "REQUIRED", "description": "Candidate variant, skill SHA-256, or application identifier under optimization."},
   {"name": "optimizer_mode", "type": "STRING", "mode": "REQUIRED", "description": "Execution mode: OFFLINE_SWEEP, LIVE_SHADOW_AB, or CI_ONLY."},

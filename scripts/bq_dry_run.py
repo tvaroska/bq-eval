@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from bq_eval.core.contract.sql_manifest import manifest_hub_dry_run_paths
 from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
@@ -37,14 +38,7 @@ from bq_eval.deploy.engine.bootstrap import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = REPO_ROOT / "sql"
 
-_HUB_DRY_RUN_FILES: frozenset[str] = frozenset(
-    {
-        "core/gold_hub_cpvo.sql",
-        "core/gold_outcome_rollup.sql",
-        "core/gold_calibrated_summary.sql",
-        "finops/capacity_views.sql",
-    }
-)
+_HUB_DRY_RUN_FILES: frozenset[str] = manifest_hub_dry_run_paths()
 
 DATASET_PREFIXES: tuple[str, ...] = (
     "agent_eval",
@@ -54,10 +48,17 @@ DATASET_PREFIXES: tuple[str, ...] = (
 )
 
 
-def compute_sql_file_sha256(sql_files: Sequence[Path]) -> dict[str, str]:
-    """Return sorted `{relative_sql_path: sha256_hex}` digests binding receipts to current SQL."""
+def collect_sql_and_template_files(sql_dir: Path = SQL_DIR) -> list[Path]:
+    """Return sorted `.sql` and `.tpl` files under `sql_dir` covered by receipt digests."""
+    return sorted([*sql_dir.rglob("*.sql"), *sql_dir.rglob("*.tpl")])
+
+
+def compute_sql_file_sha256(
+    sql_files: Sequence[Path], *, sql_dir: Path = SQL_DIR
+) -> dict[str, str]:
+    """Return sorted `{relative_sql_path: sha256_hex}` digests binding receipts to current SQL and templates."""
     return {
-        sql_file.relative_to(SQL_DIR).as_posix(): hashlib.sha256(sql_file.read_bytes()).hexdigest()
+        sql_file.relative_to(sql_dir).as_posix(): hashlib.sha256(sql_file.read_bytes()).hexdigest()
         for sql_file in sorted(sql_files)
     }
 
@@ -159,6 +160,7 @@ def collect_dry_run_manifest(
             generated_labels.append(label)
             total_checked += 1
 
+    hash_targets = sql_files if files else collect_sql_and_template_files()
     return {
         "schema_version": "1.1",
         "mode": "offline_sqlglot_manifest",
@@ -169,7 +171,7 @@ def collect_dry_run_manifest(
         "skipped": total_skipped,
         "generated_statements": generated_labels,
         "per_file": per_file,
-        "sql_file_sha256": compute_sql_file_sha256(sql_files),
+        "sql_file_sha256": compute_sql_file_sha256(hash_targets),
     }
 
 
@@ -372,6 +374,7 @@ def _run_live_dry_run(  # noqa: PLR0913
                 failures.append(label)
 
     if receipt_out is not None:
+        hash_targets = sql_files if files else collect_sql_and_template_files()
         _write_json(
             receipt_out,
             {
@@ -387,7 +390,7 @@ def _run_live_dry_run(  # noqa: PLR0913
                 "preview_tvf_unavailable": preview_tvf_unavailable,
                 "generated_statements": generated_labels,
                 "per_file": per_file,
-                "sql_file_sha256": compute_sql_file_sha256(sql_files),
+                "sql_file_sha256": compute_sql_file_sha256(hash_targets),
             },
         )
 

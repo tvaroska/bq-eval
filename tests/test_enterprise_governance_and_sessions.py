@@ -284,9 +284,15 @@ def test_inference_reconciliation_and_rl1_rl5_governance_sql_views() -> None:
 def test_open_only_gold_cost_and_capacity_zero_raw_payload_ast_proof() -> None:
     """Open-only Gold cost & capacity views project zero raw prompts or unsafe `SELECT *`, with positive controls."""
     combined_sql = (
-        (SQL_DIR / "core" / "gold_cost_views.sql").read_text(encoding="utf-8")
+        (SQL_DIR / "gold" / "regional" / "cost_views.sql").read_text(encoding="utf-8")
         + "\n"
-        + (SQL_DIR / "finops" / "capacity_views.sql").read_text(encoding="utf-8")
+        + (SQL_DIR / "gold" / "shared" / "cost_views.sql").read_text(encoding="utf-8")
+        + "\n"
+        + (SQL_DIR / "gold" / "hub" / "finops_monitoring.sql").read_text(encoding="utf-8")
+        + "\n"
+        + (SQL_DIR / "gold" / "outward" / "hub_capacity_and_governance.sql").read_text(
+            encoding="utf-8"
+        )
     )
     violations = _find_zero_egress_ast_violations(combined_sql, "open_gold_views")
     assert not violations, f"Open-only Gold view zero-egress violation: {violations}"

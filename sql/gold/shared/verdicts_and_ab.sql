@@ -1,5 +1,5 @@
--- Gold Step 3: Text-Free Verdict Adapter, Paired A/B & Case-ID Comparisons, and Clause-Scoped Policy NFR Gate (`ADR-048`, `ADR-049`, `ADR-055`, `ADR-056`).
--- In-region `eval_results` table DDL lives in `sql/core/gold_regional_ddl.sql`.
+-- Gold Step 3: Text-Free Verdict Adapter, Paired A/B & Case-ID Comparisons, and Clause-Scoped Policy NFR Gate (`ADR-048`, `ADR-049`, `ADR-055`, `ADR-056`, `ADR-057`).
+-- In-region `eval_results` table DDL lives in `sql/gold/regional/ddl.sql`.
 
 CREATE OR REPLACE VIEW `agent_eval.v_eval_verdicts_text_free` AS
 SELECT

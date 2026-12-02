@@ -117,3 +117,19 @@ ALTER TABLE `agent_eval.eval_results`
   ADD COLUMN IF NOT EXISTS amended_clause_ids STRING,
   ADD COLUMN IF NOT EXISTS target_clause_id STRING,
   ADD COLUMN IF NOT EXISTS is_synthetic BOOL;
+
+CREATE TABLE IF NOT EXISTS `agent_eval.fleet_case_outcomes` (
+  run_id STRING NOT NULL OPTIONS (description = 'Fleet evaluation run identifier.'),
+  case_id STRING NOT NULL OPTIONS (description = 'Deterministic test case identifier within run_id.'),
+  app STRING NOT NULL OPTIONS (description = 'Target App Hub application identifier.'),
+  case_type STRING NOT NULL OPTIONS (description = 'Cohort slice label for the fleet case.'),
+  outcome_id STRING OPTIONS (description = 'outcome.id returned via x-outcome-id header (NULL for unregistered shadow workload).'),
+  trace_id STRING NOT NULL OPTIONS (description = 'Root W3C trace_id returned via x-trace-id header.'),
+  observed_status STRING NOT NULL OPTIONS (description = 'Observed outcome status returned by the live service.'),
+  http_status INT64 NOT NULL OPTIONS (description = 'HTTP response status code.'),
+  recorded_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC completion timestamp recorded by the fleet runner.')
+)
+CLUSTER BY run_id, app, outcome_id
+OPTIONS (
+  description = 'In-region mapping from fleet run IDs to outcome_id and trace_id filters used by judge-sql --run-id.'
+);

@@ -1,4 +1,5 @@
 [
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Originating deployment region identifier preventing multi-region pooling in the Hub."},
   {"name": "business_unit", "type": "STRING", "mode": "REQUIRED", "description": "Owning line of business or business unit from app_registry or waterfall fallback."},
   {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Canonical registered application identifier invoking the model."},
   {"name": "risk_tier", "type": "STRING", "mode": "REQUIRED", "description": "Assigned Model Risk Management tier (RL-1 through RL-5)."},

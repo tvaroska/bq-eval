@@ -182,7 +182,7 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
     # Positive controls: tenant_id or direct eval_results view read in gold-hub MUST fail validation.
     mutated_sql = tmp_path / "sql"
     shutil.copytree(SQL_DIR, mutated_sql)
-    handoff_path = mutated_sql / "core" / "gold_hub_handoff.sql"
+    handoff_path = mutated_sql / "gold" / "shared" / "calibration_views.sql"
     orig_handoff = handoff_path.read_text(encoding="utf-8")
 
     handoff_path.write_text(
@@ -210,12 +210,18 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
 
 
 def test_single_summary_body_prevents_live_staged_hub_drift() -> None:
-    """Only `gold_calibrated_summary.sql` and `gold_outcome_rollup.sql` define summary/outcome rollups."""
-    summary_views_sql = (SQL_DIR / "core" / "summary_views.sql").read_text(encoding="utf-8")
-    staged_sql = (SQL_DIR / "core" / "gold_staging_restricted.sql").read_text(encoding="utf-8")
-    handoff_sql = (SQL_DIR / "core" / "gold_hub_handoff.sql").read_text(encoding="utf-8")
-    gates_sql = (SQL_DIR / "core" / "gold_eval_gates.sql").read_text(encoding="utf-8")
-    cost_sql = (SQL_DIR / "core" / "gold_cost_views.sql").read_text(encoding="utf-8")
+    """Only `calibrated_summary.sql` and `outcome_rollup.sql` define summary/outcome rollups."""
+    summary_views_sql = (SQL_DIR / "gold" / "regional" / "outcome_adapters.sql").read_text(
+        encoding="utf-8"
+    )
+    staged_sql = (SQL_DIR / "gold" / "regional" / "staging_restricted.sql").read_text(
+        encoding="utf-8"
+    )
+    handoff_sql = (SQL_DIR / "gold" / "shared" / "calibration_views.sql").read_text(
+        encoding="utf-8"
+    ) + (SQL_DIR / "gold" / "hub" / "handoff_health.sql").read_text(encoding="utf-8")
+    gates_sql = (SQL_DIR / "gold" / "regional" / "eval_gates.sql").read_text(encoding="utf-8")
+    cost_sql = (SQL_DIR / "gold" / "regional" / "cost_views.sql").read_text(encoding="utf-8")
     assert "v_agent_eval_and_finops_summary" not in summary_views_sql
     assert "v_staged_agent_eval_and_finops_summary" not in staged_sql
     assert "v_live_summary_app_outcomes" not in summary_views_sql
@@ -460,6 +466,8 @@ def _assert_isolated_hub_parity(
     assert len(hub.query("SELECT * FROM `agent_eval.v_step3_eval_runs`").rows) == 2
     assert hub.query("SELECT * FROM `agent_eval.v_step3_policy_nfr_gate`").rows == ()
     assert len(hub.query("SELECT * FROM `agent_eval.v_app_risk_governance`").rows) == 1
-    assert (REPO_ROOT / "sql" / "core" / "gold_calibrated_summary.sql").stat().st_size <= 35_000
-    assert (REPO_ROOT / "sql" / "core" / "gold_outcome_rollup.sql").stat().st_size <= 35_000
+    assert (
+        REPO_ROOT / "sql" / "gold" / "shared" / "calibrated_summary.sql"
+    ).stat().st_size <= 35_000
+    assert (REPO_ROOT / "sql" / "gold" / "shared" / "outcome_rollup.sql").stat().st_size <= 35_000
     _assert_hub_resilience_and_orphan_guard(hub, text_free_verdicts)

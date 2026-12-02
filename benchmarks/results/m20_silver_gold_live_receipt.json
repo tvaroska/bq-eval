@@ -12,7 +12,7 @@
     "spans": 40781
   },
   "captured_date_utc": "2026-12-01",
-  "git_commit_sha": "185b3aa",
+  "git_commit_sha": "3a1f689",
   "gold_staged_open_kpi": {
     "cached_hit": true,
     "cached_wall_ms": 738,
@@ -21,6 +21,7 @@
     "uncached_wall_ms": 906,
     "view": "v_staged_capacity_hourly_burndown_export"
   },
+  "live_capture_scope": "pre_adr057_gold_reorg_and_region_keys",
   "release_tag": "v0.7.0-rc1",
   "restricted_sa_two_hop_authorized_view_isolation": {
     "caller_grants": "roles/bigquery.jobUser + READER on agent_eval only (zero access to agent_eval_internal, silver_internal, Bronze)",
@@ -104,6 +105,7 @@
       "wall_ms": 4646
     }
   },
+  "sql_changed_since_live_capture": true,
   "sql_file_sha256": {
     "core/ddl.sql": "1ba5fb0352eba66fb881e9d3be5ec35c1abc41499d63252695f64210cb635dc3",
     "core/gold_calibrated_summary.sql": "c822785f4a05bedde21c3ce8c1b4673b7970e7e8d93171e01771291a6f684917",

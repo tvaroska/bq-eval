@@ -547,3 +547,39 @@ def isolated_gold_hub_runner() -> Iterator[OfflineSqlRunner]:
         for _, stmt in render_bootstrap_statements(mode="gold-hub", project_id="hub-test-proj"):
             hub.register_sql(stmt)
         yield hub
+
+
+def open_regional_runner(
+    *,
+    source_region: str,
+    session_user: str = "full-staging-sa@example.invalid",
+) -> OfflineSqlRunner:
+    """Boot a 720h Silver + Gold offline runner stamped with `source_region`."""
+    from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
+    from bq_eval.runner.engine.bronze_bridge import (
+        BRONZE_LOG_EXTRA_COLS,
+        BRONZE_SPAN_EXTRA_COLS,
+        SHAPE3_EXTRA_COLS,
+    )
+
+    runner = OfflineSqlRunner(
+        RunnerConfig(
+            current_date_utc="2026-11-25",
+            current_timestamp_utc="2026-11-25T12:00:00+00:00",
+            default_dataset="agent_eval",
+            session_user=session_user,
+        )
+    )
+    runner.load_rows("obs_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
+    runner.load_rows("platform_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
+    runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
+    runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
+    runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
+    for _, stmt in render_bootstrap_statements(
+        mode="gold",
+        project_id="test-proj",
+        gold_lookback_hours=720,
+        source_region=source_region,
+    ):
+        runner.register_sql(stmt)
+    return runner

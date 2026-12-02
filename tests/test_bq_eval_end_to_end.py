@@ -42,40 +42,29 @@ from tests.conftest import REPO_ROOT, eval_traces, make_span
 
 def test_ddl_and_views_table_parity() -> None:
     """Verify single-definition Silver + Gold tables/models/views and `<= 35 KB` SQL file ceiling (`S-13`)."""
-    ddl_sql = (REPO_ROOT / "sql" / "core" / "ddl.sql").read_text(encoding="utf-8")
-    regional_ddl_sql = (REPO_ROOT / "sql" / "core" / "gold_regional_ddl.sql").read_text(
+    ddl_sql = (REPO_ROOT / "sql" / "gold" / "shared" / "ddl.sql").read_text(encoding="utf-8")
+    regional_ddl_sql = (REPO_ROOT / "sql" / "gold" / "regional" / "ddl.sql").read_text(
         encoding="utf-8"
     )
-    step2_sql = (REPO_ROOT / "sql" / "core" / "step2_stateless_eval.sql").read_text(
+    step2_sql = (REPO_ROOT / "sql" / "gold" / "regional" / "local_judges.sql").read_text(
         encoding="utf-8"
     )
-    gold_views_sql = (
-        (REPO_ROOT / "sql" / "core" / "gold_cost_views.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "gold_shared_cost_views.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "gold_eval_gates.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "gold_hub_handoff.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "summary_views.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "gold_outcome_rollup.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "gold_hub_cpvo.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "gold_regional_cpvo.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "core" / "gold_calibrated_summary.sql").read_text(encoding="utf-8")
-        + (REPO_ROOT / "sql" / "finops" / "capacity_views.sql").read_text(encoding="utf-8")
+    gold_views_sql = "".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted((REPO_ROOT / "sql" / "gold").rglob("*.sql"))
+        if p.name not in {"ddl.sql", "handoff_ddl.sql", "pricing_seed.sql", "rubrics_seed.sql"}
     )
 
     expected_shared_ddl_tables = {
         "agent_eval.workload_thresholds",
-        "agent_eval.golden_cases",
         "agent_eval.rubrics",
         "agent_eval.model_pricing_catalog",
-        "agent_eval.gold_worm_snapshots",
-        "agent_eval.fleet_labels",
-        "agent_eval.fleet_case_outcomes",
-        "agent_eval.fleet_runs",
     }
     expected_regional_ddl_tables = {
         "agent_eval.sme_labels",
         "agent_eval.bq_query_jobs",
         "agent_eval.eval_results",
+        "agent_eval.fleet_case_outcomes",
     }
     created_shared_tables = set(
         re.findall(r"CREATE TABLE IF NOT EXISTS `(agent_eval\.[a-z0-9_]+)`", ddl_sql)
@@ -85,10 +74,19 @@ def test_ddl_and_views_table_parity() -> None:
     )
     assert created_shared_tables == expected_shared_ddl_tables
     assert created_regional_tables == expected_regional_ddl_tables
+    for removed in (
+        "agent_eval.golden_cases",
+        "agent_eval.gold_worm_snapshots",
+        "agent_eval.fleet_labels",
+        "agent_eval.fleet_runs",
+    ):
+        assert removed not in ddl_sql and removed not in regional_ddl_sql
     assert "CREATE OR REPLACE VIEW" not in ddl_sql
     assert "CREATE MODEL" not in ddl_sql
     assert "CREATE MODEL IF NOT EXISTS `agent_eval.gemini_3_8_flash_judge`" in step2_sql
     assert "CREATE MODEL IF NOT EXISTS `agent_eval.gemini_4_argon_judge`" in step2_sql
+    assert "v_step2_5_example_" not in step2_sql
+    assert "v_step2_example_" not in step2_sql
 
     expected_views = {
         "agent_eval.v_regional_bq_query_jobs",
@@ -130,6 +128,21 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_nudge_feedback_summary",
         "agent_eval.v_live_slo_and_429_breaches",
         "agent_eval.v_lob_model_lifecycle_export",
+        "agent_eval.v_step2_session_reconstructed_payloads",
+        "agent_eval.v_step2_all_trace_rubric_prompts",
+        "agent_eval.v_step2_trace_rubric_prompts",
+        "agent_eval.v_step2_guardrail_fp_fn_candidates",
+        "agent_eval.v_step2_daily_quota_status",
+        "agent_eval.v_step2_app_daily_quota_status",
+        "agent_eval.v_staged_trace_eval",
+        "agent_eval.v_staged_outcomes",
+        "agent_eval.v_staged_outcome_traces",
+        "agent_eval.v_staged_eval_verdict_priced",
+        "agent_eval.v_regional_handoff_staging_health",
+        "agent_eval.v_eval_verdicts_text_free",
+        "agent_eval.v_step3_eval_runs",
+        "agent_eval.v_step3_paired_run_comparison",
+        "agent_eval.v_step3_policy_nfr_gate",
     }
     created_views = set(
         re.findall(r"CREATE OR REPLACE VIEW `(agent_eval\.[a-z0-9_]+)`", gold_views_sql)
@@ -498,20 +511,26 @@ def test_cli_demo_judge_sql_and_retail_2app_pins(tmp_path: Path) -> None:
 
 def test_progressive_gold_sql_and_time_shift_loadgen(tmp_path: Path) -> None:
     """Verify Gold Step 1-3 SQL/CSV pack and Bronze-shaped `bq-eval loadgen` outputs."""
-    gates_sql = (REPO_ROOT / "sql" / "core" / "gold_eval_gates.sql").read_text(encoding="utf-8")
-    summary_sql = (REPO_ROOT / "sql" / "core" / "summary_views.sql").read_text(encoding="utf-8")
+    gates_sql = (REPO_ROOT / "sql" / "gold" / "regional" / "eval_gates.sql").read_text(
+        encoding="utf-8"
+    )
+    summary_sql = (REPO_ROOT / "sql" / "gold" / "regional" / "outcome_adapters.sql").read_text(
+        encoding="utf-8"
+    )
     assert "CREATE OR REPLACE VIEW `agent_eval.v_step1_trace_eval`" in gates_sql
     assert "CREATE OR REPLACE VIEW `agent_eval.v_step1_cost_per_outcome`" in summary_sql
 
-    with (REPO_ROOT / "sql" / "core" / "step2_rubrics.csv").open(
+    with (REPO_ROOT / "sql" / "gold" / "shared" / "rubrics.csv").open(
         "r", encoding="utf-8", newline=""
     ) as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 8
     assert {r["rubric_id"] for r in rows} == set(CANONICAL_RUBRICS)
 
-    rubrics_sql = (REPO_ROOT / "sql" / "core" / "gold_rubrics.sql").read_text(encoding="utf-8")
-    ddl_sql = (REPO_ROOT / "sql" / "core" / "ddl.sql").read_text(encoding="utf-8")
+    rubrics_sql = (REPO_ROOT / "sql" / "gold" / "shared" / "rubrics_seed.sql").read_text(
+        encoding="utf-8"
+    )
+    ddl_sql = (REPO_ROOT / "sql" / "gold" / "shared" / "ddl.sql").read_text(encoding="utf-8")
     for r in rows:
         assert f"'{r['rubric_id']}'" in rubrics_sql
         assert f"'{r['rubric_prompt']}'" in rubrics_sql

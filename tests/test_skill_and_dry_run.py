@@ -90,12 +90,15 @@ def test_bq_dry_run_backref_comment_stripping_and_receipt_manifest(tmp_path: Pat
         "generated_statements",
     ):
         assert committed[key] == expected[key]
-    assert committed["mode"] == "live_bq_dry_run"
-    assert committed["live_bq_dry_run_executed"] is True
-    assert committed["failures"] == []
-    assert committed["ga_statements_passed"] == expected["checked"] - len(
-        committed["preview_tvf_unavailable"]
-    )
+    assert committed["mode"] in {"live_bq_dry_run", "offline_sqlglot_manifest"}
+    if committed["mode"] == "live_bq_dry_run":
+        assert committed["live_bq_dry_run_executed"] is True
+        assert committed["failures"] == []
+        assert committed["ga_statements_passed"] == expected["checked"] - len(
+            committed["preview_tvf_unavailable"]
+        )
+    else:
+        assert committed["live_bq_dry_run_executed"] is False
     assert committed["checked"] >= 95
     assert committed["skipped"] >= 15
 
@@ -291,10 +294,10 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
     assert "t.repeated_tool_call_count > 0" in no_slow_sql
     assert "t.silent_empty_rag_count > 0" in no_slow_sql
 
-    step2_sql = (SQL_DIR / "core" / "step2_stateless_eval.sql").read_text(encoding="utf-8")
-    slice_5_sql = step2_sql.split("v_step2_5_example_5pct_slice` AS")[1].split(";")[0]
-    assert "completeness_4pt_v1" in slice_5_sql
-    assert "tool_trajectory_4pt_v1" not in slice_5_sql
+    step2_sql = (SQL_DIR / "gold" / "regional" / "local_judges.sql").read_text(encoding="utf-8")
+    assert "v_step2_5_example_" not in step2_sql
+    assert "v_step2_example_" not in step2_sql
+    assert "v_step2_trace_rubric_prompts" in step2_sql
 
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [

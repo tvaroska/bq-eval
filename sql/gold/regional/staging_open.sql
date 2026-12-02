@@ -318,3 +318,64 @@ BEGIN
     FROM _tmp_open_nudges;
   COMMIT TRANSACTION;
 END;
+
+-- Regional staging health view lets `--mode regional-eval` operators inspect staging refusals locally without a Hub.
+CREATE OR REPLACE VIEW `agent_eval.v_regional_handoff_staging_health` AS
+WITH latest_run AS (
+  SELECT
+    source_region,
+    run_id AS last_staging_run_id,
+    run_status AS last_staging_status,
+    refusal_reason AS last_refusal_reason,
+    window_from_time AS last_window_from_time,
+    window_to_time AS last_window_to_time,
+    staged_at AS last_staging_at
+  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY source_region ORDER BY staged_at DESC, run_id DESC) = 1
+),
+run_counts AS (
+  SELECT
+    source_region,
+    COUNT(*) AS total_staging_runs,
+    COUNTIF(run_status = 'SUCCEEDED') AS succeeded_staging_runs,
+    COUNTIF(run_status = 'REFUSED') AS refused_staging_runs
+  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
+  WHERE staged_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  GROUP BY 1
+),
+tomb_counts AS (
+  SELECT
+    source_region,
+    COUNT(*) AS tombstone_count
+  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_tombstones`
+  WHERE staged_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  GROUP BY 1
+),
+regions AS (
+  SELECT source_region FROM latest_run
+  UNION DISTINCT
+  SELECT source_region FROM tomb_counts
+)
+SELECT
+  r.source_region,
+  lr.last_staging_run_id,
+  COALESCE(lr.last_staging_status, 'UNKNOWN') AS last_staging_status,
+  lr.last_refusal_reason,
+  lr.last_window_from_time,
+  lr.last_window_to_time,
+  lr.last_staging_at,
+  COALESCE(rc.total_staging_runs, 0) AS total_staging_runs,
+  COALESCE(rc.succeeded_staging_runs, 0) AS succeeded_staging_runs,
+  COALESCE(rc.refused_staging_runs, 0) AS refused_staging_runs,
+  COALESCE(tc.tombstone_count, 0) AS tombstone_count,
+  TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), lr.last_staging_at, MINUTE) AS staging_staleness_minutes,
+  CASE
+    WHEN lr.last_staging_status IS NULL THEN 'NEVER_STAGED'
+    WHEN lr.last_staging_status = 'REFUSED' THEN 'STAGING_REFUSED'
+    WHEN COALESCE(rc.refused_staging_runs, 0) > 0 THEN 'DEGRADED_RECENT_REFUSAL'
+    ELSE 'HEALTHY'
+  END AS staging_health_status
+FROM regions AS r
+LEFT JOIN latest_run AS lr ON r.source_region = lr.source_region
+LEFT JOIN run_counts AS rc ON r.source_region = rc.source_region
+LEFT JOIN tomb_counts AS tc ON r.source_region = tc.source_region;

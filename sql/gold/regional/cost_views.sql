@@ -295,6 +295,12 @@ active_alloc_cc AS (
   FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`
   WHERE effective_to IS NULL AND app_id IS NOT NULL
   QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC, allocation_id ASC) = 1
+),
+active_wt AS (
+  -- Deduplicate append-only threshold history to the newest row per application so spans never fan out.
+  SELECT apphub_application_id, cost_center
+  FROM `agent_eval.workload_thresholds`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
 )
 SELECT
   u.trace_id, u.span_id, u.parent_span_id, u.span_name, u.apphub_application_id,
@@ -320,7 +326,7 @@ SELECT
   u.thought_signature_present, u.tool_definitions_sha256
 FROM deduped_spans AS u
 LEFT JOIN outs ON COALESCE(u.raw_outcome_id, u.tr_outcome_id) = outs.outcome_id
-LEFT JOIN `agent_eval.workload_thresholds` AS wt ON u.apphub_application_id = wt.apphub_application_id
+LEFT JOIN active_wt AS wt ON u.apphub_application_id = wt.apphub_application_id
 LEFT JOIN active_alloc_cc AS ca ON u.apphub_application_id = ca.app_id
 WHERE u.span_rn = 1
 );

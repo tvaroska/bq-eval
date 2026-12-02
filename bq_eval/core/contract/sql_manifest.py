@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 BootstrapMode = Literal["silver", "regional-eval", "gold-hub", "gold"]
 SqlLayer = Literal["silver", "gold"]
 SqlSide = Literal["shared", "regional", "hub"]
+SqlVariantKind = Literal["none", "outcome_rollup", "calibrated_summary"]
 BootstrapStage = Literal[
     "silver_base",
     "silver_shape3",
@@ -19,7 +20,7 @@ BootstrapStage = Literal[
 
 
 class SqlManifestEntry(BaseModel):
-    """Metadata and mode membership for one BigQuery SQL file under `sql/`."""
+    """Metadata, execution side, and mode membership for one BigQuery SQL file under `sql/`."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -30,6 +31,7 @@ class SqlManifestEntry(BaseModel):
     modes: tuple[BootstrapMode, ...]
     ci_only: bool = False
     open_only: bool = False
+    variant_kind: SqlVariantKind = "none"
 
 
 SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
@@ -154,7 +156,7 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         ci_only=True,
     ),
     SqlManifestEntry(
-        path="core/ddl.sql",
+        path="gold/shared/ddl.sql",
         layer="gold",
         side="shared",
         stage="gold_core",
@@ -163,7 +165,7 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
-        path="core/gold_regional_ddl.sql",
+        path="gold/regional/ddl.sql",
         layer="gold",
         side="regional",
         stage="gold_core",
@@ -171,7 +173,7 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         ci_only=True,
     ),
     SqlManifestEntry(
-        path="core/gold_handoff_ddl.sql",
+        path="gold/shared/handoff_ddl.sql",
         layer="gold",
         side="shared",
         stage="gold_core",
@@ -179,33 +181,7 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
-        path="core/pricing_seed.sql",
-        layer="gold",
-        side="shared",
-        stage="gold_core",
-        modes=("regional-eval", "gold-hub", "gold"),
-        ci_only=True,
-        open_only=True,
-    ),
-    SqlManifestEntry(
-        path="core/gold_rubrics.sql",
-        layer="gold",
-        side="shared",
-        stage="gold_core",
-        modes=("regional-eval", "gold-hub", "gold"),
-        open_only=True,
-    ),
-    SqlManifestEntry(
-        path="core/gold_cost_views.sql",
-        layer="gold",
-        side="regional",
-        stage="gold_core",
-        modes=("regional-eval", "gold"),
-        ci_only=True,
-        open_only=True,
-    ),
-    SqlManifestEntry(
-        path="core/gold_shared_cost_views.sql",
+        path="gold/shared/pricing_seed.sql",
         layer="gold",
         side="shared",
         stage="gold_core",
@@ -214,7 +190,33 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
-        path="core/gold_eval_gates.sql",
+        path="gold/shared/rubrics_seed.sql",
+        layer="gold",
+        side="shared",
+        stage="gold_core",
+        modes=("regional-eval", "gold-hub", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/cost_views.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_core",
+        modes=("regional-eval", "gold"),
+        ci_only=True,
+        open_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/shared/cost_views.sql",
+        layer="gold",
+        side="shared",
+        stage="gold_core",
+        modes=("regional-eval", "gold-hub", "gold"),
+        ci_only=True,
+        open_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/eval_gates.sql",
         layer="gold",
         side="regional",
         stage="gold_core",
@@ -222,14 +224,22 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         ci_only=True,
     ),
     SqlManifestEntry(
-        path="core/step2_stateless_eval.sql",
+        path="gold/outward/regional_audit_and_optimizer.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_core",
+        modes=("regional-eval", "gold"),
+        ci_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/local_judges.sql",
         layer="gold",
         side="regional",
         stage="gold_core",
         modes=("regional-eval", "gold"),
     ),
     SqlManifestEntry(
-        path="core/step3_saved_results.sql",
+        path="gold/shared/verdicts_and_ab.sql",
         layer="gold",
         side="shared",
         stage="gold_summary_and_finops",
@@ -237,14 +247,14 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
-        path="core/step3_daily_quota_guard.sql",
+        path="gold/regional/quota_guard.sql",
         layer="gold",
         side="regional",
         stage="gold_summary_and_finops",
         modes=("regional-eval", "gold"),
     ),
     SqlManifestEntry(
-        path="core/gold_hub_handoff.sql",
+        path="gold/shared/calibration_views.sql",
         layer="gold",
         side="shared",
         stage="gold_summary_and_finops",
@@ -252,37 +262,7 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
-        path="core/summary_views.sql",
-        layer="gold",
-        side="regional",
-        stage="gold_summary_and_finops",
-        modes=("regional-eval", "gold"),
-    ),
-    SqlManifestEntry(
-        path="core/gold_staging_open.sql",
-        layer="gold",
-        side="regional",
-        stage="gold_summary_and_finops",
-        modes=("regional-eval", "gold"),
-        open_only=True,
-    ),
-    SqlManifestEntry(
-        path="core/gold_staging_restricted.sql",
-        layer="gold",
-        side="regional",
-        stage="gold_summary_and_finops",
-        modes=("regional-eval", "gold"),
-    ),
-    SqlManifestEntry(
-        path="core/gold_outcome_rollup.sql",
-        layer="gold",
-        side="shared",
-        stage="gold_summary_and_finops",
-        modes=("regional-eval", "gold-hub", "gold"),
-        open_only=True,
-    ),
-    SqlManifestEntry(
-        path="core/gold_hub_cpvo.sql",
+        path="gold/hub/handoff_health.sql",
         layer="gold",
         side="hub",
         stage="gold_summary_and_finops",
@@ -290,7 +270,14 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
-        path="core/gold_regional_cpvo.sql",
+        path="gold/regional/outcome_adapters.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold"),
+    ),
+    SqlManifestEntry(
+        path="gold/regional/staging_open.sql",
         layer="gold",
         side="regional",
         stage="gold_summary_and_finops",
@@ -298,24 +285,90 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
-        path="core/gold_calibrated_summary.sql",
+        path="gold/regional/staging_restricted.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold"),
+    ),
+    SqlManifestEntry(
+        path="gold/shared/outcome_rollup.sql",
         layer="gold",
         side="shared",
         stage="gold_summary_and_finops",
         modes=("regional-eval", "gold-hub", "gold"),
         open_only=True,
+        variant_kind="outcome_rollup",
     ),
     SqlManifestEntry(
-        path="finops/capacity_views.sql",
+        path="gold/hub/cpvo_views.sql",
+        layer="gold",
+        side="hub",
+        stage="gold_summary_and_finops",
+        modes=("gold-hub", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/cpvo_views.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/shared/calibrated_summary.sql",
         layer="gold",
         side="shared",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold-hub", "gold"),
+        open_only=True,
+        variant_kind="calibrated_summary",
+    ),
+    SqlManifestEntry(
+        path="gold/hub/finops_monitoring.sql",
+        layer="gold",
+        side="hub",
+        stage="gold_summary_and_finops",
+        modes=("gold-hub", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/outward/hub_capacity_and_governance.sql",
+        layer="gold",
+        side="hub",
         stage="gold_summary_and_finops",
         modes=("gold-hub", "gold"),
         open_only=True,
     ),
 )
 
+_ENTRY_BY_PATH: dict[str, SqlManifestEntry] = {entry.path: entry for entry in SQL_MANIFEST}
 _STAGE_BY_PATH: dict[str, BootstrapStage] = {entry.path: entry.stage for entry in SQL_MANIFEST}
+
+SQL_TEMPLATE_FILES: tuple[str, ...] = ("gold/templates/gold_hub_transfer.sql.tpl",)
+
+OUTWARD_CONTRACT_VIEWS: tuple[str, ...] = (
+    "v_capacity_hourly_burndown_export",
+    "v_staged_capacity_hourly_burndown_export",
+    "v_optimizer_gold_export",
+    "v_gold_worm_snapshot_candidates",
+    "v_app_risk_governance",
+    "v_lob_model_lifecycle_export",
+)
+
+
+def manifest_entries_for_mode(
+    mode: BootstrapMode,
+    *,
+    layer: SqlLayer | None = None,
+) -> tuple[SqlManifestEntry, ...]:
+    """Return ordered manifest entries active in `mode`, optionally filtered by `layer`."""
+    return tuple(
+        entry
+        for entry in SQL_MANIFEST
+        if mode in entry.modes and (layer is None or entry.layer == layer)
+    )
 
 
 def manifest_paths_for_mode(
@@ -324,11 +377,12 @@ def manifest_paths_for_mode(
     layer: SqlLayer | None = None,
 ) -> tuple[str, ...]:
     """Return ordered SQL file paths active in `mode`, optionally filtered by `layer`."""
-    return tuple(
-        entry.path
-        for entry in SQL_MANIFEST
-        if mode in entry.modes and (layer is None or entry.layer == layer)
-    )
+    return tuple(entry.path for entry in manifest_entries_for_mode(mode, layer=layer))
+
+
+def manifest_entry_by_path(rel_path: str) -> SqlManifestEntry | None:
+    """Return manifest entry for `rel_path`, or `None` if untracked."""
+    return _ENTRY_BY_PATH.get(rel_path)
 
 
 def manifest_ci_only_paths(layer: SqlLayer) -> tuple[str, ...]:
@@ -343,6 +397,15 @@ def manifest_open_only_gold_paths() -> frozenset[str]:
     )
 
 
+def manifest_hub_dry_run_paths() -> frozenset[str]:
+    """Return Gold SQL paths targeting the Hub project during split-project live dry-runs."""
+    return frozenset(
+        entry.path
+        for entry in SQL_MANIFEST
+        if entry.layer == "gold" and (entry.side == "hub" or entry.variant_kind != "none")
+    )
+
+
 def manifest_stage_for_path(rel_path: str) -> str:
     """Return topological bootstrap batch stage for a manifest SQL path."""
     stage = _STAGE_BY_PATH.get(rel_path)
@@ -350,6 +413,6 @@ def manifest_stage_for_path(rel_path: str) -> str:
         return stage
     if rel_path.startswith("silver/"):
         return "silver_routines"
-    if rel_path.startswith(("core/", "finops/")):
+    if rel_path.startswith("gold/"):
         return "gold_summary_and_finops"
     return "custom"

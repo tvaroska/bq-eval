@@ -14,6 +14,7 @@ class ThreePoolFocusRow(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    source_region: str = Field(default="local", min_length=1)
     apphub_application_id: str
     cost_center: str
     traffic_lane: Literal["prod", "eval", "optimize", "platform_idle"]
@@ -58,6 +59,7 @@ class CapacityResidualSchedulePayload(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    source_region: str = Field(default="local", min_length=1)
     model: str = Field(..., min_length=1)
     provisioned_gsus: int = Field(..., ge=1, le=100_000)
     safety_headroom_ratio: Annotated[float, Field(gt=0.1, le=1.0, allow_inf_nan=False)] = 0.85

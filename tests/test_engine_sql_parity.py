@@ -30,7 +30,7 @@ from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.handoff_contract import OUTWARD_CONTRACT_VIEWS
 from bq_eval.finops.contract.capacity_export import (
     CAPACITY_EXPORT_SCHEMA_VERSION,
-    CapacityExportEnvelopeV1_1,
+    CapacityExportEnvelopeV1_2,
 )
 from bq_eval.finops.engine.chargeback_three_pool import (
     TrafficLane,
@@ -335,7 +335,7 @@ def test_outward_view_contract_mutation_fails_bootstrap_validation(tmp_path: Pat
     """Positive control: renaming any column on an outward contract view fails offline validation."""
     mut_sql = tmp_path / "sql"
     shutil.copytree(SQL_DIR, mut_sql)
-    cap_path = mut_sql / "finops" / "capacity_views.sql"
+    cap_path = mut_sql / "gold" / "outward" / "hub_capacity_and_governance.sql"
     cap_text = cap_path.read_text(encoding="utf-8")
     assert "AS pt_commitment_allowed" in cap_text
     cap_path.write_text(
@@ -349,7 +349,7 @@ def test_outward_view_contract_mutation_fails_bootstrap_validation(tmp_path: Pat
     )
     assert not report.passed
     assert any("v_app_risk_governance" in e and "drifted" in e for e in report.errors)
-    assert len(OUTWARD_CONTRACT_VIEWS) == 5
+    assert len(OUTWARD_CONTRACT_VIEWS) == 6
 
 
 @pytest.mark.unit
@@ -466,10 +466,13 @@ def test_capacity_export_warehouse_bigquery_backend_path_returns_typed_v1_1() ->
         max_hours=168,
     )
     env = build_capacity_export_envelope(args, query_runner=_mock_runner)
-    assert isinstance(env, CapacityExportEnvelopeV1_1)
+    assert isinstance(env, CapacityExportEnvelopeV1_2)
     assert env.schema_version == CAPACITY_EXPORT_SCHEMA_VERSION
     assert env.corpus_id == "bigquery:hub-prod-01.agent_eval"
     assert env.model == "gemini-3.8-flash"
+    assert set(env.residual_schedule_requests) == {"local"}
+    assert env.residual_schedule_requests["local"].source_region == "local"
+    assert env.three_pool_chargeback.rows[0].source_region == "local"
     assert len(env.burst_metrics_1m) == 1
     assert len(env.app_risk_governance) == 1
     assert len(env.lob_model_lifecycle) == 1

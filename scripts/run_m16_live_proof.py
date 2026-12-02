@@ -220,7 +220,7 @@ def verify_concurrent_quota_lock_live(project_id: str, dataset_id: str) -> dict[
         project_id, labels={"apphub_application_id": "cliff-benchmark-app"}
     )
     quota_sql = substitute_sql_parameters(
-        (REPO_ROOT / "sql" / "core" / "step3_daily_quota_guard.sql").read_text(encoding="utf-8"),
+        (REPO_ROOT / "sql" / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8"),
         project_id=project_id,
         dataset_id=dataset_id,
     )

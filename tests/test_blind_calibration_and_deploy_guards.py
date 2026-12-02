@@ -466,7 +466,7 @@ def _assert_shape3_standin_and_endpoint_overrides() -> None:
         argon_judge_endpoint="gemini-2.5-pro",
     )
     assert ep_report.passed
-    step2_models = [s for lbl, s in ep_stmts if lbl.startswith("core/step2_stateless_eval.sql#")][
+    step2_models = [s for lbl, s in ep_stmts if lbl.startswith("gold/regional/local_judges.sql#")][
         :2
     ]
     assert "endpoint = 'gemini-2.5-flash'" in step2_models[0]
@@ -749,7 +749,7 @@ def test_reauthorises_after_failed_batch() -> None:
             "CREATE EXTERNAL TABLE IF NOT EXISTS `demo-proj.silver_restricted.shape3_payloads` OPTIONS (uris=['gs://b/p/*'])",
         ),
         (
-            "core/gold_eval_gates.sql#1",
+            "gold/regional/eval_gates.sql#1",
             "CREATE OR REPLACE VIEW `demo-proj.agent_eval.v_broken` AS SELECT 1",
         ),
     ]

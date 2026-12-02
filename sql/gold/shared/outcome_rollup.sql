@@ -1,7 +1,7 @@
 -- Single Authoritative Region-Keyed Outcome Roll-Up Template (`ADR-033`, `ADR-048`, `ADR-054`, `ADR-056`).
 -- Scans `${OUTCOME_SLICES_RELATION}` and `${OUTCOME_TRACES_RELATION}` exactly once each so live,
 -- regional staged, and hub renderings execute cleanly within BigQuery's query-planning budget.
--- Mode-specific CPVO views live in `core/gold_hub_cpvo.sql` and `core/gold_regional_cpvo.sql`.
+-- Mode-specific CPVO views live in `sql/gold/hub/cpvo_views.sql` and `sql/gold/regional/cpvo_views.sql`.
 
 CREATE OR REPLACE VIEW `agent_eval.v_hub_outcome_rollup` AS
 WITH win_slices AS (

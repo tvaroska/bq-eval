@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Unpack
 
 from bq_eval.core.contract.sql_manifest import (
+    manifest_entries_for_mode,
     manifest_open_only_gold_paths,
     manifest_paths_for_mode,
 )
@@ -28,6 +29,7 @@ from bq_eval.deploy.engine.handoff_contract import (
     check_gold_hub_statement_safety,
     hub_relation_overrides,
     validate_handoff_contracts,
+    validate_manifest_invariants,
     validate_mode_dependency_closure,
     validate_outward_view_contracts,
 )
@@ -326,11 +328,12 @@ def render_bootstrap_statements(
         return ordered
 
     gold_cfg = cfg.model_copy(update={"hub_mode": cfg.mode == "gold-hub"})
-    for rel_name in manifest_paths_for_mode(cfg.mode, layer="gold"):
+    for entry in manifest_entries_for_mode(cfg.mode, layer="gold"):
+        rel_name = entry.path
         raw = (resolved_sql_dir / rel_name).read_text(encoding="utf-8")
-        if rel_name == "core/gold_outcome_rollup.sql":
+        if entry.variant_kind == "outcome_rollup":
             raw_variants = render_outcome_rollup_sql_variants(raw, cfg.mode)
-        elif rel_name == "core/gold_calibrated_summary.sql":
+        elif entry.variant_kind == "calibrated_summary":
             raw_variants = [
                 render_calibrated_summary_sql(raw, b) for b in summary_bindings_for_mode(cfg.mode)
             ]
@@ -468,6 +471,7 @@ def validate_bootstrap_offline(
         if vm is not None:
             views[vm.group(1)] = stmt
 
+    errors.extend(validate_manifest_invariants(resolved_sql_dir))
     errors.extend(validate_mode_dependency_closure(stmts, cfg))
 
     if cfg.mode == "gold-hub":

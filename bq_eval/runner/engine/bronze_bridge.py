@@ -15,7 +15,12 @@ from bq_eval.core.contract.otel import (
     TracePayloadRecord,
 )
 from bq_eval.core.contract.results import BqQueryCostRow
-from bq_eval.core.contract.sql_manifest import manifest_ci_only_paths, manifest_paths_for_mode
+from bq_eval.core.contract.sql_manifest import (
+    manifest_ci_only_paths,
+    manifest_entry_by_path,
+    manifest_paths_for_mode,
+)
+from bq_eval.core.engine.manifest_validator import validate_manifest_invariants
 from bq_eval.core.engine.resources import resolve_packaged_data
 from bq_eval.core.engine.sql_eval import (
     render_calibrated_summary_sql,
@@ -88,7 +93,18 @@ class _CachedWarehouseTemplate:
 
 _TEMPLATE_PARAMS: dict[str, str] = {"GOLD_LOOKBACK_HOURS": "87600"}
 _TEMPLATE_CACHE: dict[str, _CachedWarehouseTemplate] = {}
+_VALIDATED_SQL_DIRS: set[Path] = set()
 _TEMPLATE_LOCK = threading.Lock()
+
+
+def _ensure_manifest_validated(sql_dir: Path) -> None:
+    resolved = sql_dir.resolve()
+    if resolved in _VALIDATED_SQL_DIRS:
+        return
+    errs = validate_manifest_invariants(resolved)
+    if errs:
+        raise ValueError(f"Offline runner refused invalid SQL manifest: {'; '.join(errs)}")
+    _VALIDATED_SQL_DIRS.add(resolved)
 
 
 def _register_boot_sql_file(
@@ -98,12 +114,14 @@ def _register_boot_sql_file(
     *,
     mode: str = "gold",
 ) -> None:
-    if rel == "core/gold_outcome_rollup.sql":
+    entry = manifest_entry_by_path(rel)
+    variant_kind = entry.variant_kind if entry is not None else "none"
+    if variant_kind == "outcome_rollup":
         raw = (sql_dir / rel).read_text(encoding="utf-8")
         for variant in render_outcome_rollup_sql_variants(raw, mode):
             runner.register_sql(render_silver_sql(variant, _TEMPLATE_PARAMS))
         return
-    if rel == "core/gold_calibrated_summary.sql":
+    if variant_kind == "calibrated_summary":
         raw = (sql_dir / rel).read_text(encoding="utf-8")
         for binding in summary_bindings_for_mode(mode):
             runner.register_sql(
@@ -115,6 +133,7 @@ def _register_boot_sql_file(
 
 def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTemplate:
     sql_dir = Path(resolve_packaged_data("sql"))
+    _ensure_manifest_validated(sql_dir)
     template_fp = compute_sql_tree_fingerprint(sql_dir, boot_files, _TEMPLATE_PARAMS)
     disk_meta = load_warehouse_template_disk(template_fp)
     if disk_meta is not None:

@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import ast
 import csv
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from bq_eval.cli.app import build_parser
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.pricing import DEFAULT_MODEL_SKUS
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS
@@ -324,7 +329,8 @@ def test_receipts_recompute_from_spans_and_dry_run_manifest() -> None:
     assert manifest["checked"] > 0
     assert manifest["skipped"] > 0
     assert "silver/spans.sql" in manifest["per_file"]
-    assert "core/gold_cost_views.sql" in manifest["per_file"]
+    assert "gold/regional/cost_views.sql" in manifest["per_file"]
+    assert "gold/templates/gold_hub_transfer.sql.tpl" in manifest["sql_file_sha256"]
     assert "core/views.sql" not in manifest["per_file"]
 
 
@@ -333,7 +339,7 @@ def test_rubric_count_and_names_match_docs_csv_and_code() -> None:
     expected_count = len(CANONICAL_RUBRICS)
     assert expected_count == 8
 
-    with (REPO_ROOT / "sql" / "core" / "step2_rubrics.csv").open(
+    with (REPO_ROOT / "sql" / "gold" / "shared" / "rubrics.csv").open(
         "r", encoding="utf-8", newline=""
     ) as f:
         csv_rows = list(csv.DictReader(f))
@@ -372,9 +378,7 @@ def _derive_repo_counts() -> dict[str, int]:
         if p.name != "labels_registry.json"
     ]
     silver_sql_count = len(list((REPO_ROOT / "sql" / "silver").rglob("*.sql")))
-    gold_sql_count = len(list((REPO_ROOT / "sql" / "core").glob("*.sql"))) + len(
-        list((REPO_ROOT / "sql" / "finops").glob("*.sql"))
-    )
+    gold_sql_count = len(list((REPO_ROOT / "sql" / "gold").rglob("*.sql")))
     adr_nums = [
         int(n)
         for n in re.findall(
@@ -411,6 +415,58 @@ def _derive_repo_counts() -> dict[str, int]:
     }
 
 
+def _assert_live_receipt_and_proof(res_dir: Path, tmp_path: Path) -> None:
+    live_receipt = json.loads(
+        (res_dir / "m20_silver_gold_live_receipt.json").read_text(encoding="utf-8")
+    )
+    assert (
+        write_live_receipt.validate_live_receipt_payload(live_receipt, require_current_counts=True)
+        == []
+    )
+    if live_receipt.get("sql_changed_since_live_capture") is True:
+        forged_current = dict(live_receipt)
+        forged_current["sql_changed_since_live_capture"] = False
+        forged_errs = write_live_receipt.validate_live_receipt_payload(
+            forged_current, require_current_counts=True
+        )
+        assert any("sql_file_sha256 drifted" in err for err in forged_errs), forged_errs
+    two_proj = live_receipt["two_project_region_to_hub_live"]
+    assert two_proj["regional_eval_bootstrap"]["passed"] is True
+    assert two_proj["gold_hub_bootstrap"]["passed"] is True
+    assert two_proj["gold_hub_bootstrap"]["standin_tables"] == 0
+    assert two_proj["bq_same_location_transfer"]["committed"] is True
+    assert two_proj["gcs_bridge_transfer"]["committed"] is True
+    assert two_proj["summary_37col_parity"] is True
+    assert two_proj["cpvo_parity"] is True
+    assert two_proj["standalone_hub_finops_views_populated"] is True
+    merged = write_live_receipt.build_receipt_payload(
+        live_capture=live_receipt, commit_sha="deadbeef"
+    )
+    assert merged["git_commit_sha"] == "deadbeef"
+    assert merged["sql_changed_since_live_capture"] is False
+    merged_hashes = merged["sql_file_sha256"]
+    assert isinstance(merged_hashes, dict)
+    assert "gold/templates/gold_hub_transfer.sql.tpl" in merged_hashes
+    tmp_receipt = tmp_path / "live_receipt.json"
+    tmp_sums = tmp_path / "SHA256SUMS"
+    tmp_sums.write_text("", encoding="utf-8")
+    digest = write_live_receipt.write_receipt_and_checksums(
+        merged, receipt_path=tmp_receipt, sha256sums_path=tmp_sums
+    )
+    assert f"{digest}  live_receipt.json" in tmp_sums.read_text(encoding="utf-8")
+
+    proof = json.loads((res_dir / "m16_live_cloud_proof.json").read_text(encoding="utf-8"))
+    anon_sha = hashlib.sha256(
+        (res_dir / "m16_anonymized_traces_100.jsonl").read_bytes()
+    ).hexdigest()
+    assert proof["apphub_fleet_export"]["traces_sha256"] == anon_sha
+    assert proof["unconfounded_context_cliff"]["short_arm_count"] == 30
+    assert proof["unconfounded_context_cliff"]["long_arm_count"] == 30
+    assert proof["unconfounded_context_cliff"]["cost_multiplier"] > 200.0
+    assert proof["s5_concurrent_quota_lock"]["zero_overspend"] is True
+    assert proof["s15_views_and_job_costs"]["deployed_view_count"] >= 37
+
+
 def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) -> None:
     """`T-22`: Derive and pin published figures in `README.md`, `AGENTS.md`, and live receipts."""
     collected = _collect_pytest_count()
@@ -444,44 +500,71 @@ def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) ->
     assert f"`ADR-001` through `ADR-{counts['max_adr']:03d}`" in agents_md
     assert counts["tf_runs"] >= 12
 
-    # Pin recomputable counts in m20_silver_gold_live_receipt.json and exercise committed receipt writer (`T-22`).
-    res_dir = REPO_ROOT / "benchmarks" / "results"
-    live_receipt = json.loads(
-        (res_dir / "m20_silver_gold_live_receipt.json").read_text(encoding="utf-8")
-    )
-    assert (
-        write_live_receipt.validate_live_receipt_payload(live_receipt, require_current_counts=True)
-        == []
-    )
-    two_proj = live_receipt["two_project_region_to_hub_live"]
-    assert two_proj["regional_eval_bootstrap"]["passed"] is True
-    assert two_proj["gold_hub_bootstrap"]["passed"] is True
-    assert two_proj["gold_hub_bootstrap"]["standin_tables"] == 0
-    assert two_proj["bq_same_location_transfer"]["committed"] is True
-    assert two_proj["gcs_bridge_transfer"]["committed"] is True
-    assert two_proj["summary_37col_parity"] is True
-    assert two_proj["cpvo_parity"] is True
-    assert two_proj["standalone_hub_finops_views_populated"] is True
-    merged = write_live_receipt.build_receipt_payload(
-        live_capture=live_receipt, commit_sha="deadbeef"
-    )
-    assert merged["git_commit_sha"] == "deadbeef"
-    tmp_receipt = tmp_path / "live_receipt.json"
-    tmp_sums = tmp_path / "SHA256SUMS"
-    tmp_sums.write_text("", encoding="utf-8")
-    digest = write_live_receipt.write_receipt_and_checksums(
-        merged, receipt_path=tmp_receipt, sha256sums_path=tmp_sums
-    )
-    assert f"{digest}  live_receipt.json" in tmp_sums.read_text(encoding="utf-8")
+    _assert_live_receipt_and_proof(REPO_ROOT / "benchmarks" / "results", tmp_path)
 
-    # Pin m16_live_cloud_proof.json invariants.
-    proof = json.loads((res_dir / "m16_live_cloud_proof.json").read_text(encoding="utf-8"))
-    anon_sha = hashlib.sha256(
-        (res_dir / "m16_anonymized_traces_100.jsonl").read_bytes()
-    ).hexdigest()
-    assert proof["apphub_fleet_export"]["traces_sha256"] == anon_sha
-    assert proof["unconfounded_context_cliff"]["short_arm_count"] == 30
-    assert proof["unconfounded_context_cliff"]["long_arm_count"] == 30
-    assert proof["unconfounded_context_cliff"]["cost_multiplier"] > 200.0
-    assert proof["s5_concurrent_quota_lock"]["zero_overspend"] is True
-    assert proof["s15_views_and_job_costs"]["deployed_view_count"] >= 37
+
+def _extract_path_div_parts(node: ast.AST) -> list[str] | None:
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _extract_path_div_parts(node.left)
+        if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
+            return [*(left or []), node.right.value]
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    return []
+
+
+def _extract_cli_invocations(md_text: str) -> list[list[str]]:
+    cmds: list[list[str]] = []
+    for block in re.findall(r"```(?:bash|sh)\n([\s\S]*?)```", md_text):
+        joined = re.sub(r"\\\n\s*", " ", block)
+        for raw_line in joined.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            for prefix in ("uv run bq-eval ", "bq-eval "):
+                if line.startswith(prefix):
+                    rest = re.sub(r"<[^>]+>", "placeholder-value", line[len(prefix) :])
+                    # Drop shell redirection/pipes if any appear at the end of a docs command.
+                    rest = rest.split(" | ", 1)[0].split(" > ", 1)[0]
+                    cmds.append(shlex.split(rest))
+                    break
+    return cmds
+
+
+def _find_missing_script_sql_paths() -> list[str]:
+    sql_lit_re = re.compile(r"sql/[A-Za-z0-9_./-]+\.(?:sql|tpl|json|csv)")
+    missing: list[str] = []
+    for py_path in sorted((REPO_ROOT / "scripts").glob("*.py")):
+        src = py_path.read_text(encoding="utf-8")
+        missing.extend(
+            f"{py_path.name}: {match}"
+            for match in sql_lit_re.findall(src)
+            if "*" not in match and not (REPO_ROOT / match).is_file()
+        )
+        for node in ast.walk(ast.parse(src, filename=str(py_path))):
+            if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
+                continue
+            parts = _extract_path_div_parts(node)
+            if parts and "sql" in parts and parts[-1].endswith((".sql", ".tpl", ".json", ".csv")):
+                rel = Path(*parts[parts.index("sql") :])
+                if not (REPO_ROOT / rel).is_file():
+                    missing.append(f"{py_path.name}: {rel.as_posix()}")
+    return missing
+
+
+@pytest.mark.unit
+def test_scripts_sql_paths_and_runbook_cli_commands_are_valid() -> None:
+    """Every `sql/...` path in `scripts/*.py` exists on disk and every runbook `bq-eval` CLI command parses cleanly."""
+    missing_paths = _find_missing_script_sql_paths()
+    assert not missing_paths, f"Broken SQL paths in scripts/: {missing_paths}"
+
+    parser = build_parser()
+    for doc_rel in ("design/operations.md", "README.md"):
+        invocations = _extract_cli_invocations((REPO_ROOT / doc_rel).read_text(encoding="utf-8"))
+        assert invocations, f"Expected at least one bq-eval CLI command in {doc_rel}"
+        for argv in invocations:
+            try:
+                parser.parse_args(argv)
+            except SystemExit as exc:
+                pytest.fail(f"{doc_rel}: bq-eval CLI command failed to parse: {argv!r} ({exc})")

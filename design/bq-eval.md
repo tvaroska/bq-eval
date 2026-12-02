@@ -2,6 +2,8 @@
 type: root
 down:
   - "layers.md"
+  - "operations.md"
+  - "adr-archive.md"
 tags: [bq-eval]
 ---
 
@@ -13,4 +15,4 @@ tags: [bq-eval]
 
 **How it works.** Three layers across per-region perimeters and consolidated regional Gold Hubs. Bronze is the telemetry (Traces and Events), left in place where agents and inline gateways run. Silver is the core: SQL in BigQuery that normalizes every accepted telemetry shape into neutral Open Metrics and local Restricted Data with zero prices or pass flags. Inside each regional perimeter (`--mode regional-eval`), deterministic SQL gates, sampled local judges, and blind human SME reviews inspect Restricted Data locally so raw prompts and PII never cross borders; consolidated regional BigQuery Gold Hubs (`--mode gold-hub`, or co-located `--mode gold`) join text-free scores, Open Metrics, and Cloud Rates for calibrated fleet SLAs, 3-pool `FOCUS 1.2` chargeback, and Cost per Verified Outcome. See [layers](layers.md).
 
-**What is in these notes.** The requirements are in [specs/](../specs/layers.md). These notes describe how the design meets them. Version-pinned out-of-the-box Bronze configs live in [presets/](../presets/README.md), complete end-to-end use cases live in [examples/](../examples/README.md), and empirical live-verification boundaries live in [open-questions.md](../specs/open-questions.md).
+**What is in these notes.** The requirements are in [specs/](../specs/layers.md). These notes describe how the design meets them, including day-1 deployment and triage in [operations](operations.md). Version-pinned out-of-the-box Bronze configs live in [presets/](../presets/README.md), complete end-to-end use cases live in [examples/](../examples/README.md), and empirical live-verification boundaries live in [open-questions.md](../specs/open-questions.md).

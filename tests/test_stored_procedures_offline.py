@@ -100,9 +100,9 @@ def _seed_proc_warehouse(runner: OfflineSqlRunner, app_id: str) -> None:
 def test_procedure_bodies_parse_with_sqlglot() -> None:
     """`T-21`: `parse_bigquery_sql` parses every inner SQL statement across all 3 stored-procedure files."""
     for rel in (
-        "core/gold_staging_open.sql",
-        "core/gold_staging_restricted.sql",
-        "core/step3_daily_quota_guard.sql",
+        "gold/regional/staging_open.sql",
+        "gold/regional/staging_restricted.sql",
+        "gold/regional/quota_guard.sql",
     ):
         stmts = parse_bigquery_sql((SQL_DIR / rel).read_text(encoding="utf-8"), label=rel)
         assert len(stmts) >= 5
@@ -591,8 +591,8 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             "UPDATE agent_eval__rubrics "
             "SET rubric_prompt = 'STALE_PROMPT' WHERE rubric_id = 'groundedness_4pt_v1'"
         )
-        pricing_sql = (SQL_DIR / "core" / "pricing_seed.sql").read_text(encoding="utf-8")
-        rubrics_sql = (SQL_DIR / "core" / "gold_rubrics.sql").read_text(encoding="utf-8")
+        pricing_sql = (SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text(encoding="utf-8")
+        rubrics_sql = (SQL_DIR / "gold" / "shared" / "rubrics_seed.sql").read_text(encoding="utf-8")
         runner.register_sql(pricing_sql)
         runner.register_sql(rubrics_sql)
         price_row = runner.query(

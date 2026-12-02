@@ -22,7 +22,7 @@ flowchart LR
 |---|---|---|
 | Agent & Batch adapters | [`adk-2.14`](../../presets/agents/README.md), [`langgraph`](../../presets/agents/README.md), or Batch API Bronze Adapter ([use-cases/document-extraction.md](../../specs/use-cases/document-extraction.md)) | Emit `bq_eval.document.page_count`, `bq_eval.document.bytes`, `bq_eval.attachment_sha256`, `bq_eval.serving_tier` (`FLEX` or off-peak PT), `bq_eval.model_confidence`, `bq_eval.cascade_tier` (`primary \| escalation`), `bq_eval.escalation_reason` (`failure \| low_confidence`), and optional `outcome.parent_id` for downstream track chaining. |
 | Large payloads | [`bq_eval/upload/engine/hook.py`](../../bq_eval/upload/engine/hook.py) & Shape 3 ([shapes.md](../../specs/shapes.md)) | Persist prompts, schemas, and extracted JSON outputs in Hive-partitioned (`dt=YYYY-MM-DD/hr=HH/`) BigLake storage without copying PDFs; reference input files via `media_uris`. |
-| Model catalog & tiers | [`sql/core/pricing_seed.sql`](../../sql/core/pricing_seed.sql) | Include long-context SKU thresholds (`200,000` tokens on `input + cache_read`) and `0.5x` `flex_paygo_multiplier` pricing. |
+| Model catalog & tiers | [`sql/gold/shared/pricing_seed.sql`](../../sql/gold/shared/pricing_seed.sql) | Include long-context SKU thresholds (`200,000` tokens on `input + cache_read`) and `0.5x` `flex_paygo_multiplier` pricing. |
 
 ## 3. Silver Tables Read
 
@@ -31,8 +31,8 @@ flowchart LR
 
 ## 4. Gold Add-On Pipeline & Key Checks
 
-- **`> 200K` cliff & `FLEX` pricing ([`gold_cost_views.sql`](../../sql/core/gold_cost_views.sql)):** `gold_call_costs` triggers long-context multipliers (`2.0x` input / `7.5x` burndown output above `200,000` on `input_tokens + cache_read_tokens`) per attempt and applies the `0.5x` `FLEX` factor; `m16_live_cloud_proof.json` verified a `200.58x` unconfounded cliff jump live on BigQuery (`gemini-3.8-flash`).
-- **Domain rubrics & paired trials ([`step2_rubrics.csv`](../../sql/core/step2_rubrics.csv), [`summary_views.sql`](../../sql/core/summary_views.sql)):** Includes `kyc_policy_compliance_4pt_v1`, `rfp_quote_completeness_4pt_v1`, `contradiction_grounding_4pt_v1`, and `escalation_policy_4pt_v1`, plus `case_id` pairing for cheaper-model trials.
+- **`> 200K` cliff & `FLEX` pricing ([`cost_views.sql`](../../sql/gold/regional/cost_views.sql)):** `gold_call_costs` triggers long-context multipliers (`2.0x` input / `7.5x` burndown output above `200,000` on `input_tokens + cache_read_tokens`) per attempt and applies the `0.5x` `FLEX` factor; `m16_live_cloud_proof.json` verified a `200.58x` unconfounded cliff jump live on BigQuery (`gemini-3.8-flash`).
+- **Domain rubrics & paired trials ([`rubrics.csv`](../../sql/gold/shared/rubrics.csv), [`outcome_adapters.sql`](../../sql/gold/regional/outcome_adapters.sql)):** Includes `kyc_policy_compliance_4pt_v1`, `rfp_quote_completeness_4pt_v1`, `contradiction_grounding_4pt_v1`, and `escalation_policy_4pt_v1`, plus `case_id` pairing for cheaper-model trials.
 
 ## 5. Current Implementation Status vs. Target Walkthrough
 

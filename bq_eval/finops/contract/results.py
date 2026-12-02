@@ -86,6 +86,7 @@ class HourlyBurndownExportRow(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    source_region: str = Field(default="local", min_length=1)
     usage_hour: str
     timestamp: str
     apphub_application_id: str

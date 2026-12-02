@@ -217,6 +217,7 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
     reserved_pt_fixed_cost_usd: float,
     paygo_spillover_usd_per_1m_by_app: Mapping[str, float] | float = 0.15,
     *,
+    source_region: str = "local",
     platform_owner_id: str = "platform-shared-reservation",
     platform_cost_center: str = "CC-PLATFORM-IDLE",
 ) -> ThreePoolChargebackSummary:
@@ -248,6 +249,7 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
 
     rows = [
         ThreePoolFocusRow(
+            source_region=source_region,
             apphub_application_id=app_id,
             cost_center=app_cost_centers.get(app_id, "UNASSIGNED"),
             traffic_lane=lane,
@@ -268,6 +270,7 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
     if ledger.idle_usd > 0.0:
         rows.append(
             ThreePoolFocusRow(
+                source_region=source_region,
                 apphub_application_id=platform_owner_id,
                 cost_center=platform_cost_center,
                 traffic_lane="platform_idle",
@@ -330,13 +333,15 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
     *,
     model: str,
     provisioned_gsus: int,
+    source_region: str | None = None,
+    grid: Sequence[datetime] | None = None,
     safety_headroom_ratio: float = 0.85,
     deadline_jobs: Sequence[CapacityDeadlineJobPayload] = (),
     evergreen_backfill_tokens: float = 0.0,
     paygo_per_1m_burndown_tokens_usd: float = 0.50,
     max_hours: int = 168,
 ) -> CapacityResidualSchedulePayload:
-    """Export an off-peak PT valley scavenging payload matching `capacity` `ResidualScheduleRequest`."""
+    """Export one region's off-peak PT valley scavenging payload (never pools across regions)."""
     if not hourly_rows:
         raise ValueError("hourly_rows must be non-empty.")
     if not (0.1 < safety_headroom_ratio <= 1.0):
@@ -344,10 +349,14 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
 
     revenue_by_hour: dict[datetime, float] = {}
     matched_raw_hours: list[str] = []
+    matched_regions: set[str] = set()
     inferred_evergreen = 0.0
     for row in hourly_rows:
         if row.model_name != model and row.model != model:
             continue
+        if source_region is not None and row.source_region != source_region:
+            continue
+        matched_regions.add(row.source_region)
         raw_hour = row.timestamp or row.usage_hour
         hour_dt = parse_utc_hour(raw_hour)
         matched_raw_hours.append(raw_hour)
@@ -359,15 +368,27 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
             inferred_evergreen += row.weighted_burndown_tokens
 
     if not matched_raw_hours:
-        raise ValueError(f"No hourly burndown rows matched model {model!r}.")
-
-    grid = contiguous_utc_hours(matched_raw_hours, max_hours=max_hours)
-    ordered_tpm = tuple(round(revenue_by_hour.get(h, 0.0), 2) for h in grid)
+        region_hint = f" in region {source_region!r}" if source_region is not None else ""
+        raise ValueError(f"No hourly burndown rows matched model {model!r}{region_hint}.")
+    if source_region is None and len(matched_regions) > 1:
+        raise ValueError(
+            f"Cannot pool multiple source_regions ({sorted(matched_regions)}) into one "
+            "CapacityResidualSchedulePayload; pass source_region or use "
+            "build_regional_capacity_residual_schedule_requests."
+        )
+    resolved_region = source_region or next(iter(matched_regions))
+    effective_grid = (
+        tuple(grid)
+        if grid is not None
+        else contiguous_utc_hours(matched_raw_hours, max_hours=max_hours)
+    )
+    ordered_tpm = tuple(round(revenue_by_hour.get(h, 0.0), 2) for h in effective_grid)
     effective_backfill = (
         evergreen_backfill_tokens if evergreen_backfill_tokens > 0.0 else inferred_evergreen
     )
 
     return CapacityResidualSchedulePayload(
+        source_region=resolved_region,
         model=model,
         provisioned_gsus=provisioned_gsus,
         safety_headroom_ratio=safety_headroom_ratio,
@@ -376,3 +397,38 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
         evergreen_backfill_tokens=effective_backfill,
         paygo_per_1m_burndown_tokens_usd=paygo_per_1m_burndown_tokens_usd,
     )
+
+
+def build_regional_capacity_residual_schedule_requests(  # noqa: PLR0913
+    hourly_rows: Sequence[HourlyBurndownExportRow],
+    *,
+    model: str,
+    provisioned_gsus: int,
+    grid: Sequence[datetime] | None = None,
+    safety_headroom_ratio: float = 0.85,
+    deadline_jobs: Sequence[CapacityDeadlineJobPayload] = (),
+    evergreen_backfill_tokens: float = 0.0,
+    paygo_per_1m_burndown_tokens_usd: float = 0.50,
+    max_hours: int = 168,
+) -> dict[str, CapacityResidualSchedulePayload]:
+    """Build one isolated `CapacityResidualSchedulePayload` per `source_region` matching `model`."""
+    regions = sorted(
+        {row.source_region for row in hourly_rows if row.model_name == model or row.model == model}
+    )
+    if not regions:
+        raise ValueError(f"No hourly burndown rows matched model {model!r}.")
+    return {
+        region: build_capacity_residual_schedule_request(
+            hourly_rows,
+            model=model,
+            provisioned_gsus=provisioned_gsus,
+            source_region=region,
+            grid=grid,
+            safety_headroom_ratio=safety_headroom_ratio,
+            deadline_jobs=deadline_jobs,
+            evergreen_backfill_tokens=evergreen_backfill_tokens,
+            paygo_per_1m_burndown_tokens_usd=paygo_per_1m_burndown_tokens_usd,
+            max_hours=max_hours,
+        )
+        for region in regions
+    }

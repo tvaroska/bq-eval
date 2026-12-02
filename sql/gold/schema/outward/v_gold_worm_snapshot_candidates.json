@@ -1,4 +1,5 @@
 [
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Originating deployment region identifier stamped onto immutable WORM candidates."},
   {"name": "snapshot_id", "type": "STRING", "mode": "REQUIRED", "description": "Deterministic WORM audit snapshot identifier prefixed with worm:trace_id."},
   {"name": "snapshot_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when the WORM candidate snapshot row was produced."},
   {"name": "trace_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluated W3C trace identifier for the audited turn."},

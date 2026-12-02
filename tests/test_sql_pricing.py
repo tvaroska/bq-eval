@@ -15,7 +15,7 @@ from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans
 
 def test_pricing_empty_catalog_fallback_suffix_stripping_and_ddl_seed() -> None:
     """`v_trace_waterfall` with an empty catalog prices Argon/suffixed Argon at $0.175 and marks unknown NULL."""
-    seed_text = (SQL_DIR / "core" / "pricing_seed.sql").read_text(encoding="utf-8")
+    seed_text = (SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text(encoding="utf-8")
     assert "MERGE INTO `agent_eval.model_pricing_catalog`" in seed_text
     for sku in (
         "gemini-3.5-flash-lite",
@@ -114,7 +114,7 @@ def test_sql_pricing_constants_match_python_default_model_skus() -> None:
     ]
     assert cost_defs == ["bq_eval/core/engine/cost.py"]
 
-    seed_text = (SQL_DIR / "core" / "pricing_seed.sql").read_text(encoding="utf-8")
+    seed_text = (SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text(encoding="utf-8")
     merge_section = seed_text.split("MERGE INTO `agent_eval.model_pricing_catalog`", maxsplit=1)[1]
     select_sku_re = re.compile(
         r"SELECT\s+'([^']+)'(?:\s+AS\s+model_name)?,\s*"

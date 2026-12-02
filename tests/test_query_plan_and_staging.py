@@ -24,7 +24,7 @@ from bq_eval.runner.engine.silver_udfs import render_silver_sql
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans, seed_sme_confusion
 
 SILVER_DIR = SQL_DIR / "silver"
-CORE_DIR = SQL_DIR / "core"
+GOLD_DIR = SQL_DIR / "gold"
 
 
 def _extract_short_name(raw: str) -> tuple[str, str]:
@@ -157,35 +157,37 @@ def test_silver_base_scan_budget_under_ten() -> None:
 
 def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
     """Verify OOM fix, deduplicated pricing/events joins, workflow clustering, Shape-3 options & Gold TVFs."""
-    summary_sql = (CORE_DIR / "summary_views.sql").read_text(encoding="utf-8")
+    summary_sql = (GOLD_DIR / "regional" / "outcome_adapters.sql").read_text(encoding="utf-8")
     assert not re.search(r"STRING_AGG\([^)]*\)\s*OVER\s*\(\s*\)", summary_sql, re.IGNORECASE)
 
-    cost_sql = (CORE_DIR / "gold_cost_views.sql").read_text(encoding="utf-8")
+    cost_sql = (GOLD_DIR / "regional" / "cost_views.sql").read_text(encoding="utf-8")
     gcc_body = cost_sql.split("CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_waterfall`")[
         0
     ]
     assert gcc_body.count("v_default_model_pricing") == 1
 
-    gates_sql = (CORE_DIR / "gold_eval_gates.sql").read_text(encoding="utf-8")
+    gates_sql = (GOLD_DIR / "regional" / "eval_gates.sql").read_text(encoding="utf-8")
     tse_body = gates_sql.split(
         "CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_sql_evaluation`"
     )[1].split("CREATE OR REPLACE VIEW `agent_eval.v_trace_sql_evaluation`")[0]
     assert tse_body.count("${SILVER_RESTRICTED_DATASET}.events`(") == 1
     assert "CREATE OR REPLACE VIEW `agent_eval.v_outcomes`" not in gates_sql
-    cpvo_sql = (CORE_DIR / "gold_regional_cpvo.sql").read_text(encoding="utf-8")
+    cpvo_sql = (GOLD_DIR / "regional" / "cpvo_views.sql").read_text(encoding="utf-8")
     v_outcomes_body = cpvo_sql.split("CREATE OR REPLACE VIEW `agent_eval.v_outcomes`")[1].split(
         "CREATE OR REPLACE VIEW `agent_eval.v_skill_lineage_roi`"
     )[0]
     assert "agent_eval.v_live_outcome_rollup" in v_outcomes_body
     rollup_sql = "\n".join(
         line
-        for line in (CORE_DIR / "gold_outcome_rollup.sql").read_text(encoding="utf-8").splitlines()
+        for line in (GOLD_DIR / "shared" / "outcome_rollup.sql")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if not line.lstrip().startswith("--")
     )
     assert rollup_sql.count("${OUTCOME_TRACES_RELATION}") == 1
     summary_tpl_sql = "\n".join(
         line
-        for line in (CORE_DIR / "gold_calibrated_summary.sql")
+        for line in (GOLD_DIR / "shared" / "calibrated_summary.sql")
         .read_text(encoding="utf-8")
         .splitlines()
         if not line.lstrip().startswith("--")
@@ -241,7 +243,7 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
 
 def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
     """Open staged tables carry zero JSON columns; restricted 2-hop staging prevents UC4 cross-tenant leaks."""
-    open_sql = (CORE_DIR / "gold_staging_open.sql").read_text(encoding="utf-8")
+    open_sql = (GOLD_DIR / "regional" / "staging_open.sql").read_text(encoding="utf-8")
     for table_name in ("gold_staged_open_waterfall", "gold_staged_open_kpi"):
         m = re.search(
             rf"CREATE TABLE IF NOT EXISTS `agent_eval\.{table_name}`\s*\((.*?)\)\s*PARTITION BY",
@@ -483,8 +485,11 @@ def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
 
 
 def test_repo_root_reference_keeps_summary_under_cap() -> None:
-    """Guard `sql/core/summary_views.sql` stays compact after OOM fix."""
-    assert (REPO_ROOT / "sql" / "core" / "summary_views.sql").stat().st_size <= 35_000
+    """Guard `sql/gold/regional/outcome_adapters.sql` and `eval_gates.sql` stay compact."""
+    assert (
+        REPO_ROOT / "sql" / "gold" / "regional" / "outcome_adapters.sql"
+    ).stat().st_size <= 35_000
+    assert (REPO_ROOT / "sql" / "gold" / "regional" / "eval_gates.sql").stat().st_size <= 35_000
 
 
 def test_staged_matches_live() -> None:

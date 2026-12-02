@@ -227,26 +227,36 @@ def test_demo_loadgen_sql_and_jsonl_emit_bronze_and_wire_columns(tmp_path: Path)
 
 
 def test_step2_stateless_sql_safe_deploy_and_reachable_error_tail() -> None:
-    """`step2_stateless_eval.sql` has zero uncommented live-billing SELECTs and reachable error-tail branch."""
-    step2_text = (SQL_DIR / "core" / "step2_stateless_eval.sql").read_text(encoding="utf-8")
-    stmts = parse_bigquery_sql(step2_text, "step2_stateless_eval.sql")
+    """`gold/regional/local_judges.sql` has zero uncommented live-billing SELECTs and drops dead example views."""
+    step2_text = (SQL_DIR / "gold" / "regional" / "local_judges.sql").read_text(encoding="utf-8")
+    stmts = parse_bigquery_sql(step2_text, "gold/regional/local_judges.sql")
     for stmt in stmts:
         if isinstance(stmt, exp.Select):
             raw = stmt.sql(dialect="bigquery", comments=False).upper()
             assert "AI.GENERATE_TABLE" not in raw
 
     views = _extract_view_definitions()
-    canary_err_sql = views["agent_eval.v_step2_5_example_last_1h_canary_and_errors"][0][1]
-    assert "NOT step1_pass" not in canary_err_sql
-    assert "v_step2_trace_rubric_prompts" in canary_err_sql
-    assert "tail_class IN ('LOOP_OR_ERROR_TAIL', 'HEALTHY_SLOW')" in canary_err_sql
+    for removed in (
+        "agent_eval.v_step2_example_single_trace",
+        "agent_eval.v_step2_example_5pct_slice",
+        "agent_eval.v_step2_5_example_5pct_slice",
+        "agent_eval.v_step2_5_example_last_1h_canary_and_errors",
+    ):
+        assert removed not in views
+    assert "agent_eval.v_step2_trace_rubric_prompts" in views
+    assert "agent_eval.v_step2_guardrail_fp_fn_candidates" in views
     all_prompts_sql = views["agent_eval.v_step2_all_trace_rubric_prompts"][0][1]
     assert not re.search(r"WHERE\s+.*step1_pass\s*=\s*TRUE", all_prompts_sql, re.IGNORECASE)
 
 
 def test_gold_cost_views_strict_open_isolation_and_splitter() -> None:
-    """`gold_cost_views.sql` & `capacity_views.sql` never touch restricted/Bronze tables; splitter handles comments."""
-    for rel in ("core/gold_cost_views.sql", "finops/capacity_views.sql"):
+    """Open-only Gold cost & capacity views never touch restricted/Bronze tables; splitter handles comments."""
+    for rel in (
+        "gold/regional/cost_views.sql",
+        "gold/shared/cost_views.sql",
+        "gold/hub/finops_monitoring.sql",
+        "gold/outward/hub_capacity_and_governance.sql",
+    ):
         sql_text = (SQL_DIR / rel).read_text(encoding="utf-8")
         for forbidden in (
             "silver_restricted",

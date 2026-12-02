@@ -74,7 +74,7 @@ def _extract_selected_candidates_query(  # noqa: PLR0913
 
 def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
     """`v_step2_daily_quota_status` ignores extra config rows, retains billed retries, and trips on Engine B."""
-    quota_path = SQL_DIR / "core" / "step3_daily_quota_guard.sql"
+    quota_path = SQL_DIR / "gold" / "regional" / "quota_guard.sql"
     quota_sql = quota_path.read_text(encoding="utf-8")
     assert "CREATE OR REPLACE PROCEDURE `agent_eval.run_daily_quota_guarded_judge`" in quota_sql
     assert "app_cumulative_tokens <= app_remaining_today" in quota_sql
@@ -227,7 +227,7 @@ def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
 
 def test_quota_reservation_check_executes() -> None:
     """`SET v_quota_exceeded` executes cleanly on under-cap/over-cap batches and excludes `ERROR` spans (`S-18`)."""
-    quota_sql = (SQL_DIR / "core" / "step3_daily_quota_guard.sql").read_text(encoding="utf-8")
+    quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     for sql_file in sorted(SQL_DIR.rglob("*.sql")):
         assert "SELEC " not in sql_file.read_text(encoding="utf-8")
 
@@ -370,7 +370,7 @@ def test_quota_reservation_check_executes() -> None:
 
 def test_rejected_judge_rows_stay_in_burn_and_dedup() -> None:
     """`judge_status = 'REJECTED'` rows burn quota, block re-selection, and stay out of pass rates (`S-19`)."""
-    quota_sql = (SQL_DIR / "core" / "step3_daily_quota_guard.sql").read_text(encoding="utf-8")
+    quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     base = datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
     spans = [
         make_span("tr-s19-scored", "sp-s19-1", app_id="app-s19", base_time=base),
@@ -459,7 +459,7 @@ def test_rejected_judge_rows_stay_in_burn_and_dedup() -> None:
 
 def test_quota_procedure_exit_reasons_and_date_pin() -> None:
     """Procedure raises on unknown rubric, logs 5 exit reasons, pins one UTC date, and drops `reserved_tokens` (`S-23`, `S-26`)."""
-    quota_sql = (SQL_DIR / "core" / "step3_daily_quota_guard.sql").read_text(encoding="utf-8")
+    quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     proc_body = quota_sql.split("CREATE OR REPLACE PROCEDURE", maxsplit=1)[1]
 
     assert "RAISE USING MESSAGE = CONCAT('Unknown p_rubric_id in agent_eval.rubrics: '" in proc_body
@@ -498,7 +498,7 @@ def test_quota_procedure_exit_reasons_and_date_pin() -> None:
 
 def _assert_quota_views_and_procedure_sql_guards() -> None:
     """Guard `FAILED_BILLED`, exact cap boundary, and procedure candidate-selection SQL."""
-    quota_path = SQL_DIR / "core" / "step3_daily_quota_guard.sql"
+    quota_path = SQL_DIR / "gold" / "regional" / "quota_guard.sql"
     quota_text = quota_path.read_text(encoding="utf-8")
     assert "IF COALESCE(v_quota_exceeded, TRUE) THEN" in quota_text
     assert "UNNEST(v_app_batches)" in quota_text
@@ -666,10 +666,10 @@ def _assert_quota_views_and_procedure_sql_guards() -> None:
 
 def test_s36_quota_stratum_tail_and_example_view() -> None:
     """`S-36`: Per-row `sampling_stratum` labels, 100% tail capture at 0% canary, safe fingerprint modulo, no Rule-0 failures in example view."""
-    quota_sql = (SQL_DIR / "core" / "step3_daily_quota_guard.sql").read_text(encoding="utf-8")
+    quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     assert "@sample_stratum" not in quota_sql
     assert "MOD(ABS(FARM_FINGERPRINT" not in quota_sql
-    step2_sql = (SQL_DIR / "core" / "step2_stateless_eval.sql").read_text(encoding="utf-8")
+    step2_sql = (SQL_DIR / "gold" / "regional" / "local_judges.sql").read_text(encoding="utf-8")
     assert "MOD(ABS(FARM_FINGERPRINT" not in step2_sql
 
     base = datetime(2026, 11, 21, 11, 30, 0, tzinfo=UTC)
@@ -710,15 +710,14 @@ def test_s36_quota_stratum_tail_and_example_view() -> None:
         current_date_utc="2026-11-21",
         current_timestamp_utc="2026-11-21T12:00:00+00:00",
     ) as runner:
-        ex_rows = {
-            str(r["trace_id"]): str(r["sampling_reason"])
+        prompt_tids = {
+            str(r["trace_id"])
             for r in runner.query(
-                "SELECT trace_id, sampling_reason "
-                "FROM `agent_eval.v_step2_5_example_last_1h_canary_and_errors`"
+                "SELECT DISTINCT trace_id FROM `agent_eval.v_step2_trace_rubric_prompts`"
             ).rows
         }
-        assert "tr-s36-r0fail" not in ex_rows
-        assert ex_rows.get("tr-s36-slow") == "ERROR_OR_SLA_TAIL_100PCT"
+        assert "tr-s36-r0fail" not in prompt_tids
+        assert "tr-s36-slow" in prompt_tids
 
         cand0 = {
             str(r["trace_id"]): str(r["sampling_stratum"])
