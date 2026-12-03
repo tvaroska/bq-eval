@@ -41,24 +41,9 @@ def register_transfer_handoff_subparser(
     p.add_argument("--source-project", required=True, help="Regional GCP project ID.")
     p.add_argument("--hub-project", required=True, help="Gold Hub GCP project ID.")
     p.add_argument(
-        "--source-gold-dataset",
-        default="agent_eval",
-        help="Regional Gold dataset (default: agent_eval).",
-    )
-    p.add_argument(
         "--source-handoff-dataset",
         default="agent_eval_handoff",
-        help="Regional hand-off dataset (default: agent_eval_handoff).",
-    )
-    p.add_argument(
-        "--source-silver-ref-dataset",
-        default="silver_ref",
-        help="Regional Silver reference dataset (default: silver_ref).",
-    )
-    p.add_argument(
-        "--source-silver-open-dataset",
-        default="silver_open",
-        help="Regional Silver open dataset (default: silver_open).",
+        help="Regional hand-off dataset, the only regional dataset the transfer reads (default: agent_eval_handoff).",
     )
     p.add_argument(
         "--hub-handoff-dataset",
@@ -203,10 +188,7 @@ def run_transfer_handoff_command(args: argparse.Namespace) -> int:
         to_time=args.to_time,
         source_project=args.source_project,
         hub_project=args.hub_project,
-        source_gold_dataset=args.source_gold_dataset,
         source_handoff_dataset=args.source_handoff_dataset,
-        source_silver_ref_dataset=getattr(args, "source_silver_ref_dataset", "silver_ref"),
-        source_silver_open_dataset=getattr(args, "source_silver_open_dataset", "silver_open"),
         hub_handoff_dataset=args.hub_handoff_dataset,
         active_window_hours=getattr(args, "active_window_hours", 720),
         transport=cast(HandoffTransportMode, args.transport),

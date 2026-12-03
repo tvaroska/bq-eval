@@ -21,10 +21,8 @@ from typing import Any
 from bq_eval.cli.app import main as cli_main
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.engine.ports import QueryRunner
-from bq_eval.deploy.engine.bootstrap import (
-    split_sql_statements_stdlib,
-    substitute_sql_parameters,
-)
+from bq_eval.core.engine.sql_text import split_sql_statements
+from bq_eval.deploy.engine.bootstrap import substitute_sql_parameters
 from bq_eval.deploy.engine.bq_client import bq_cli_query_runner, format_bq_job_labels
 from scripts.empirical_proof import (
     analyze_unconfounded_context_cliff_arms,
@@ -224,7 +222,7 @@ def verify_concurrent_quota_lock_live(project_id: str, dataset_id: str) -> dict[
         project_id=project_id,
         dataset_id=dataset_id,
     )
-    for stmt in split_sql_statements_stdlib(quota_sql):
+    for stmt in split_sql_statements(quota_sql):
         if stmt.upper().startswith("CREATE OR REPLACE PROCEDURE"):
             runner(stmt)
 

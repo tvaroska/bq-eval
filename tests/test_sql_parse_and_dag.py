@@ -14,9 +14,9 @@ from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
 )
+from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.demo.loadgen import export_time_shifted_jsonl, generate_time_shifted_corpus
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
-from scripts.bq_dry_run import split_sql_statements
 from tests.conftest import SQL_DIR, parse_bigquery_sql
 
 _VIEW_DEF_RE = re.compile(

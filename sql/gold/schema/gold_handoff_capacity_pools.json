@@ -1,7 +1,7 @@
 [
   {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for the capacity pool record."},
-  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
-  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the regional staging window that published this row."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the regional staging window that published this row."},
   {"name": "order_id", "type": "STRING", "mode": "REQUIRED", "description": "Capacity order identifier."},
   {"name": "pool_id", "type": "STRING", "mode": "REQUIRED", "description": "Logical capacity pool identifier."},
   {"name": "runtime_pool_id", "type": "STRING", "mode": "REQUIRED", "description": "Runtime capacity pool identifier."},
@@ -17,5 +17,6 @@
   {"name": "supports_priority_paygo", "type": "BOOL", "mode": "REQUIRED", "description": "True when priority PayGo spillover is enabled."},
   {"name": "emits_traffic_type", "type": "BOOL", "mode": "REQUIRED", "description": "True when gateway attests serving traffic_type."},
   {"name": "effective_from", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "SCD-2 inclusive effective start timestamp."},
-  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."}
+  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this capacity pool row."}
 ]

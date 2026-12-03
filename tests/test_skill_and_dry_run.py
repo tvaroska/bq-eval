@@ -13,6 +13,7 @@ from bq_eval.core.engine.sql_eval import (
     build_ai_generate_table_judge_sql,
     escape_sql_xml_expr,
 )
+from bq_eval.core.engine.sql_text import split_sql_statements
 from scripts import bq_dry_run
 from tests.conftest import (
     SQL_DIR,
@@ -48,7 +49,7 @@ def test_bq_dry_run_backref_comment_stripping_and_receipt_manifest(tmp_path: Pat
         "CREATE MODEL IF NOT EXISTS `agent_eval.m` REMOTE WITH CONNECTION `us.c` OPTIONS (endpoint = 'gemini-3.8-flash');\n"
         "-- only comment tail without SQL;\n"
     )
-    stmts = bq_dry_run.split_sql_statements(comment_ddl)
+    stmts = split_sql_statements(comment_ddl)
     assert len(stmts) == 1
     assert stmts[0].startswith("CREATE MODEL IF NOT EXISTS")
     assert bq_dry_run.should_skip_dry_run(comment_ddl) is True

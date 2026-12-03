@@ -30,7 +30,7 @@ Per-Region Perimeter (Prompts, outputs & PII stay local; --mode silver | regiona
                                                                ▼
 Consolidated Regional Gold Hub (US/EU Protected BigQuery; --mode gold-hub | gold)
   Cloud Rates + Open Metrics + Text-Free Scores ──▶ Calibrated SLAs, 3-Pool FOCUS 1.2 & CPVO
-                                                     └─▶ capacity v1.1 / Optimizer / GCS WORM
+                                                     └─▶ capacity v1.3 / Optimizer / GCS WORM
 
 Local/CI Eval Runner Port (<5s CI_ONLY): translates the exact Silver + Gold SQL offline
 ```
@@ -59,7 +59,21 @@ Silver reads no prices and sets no pass.
 
 ## Dependency rule
 
-Dependencies point one way: Gold reads published Silver views, open twins, and reference tables; Silver reads Bronze and reference tables. No add-on reads Bronze, raw `spans`, or another add-on's internals. Cross-repo tools consume versioned **Ports, Adapters and Contracts** only (`ADR-001`).
+Dependencies point one way: Gold reads published Silver views, open twins, and reference tables; Silver reads Bronze and reference tables. No add-on reads Bronze, raw `spans`, or another add-on's internals. Cross-repo tools consume versioned **Ports, Adapters and Contracts** only (`ADR-001`). A Gold Hub reads the regional hand-off dataset only, never regional Gold or Silver: the region publishes all 18 transferred tables there (`ADR-061`).
+
+## One SQL renderer for deploy and the offline runner (`ADR-062`)
+
+Deploy and the offline runner fill the SQL with the same code, so the text a test executes is the text deploy sends.
+
+- **Settings:** `DeploySettings` (`bq_eval/core/contract/deploy_settings.py`) is the one settings type. It sits in `core` because `runner` may import `core` only.
+- **Renderer:** `bq_eval/core/engine/sql_render.py` holds the one placeholder table (`placeholder_values`), the one render function (`render_sql`) and the one ordered statement list of a mode (`bootstrap_statements`). The entry points in `bq_eval/deploy/engine/bootstrap.py` resolve keyword overrides and call it; that module keeps the dry-run skip rule and the offline validators.
+- **Runner:** `register_bootstrap` (`bq_eval/runner/engine/bronze_bridge.py`) registers that list on the runner. The CI-only profile renders the same list and keeps the statements of its files. `register_silver_file` renders a single file with `render_sql`.
+- **Offline settings value:** `OFFLINE_DEPLOY_SETTINGS` (`bq_eval/runner/contract/spec.py`) equals the deploy defaults in every field but four: platform traces are read from `platform_traces._AllSpans` and platform logs from `platform_logs._AllLogs`, where the fixtures load gateway spans and logs.
+- **Look-back:** `gold_lookback_hours` is 720 offline, as in deploy. A fixture row older than 30 days before the runner's clock is outside the Gold views that use the look-back.
+- **Text helpers:** `bq_eval/core/engine/sql_text.py` holds the one statement splitter, leading-comment stripper, token skipper and top-level comma splitter; `bq_eval/core/engine/handoff_schema.py` holds the one loader of the pinned hand-off schemas. `split_procedure_body` (`bq_eval/runner/engine/procedures.py`) is a second loop over the same token skipper: inside a procedure body it keeps `IF ... END IF` and `WHILE ... END WHILE` whole, where the script splitter cuts at each `;`.
+- **Disk cache:** the key of the runner's cached warehouse covers every field of the offline settings value, the path and bytes of each boot file, and the engine fingerprint (the runner's engine modules, the `sqlglot` version, `sql_eval.py`, `sql_render.py` and `sql_text.py`).
+- **Check:** `tests/test_sql_render_parity.py` compares the texts handed to the runner's `register_sql` with `bootstrap_statements` and with deploy's `render_bootstrap_statements` in the four modes, for the cached warehouse boot and for single-file registration. It pins the four fields, one defining module per placeholder name and one definition of each text helper.
+- **What the check does not show:** that a statement behaves the same in both engines. The runner translates each statement to SQLite, does not execute `CREATE SCHEMA`, `CREATE MODEL`, `CREATE EXTERNAL TABLE` or row access policies, and runs its own Python code for the JavaScript hash functions (`bq_eval/runner/engine/silver_udfs.py`). The transfer template keeps its own renderer (`bq_eval/core/engine/handoff_template.py`), filled at transfer time. What is left open is in [open-questions.md](../specs/open-questions.md).
 
 ## Where Python and UDFs are allowed
 

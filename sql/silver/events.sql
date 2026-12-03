@@ -114,11 +114,33 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       )
     GROUP BY 1, 2
   ),
+  workflow_rows AS (
+    -- The landing table, never a value a writer sends, sets the writer class and authority.
+    SELECT 'system_of_record' AS source_class, TRUE AS is_authoritative,
+      event_id, event_time, event_type, source_system, trace_id, span_id, response_id, outcome_id,
+      conversation_id, action_id, nudge_id, control_id, control_layer, control_action, action_args,
+      approved_expires_at, user_id, tenant_id, actor_id, payload_json
+    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_sor`
+    WHERE event_time >= from_time AND event_time < to_time
+    UNION ALL
+    SELECT 'platform' AS source_class, FALSE AS is_authoritative,
+      event_id, event_time, event_type, source_system, trace_id, span_id, response_id, outcome_id,
+      conversation_id, action_id, nudge_id, control_id, control_layer, control_action, action_args,
+      approved_expires_at, user_id, tenant_id, actor_id, payload_json
+    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_platform`
+    WHERE event_time >= from_time AND event_time < to_time
+    UNION ALL
+    SELECT 'application' AS source_class, FALSE AS is_authoritative,
+      event_id, event_time, event_type, source_system, trace_id, span_id, response_id, outcome_id,
+      conversation_id, action_id, nudge_id, control_id, control_layer, control_action, action_args,
+      approved_expires_at, user_id, tenant_id, actor_id, payload_json
+    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_app`
+    WHERE event_time >= from_time AND event_time < to_time
+  ),
   raw_events AS (
-    -- 1. System-of-record workflow_events copy (authoritative).
     SELECT
       e.event_id, e.event_time, e.event_type, e.source_system,
-      'system_of_record' AS source_class, TRUE AS is_authoritative,
+      e.source_class, e.is_authoritative,
       e.trace_id, e.span_id, e.response_id, e.outcome_id,
       JSON_VALUE(e.payload_json, '$.linked_outcome_id') AS linked_outcome_id,
       JSON_VALUE(e.payload_json, '$.outcome_status') AS outcome_status,
@@ -129,80 +151,17 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       e.action_args, e.approved_expires_at,
       JSON_VALUE(e.payload_json, '$.feedback_reason') AS feedback_reason,
       e.user_id, e.tenant_id, e.actor_id, e.payload_json,
-      JSON_STRIP_NULLS(JSON_OBJECT(
-        'mcp_method_name', COALESCE(JSON_VALUE(e.payload_json, '$.mcp_method_name'), JSON_VALUE(e.payload_json, '$."mcp.method.name"')),
-        'a2a_task_id', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_id'), JSON_VALUE(e.payload_json, '$."a2a.task.id"')),
-        'a2a_task_state', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_state'), JSON_VALUE(e.payload_json, '$."a2a.task.state"'))
-      )) AS extra_restricted_labels,
-      JSON_STRIP_NULLS(JSON_OBJECT(
-        'mcp_method_name', COALESCE(JSON_VALUE(e.payload_json, '$.mcp_method_name'), JSON_VALUE(e.payload_json, '$."mcp.method.name"')),
-        'a2a_task_id', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_id'), JSON_VALUE(e.payload_json, '$."a2a.task.id"')),
-        'a2a_task_state', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_state'), JSON_VALUE(e.payload_json, '$."a2a.task.state"'))
-      )) AS extra_open_labels
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_sor` AS e
-    WHERE e.event_time >= from_time AND e.event_time < to_time
-
-    UNION ALL
-
-    -- 2. Platform-controls workflow_events copy.
-    SELECT
-      e.event_id, e.event_time, e.event_type, e.source_system,
-      'platform' AS source_class, FALSE AS is_authoritative,
-      e.trace_id, e.span_id, e.response_id, e.outcome_id,
-      JSON_VALUE(e.payload_json, '$.linked_outcome_id') AS linked_outcome_id,
-      JSON_VALUE(e.payload_json, '$.outcome_status') AS outcome_status,
-      JSON_VALUE(e.payload_json, '$.state_transition_to') AS state_transition_to,
-      e.conversation_id,
-      JSON_VALUE(e.payload_json, '$.outcome_owner') AS claimed_owner,
-      e.action_id, e.nudge_id, e.control_id, e.control_layer, e.control_action,
-      e.action_args, e.approved_expires_at,
-      JSON_VALUE(e.payload_json, '$.feedback_reason') AS feedback_reason,
-      e.user_id, e.tenant_id, e.actor_id, e.payload_json,
-      JSON_STRIP_NULLS(JSON_OBJECT(
-        'mcp_method_name', COALESCE(JSON_VALUE(e.payload_json, '$.mcp_method_name'), JSON_VALUE(e.payload_json, '$."mcp.method.name"')),
-        'a2a_task_id', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_id'), JSON_VALUE(e.payload_json, '$."a2a.task.id"')),
-        'a2a_task_state', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_state'), JSON_VALUE(e.payload_json, '$."a2a.task.state"'))
-      )) AS extra_restricted_labels,
+      CAST(NULL AS JSON) AS extra_restricted_labels,
       JSON_STRIP_NULLS(JSON_OBJECT(
         'mcp_method_name', COALESCE(JSON_VALUE(e.payload_json, '$.mcp_method_name'), JSON_VALUE(e.payload_json, '$."mcp.method.name"')),
         'a2a_task_id', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_id'), JSON_VALUE(e.payload_json, '$."a2a.task.id"')),
         'a2a_task_state', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_state'), JSON_VALUE(e.payload_json, '$."a2a.task.state"'))
       )) AS extra_open_labels
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_platform` AS e
-    WHERE e.event_time >= from_time AND e.event_time < to_time
+    FROM workflow_rows AS e
 
     UNION ALL
 
-    -- 3. Application/IDE workflow_events copy.
-    SELECT
-      e.event_id, e.event_time, e.event_type, e.source_system,
-      'application' AS source_class, FALSE AS is_authoritative,
-      e.trace_id, e.span_id, e.response_id, e.outcome_id,
-      JSON_VALUE(e.payload_json, '$.linked_outcome_id') AS linked_outcome_id,
-      JSON_VALUE(e.payload_json, '$.outcome_status') AS outcome_status,
-      JSON_VALUE(e.payload_json, '$.state_transition_to') AS state_transition_to,
-      e.conversation_id,
-      JSON_VALUE(e.payload_json, '$.outcome_owner') AS claimed_owner,
-      e.action_id, e.nudge_id, e.control_id, e.control_layer, e.control_action,
-      e.action_args, e.approved_expires_at,
-      JSON_VALUE(e.payload_json, '$.feedback_reason') AS feedback_reason,
-      e.user_id, e.tenant_id, e.actor_id, e.payload_json,
-      JSON_STRIP_NULLS(JSON_OBJECT(
-        'mcp_method_name', COALESCE(JSON_VALUE(e.payload_json, '$.mcp_method_name'), JSON_VALUE(e.payload_json, '$."mcp.method.name"')),
-        'a2a_task_id', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_id'), JSON_VALUE(e.payload_json, '$."a2a.task.id"')),
-        'a2a_task_state', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_state'), JSON_VALUE(e.payload_json, '$."a2a.task.state"'))
-      )) AS extra_restricted_labels,
-      JSON_STRIP_NULLS(JSON_OBJECT(
-        'mcp_method_name', COALESCE(JSON_VALUE(e.payload_json, '$.mcp_method_name'), JSON_VALUE(e.payload_json, '$."mcp.method.name"')),
-        'a2a_task_id', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_id'), JSON_VALUE(e.payload_json, '$."a2a.task.id"')),
-        'a2a_task_state', COALESCE(JSON_VALUE(e.payload_json, '$.a2a_task_state'), JSON_VALUE(e.payload_json, '$."a2a.task.state"'))
-      )) AS extra_open_labels
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_app` AS e
-    WHERE e.event_time >= from_time AND e.event_time < to_time
-
-    UNION ALL
-
-    -- 4. Closing spans (`outcome.closed`).
+    -- Closing spans (`outcome.closed`).
     SELECT
       CONCAT('span:', s.trace_id, ':', s.span_id) AS event_id,
       s.start_time AS event_time,
@@ -226,11 +185,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       s.user_id, s.tenant_id,
       CAST(NULL AS STRING) AS actor_id,
       CAST(NULL AS JSON) AS payload_json,
-      JSON_STRIP_NULLS(JSON_OBJECT(
-        'mcp_method_name', JSON_VALUE(s.labels, '$.mcp_method_name'),
-        'a2a_task_id', JSON_VALUE(s.labels, '$.a2a_task_id'),
-        'a2a_task_state', JSON_VALUE(s.labels, '$.a2a_task_state')
-      )) AS extra_restricted_labels,
+      CAST(NULL AS JSON) AS extra_restricted_labels,
       JSON_STRIP_NULLS(JSON_OBJECT(
         'mcp_method_name', JSON_VALUE(s.labels, '$.mcp_method_name'),
         'a2a_task_id', JSON_VALUE(s.labels, '$.a2a_task_id'),
@@ -242,7 +197,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
 
     UNION ALL
 
-    -- 5. Deduplicated span-event `guardrail.intervention` with multi-event offset keying.
+    -- Deduplicated span-event `guardrail.intervention` with multi-event offset keying.
     SELECT
       CASE
         WHEN g.gi_rn = 1 THEN CONCAT('span:', g.trace_id, ':', g.span_id)
@@ -266,11 +221,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       g.user_id, g.tenant_id,
       CAST(NULL AS STRING) AS actor_id,
       CASE WHEN g.ev_attributes IS NOT NULL THEN SAFE.PARSE_JSON(TO_JSON_STRING(g.ev_attributes)) ELSE CAST(NULL AS JSON) END AS payload_json,
-      JSON_STRIP_NULLS(JSON_OBJECT(
-        'mcp_method_name', g.mcp_method_name,
-        'a2a_task_id', g.a2a_task_id,
-        'a2a_task_state', g.a2a_task_state
-      )) AS extra_restricted_labels,
+      CAST(NULL AS JSON) AS extra_restricted_labels,
       JSON_STRIP_NULLS(JSON_OBJECT(
         'mcp_method_name', g.mcp_method_name,
         'a2a_task_id', g.a2a_task_id,
@@ -345,7 +296,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
 
     UNION ALL
 
-    -- 6. OTel `gen_ai.evaluation.result` log rows (`_AllLogs`).
+    -- OTel `gen_ai.evaluation.result` log rows (`_AllLogs`).
     SELECT
       l.insert_id AS event_id,
       l.timestamp AS event_time,
@@ -402,6 +353,9 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
   signed AS (
     SELECT
       r.*,
+      -- Only log rows add restricted-only label keys; every other source has one label set for both sides.
+      COALESCE(r.extra_restricted_labels, r.extra_open_labels) AS restricted_label_set,
+      COALESCE(JSON_VALUE(r.payload_json, '$.tool_name'), JSON_VALUE(r.payload_json, '$."gen_ai.tool.name"'), JSON_VALUE(r.action_args, '$.tool_name')) AS claimed_tool_name,
       TO_JSON_STRING(JSON_OBJECT(
         'action_args', r.action_args, 'action_id', r.action_id, 'actor_id', r.actor_id,
         'approved_expires_at', FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6S', r.approved_expires_at),
@@ -428,9 +382,9 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       SUM(CASE WHEN r.ev_rn > 1 AND r.row_content_sig != r.winning_sig THEN 1 ELSE 0 END) OVER (PARTITION BY r.source_class, r.event_id) AS conflict_count,
       IF(
         r.action_id IS NOT NULL
-          AND MIN(IF(r.is_authoritative AND r.ev_rn = 1, COALESCE(JSON_VALUE(r.payload_json, '$.tool_name'), JSON_VALUE(r.payload_json, '$."gen_ai.tool.name"'), JSON_VALUE(r.action_args, '$.tool_name')), NULL)) OVER (PARTITION BY r.action_id)
-            = MAX(IF(r.is_authoritative AND r.ev_rn = 1, COALESCE(JSON_VALUE(r.payload_json, '$.tool_name'), JSON_VALUE(r.payload_json, '$."gen_ai.tool.name"'), JSON_VALUE(r.action_args, '$.tool_name')), NULL)) OVER (PARTITION BY r.action_id),
-        MIN(IF(r.is_authoritative AND r.ev_rn = 1, COALESCE(JSON_VALUE(r.payload_json, '$.tool_name'), JSON_VALUE(r.payload_json, '$."gen_ai.tool.name"'), JSON_VALUE(r.action_args, '$.tool_name')), NULL)) OVER (PARTITION BY r.action_id),
+          AND MIN(IF(r.is_authoritative AND r.ev_rn = 1, r.claimed_tool_name, NULL)) OVER (PARTITION BY r.action_id)
+            = MAX(IF(r.is_authoritative AND r.ev_rn = 1, r.claimed_tool_name, NULL)) OVER (PARTITION BY r.action_id),
+        MIN(IF(r.is_authoritative AND r.ev_rn = 1, r.claimed_tool_name, NULL)) OVER (PARTITION BY r.action_id),
         CAST(NULL AS STRING)
       ) AS sor_action_tool_name,
       IF(
@@ -506,46 +460,54 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       AND r.effective_from <= w.event_time
       AND (r.effective_to IS NULL OR w.event_time < r.effective_to)
     WHERE w.om_rn = 1
+  ),
+  checked AS (
+    SELECT
+      b.*,
+      CASE
+        WHEN b.event_type IN ('outcome.approved', 'action.committed') AND b.action_args IS NOT NULL THEN
+          IF(
+            JSON_VALUE(b.action_args, '$.tool_name') IS NOT NULL AND JSON_QUERY(b.action_args, '$.args') IS NOT NULL,
+            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(b.action_args),
+            IF(
+              b.resolved_tool_name IS NOT NULL,
+              `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_tool_args_sha256`(b.resolved_tool_name, b.action_args),
+              `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(b.action_args)
+            )
+          )
+      END AS args_sha256,
+      -- A string a writer sent reaches open data only as a short code: ASCII letters, digits and `_.:-`, at most
+      -- 64 characters. The open twin blanks anything else; both twins count it and the restricted twin keeps it.
+      REGEXP_CONTAINS(b.linked_outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.linked_outcome_id) > 64 AS bad_linked_outcome_id,
+      REGEXP_CONTAINS(b.outcome_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.outcome_status) > 64 AS bad_outcome_status,
+      REGEXP_CONTAINS(b.state_transition_to, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.state_transition_to) > 64 AS bad_state_transition_to,
+      REGEXP_CONTAINS(b.nudge_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.nudge_id) > 64 AS bad_nudge_id,
+      REGEXP_CONTAINS(b.control_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.control_id) > 64 AS bad_control_id,
+      REGEXP_CONTAINS(b.control_layer, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.control_layer) > 64 AS bad_control_layer,
+      REGEXP_CONTAINS(b.control_action, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.control_action) > 64 AS bad_control_action,
+      REGEXP_CONTAINS(b.feedback_reason, r'[^A-Za-z0-9_.:-]') OR LENGTH(b.feedback_reason) > 64 AS bad_feedback_reason
+    FROM with_bu AS b
+    WHERE b.bu_rn = 1
   )
   SELECT
     event_id, event_time, event_type, source_system, source_class, is_authoritative,
     trace_id, span_id, response_id, outcome_id, linked_outcome_id, outcome_status, state_transition_to,
     conversation_id, verified_app_id AS trace_owner_app_id, action_id, nudge_id,
     control_id, control_layer, control_action, action_args,
-    CASE
-      WHEN event_type = 'outcome.approved' AND action_args IS NOT NULL THEN
-        IF(
-          JSON_VALUE(action_args, '$.tool_name') IS NOT NULL AND JSON_QUERY(action_args, '$.args') IS NOT NULL,
-          `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args),
-          IF(
-            resolved_tool_name IS NOT NULL,
-            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_tool_args_sha256`(resolved_tool_name, action_args),
-            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args)
-          )
-        )
-      ELSE CAST(NULL AS STRING)
-    END AS approved_args_sha256,
-    CASE
-      WHEN event_type = 'action.committed' AND action_args IS NOT NULL THEN
-        IF(
-          JSON_VALUE(action_args, '$.tool_name') IS NOT NULL AND JSON_QUERY(action_args, '$.args') IS NOT NULL,
-          `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args),
-          IF(
-            resolved_tool_name IS NOT NULL,
-            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_tool_args_sha256`(resolved_tool_name, action_args),
-            `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`(action_args)
-          )
-        )
-      ELSE CAST(NULL AS STRING)
-    END AS committed_args_sha256,
+    IF(event_type = 'outcome.approved', args_sha256, NULL) AS approved_args_sha256,
+    IF(event_type = 'action.committed', args_sha256, NULL) AS committed_args_sha256,
     approved_expires_at, feedback_reason, duplicate_count, conflict_count,
+    IF(bad_linked_outcome_id, 1, 0) + IF(bad_outcome_status, 1, 0) + IF(bad_state_transition_to, 1, 0)
+      + IF(bad_control_id, 1, 0) + IF(bad_control_layer, 1, 0) + IF(bad_control_action, 1, 0)
+      + IF(bad_feedback_reason, 1, 0) + IF(bad_nudge_id, 1, 0) AS blanked_text_count,
+    bad_linked_outcome_id, bad_outcome_status, bad_state_transition_to, bad_control_id, bad_control_layer,
+    bad_control_action, bad_feedback_reason, bad_nudge_id,
     resolved_user_id AS user_id,
     resolved_tenant_id AS tenant_id,
     actor_id, payload_json, business_unit,
-    CASE WHEN extra_restricted_labels IS NULL OR TO_JSON_STRING(extra_restricted_labels) = '{}' THEN CAST(NULL AS JSON) ELSE extra_restricted_labels END AS restricted_labels,
+    CASE WHEN restricted_label_set IS NULL OR TO_JSON_STRING(restricted_label_set) = '{}' THEN CAST(NULL AS JSON) ELSE restricted_label_set END AS restricted_labels,
     CASE WHEN extra_open_labels IS NULL OR TO_JSON_STRING(extra_open_labels) = '{}' THEN CAST(NULL AS JSON) ELSE extra_open_labels END AS open_labels
-  FROM with_bu
-  WHERE bu_rn = 1
+  FROM checked
 );
 
 CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(
@@ -557,7 +519,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.eve
     e.trace_id, e.span_id, e.response_id, e.outcome_id, e.linked_outcome_id, e.outcome_status, e.state_transition_to,
     e.conversation_id, e.trace_owner_app_id, e.action_id, e.nudge_id, e.control_id, e.control_layer, e.control_action,
     e.action_args, e.approved_args_sha256, e.committed_args_sha256, e.approved_expires_at, e.feedback_reason,
-    e.duplicate_count, e.conflict_count, e.user_id, e.tenant_id, e.actor_id, e.payload_json,
+    e.duplicate_count, e.conflict_count, e.blanked_text_count, e.user_id, e.tenant_id, e.actor_id, e.payload_json,
     e.restricted_labels AS labels
   FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.events_base`(from_time, to_time) AS e
   WHERE EXISTS (
@@ -575,9 +537,18 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_op
 ) AS (
   SELECT
     event_id, event_time, event_type, source_system, source_class, is_authoritative,
-    trace_id, span_id, response_id, outcome_id, linked_outcome_id, outcome_status, state_transition_to,
-    conversation_id, trace_owner_app_id, action_id, nudge_id, control_id, control_layer, control_action,
-    approved_expires_at, feedback_reason, duplicate_count, conflict_count,
+    trace_id, span_id, response_id, outcome_id,
+    IF(bad_linked_outcome_id, NULL, linked_outcome_id) AS linked_outcome_id,
+    IF(bad_outcome_status, NULL, outcome_status) AS outcome_status,
+    IF(bad_state_transition_to, NULL, state_transition_to) AS state_transition_to,
+    conversation_id, trace_owner_app_id, action_id,
+    IF(bad_nudge_id, NULL, nudge_id) AS nudge_id,
+    IF(bad_control_id, NULL, control_id) AS control_id,
+    IF(bad_control_layer, NULL, control_layer) AS control_layer,
+    IF(bad_control_action, NULL, control_action) AS control_action,
+    approved_expires_at,
+    IF(bad_feedback_reason, NULL, feedback_reason) AS feedback_reason,
+    duplicate_count, conflict_count, blanked_text_count,
     open_labels AS labels
   FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.events_base`(from_time, to_time)
 );
@@ -638,4 +609,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_l
     AND event_type = 'outcome.linked'
     AND outcome_id IS NOT NULL
     AND linked_outcome_id IS NOT NULL
+    -- Same short-code rule as `events_base`, which counts the link target the open twin blanks.
+    AND NOT REGEXP_CONTAINS(linked_outcome_id, r'[^A-Za-z0-9_.:-]')
+    AND LENGTH(linked_outcome_id) <= 64
 );

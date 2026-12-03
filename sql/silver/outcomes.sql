@@ -191,7 +191,11 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.outco
     SELECT
       a.*,
       r.business_unit AS owner_business_unit,
-      ROW_NUMBER() OVER (PARTITION BY a.outcome_id ORDER BY r.effective_from DESC) AS ob_rn
+      ROW_NUMBER() OVER (PARTITION BY a.outcome_id ORDER BY r.effective_from DESC) AS ob_rn,
+      -- Same short-code rule as `events_base`: the status, owner and parent of an outcome are strings a writer sent.
+      REGEXP_CONTAINS(a.outcome_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(a.outcome_status) > 64 AS bad_outcome_status,
+      REGEXP_CONTAINS(a.outcome_owner, r'[^A-Za-z0-9_.:-]') OR LENGTH(a.outcome_owner) > 64 AS bad_outcome_owner,
+      REGEXP_CONTAINS(a.outcome_parent_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(a.outcome_parent_id) > 64 AS bad_outcome_parent_id
     FROM assembled AS a
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS r
       ON a.outcome_owner IS NOT NULL
@@ -223,8 +227,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.outco
     a.last_span_arrival_time,
     COALESCE(a.owner_business_unit, a.earliest_trace_bu) AS business_unit,
     a.extends_outside_window,
+    IF(a.bad_outcome_status, 1, 0) + IF(a.bad_outcome_owner, 1, 0) + IF(a.bad_outcome_parent_id, 1, 0) AS blanked_text_count,
     CAST(NULL AS JSON) AS labels,
-    a.tenant_id
+    a.tenant_id,
+    a.bad_outcome_status, a.bad_outcome_owner, a.bad_outcome_parent_id
   FROM with_bu AS a
   WHERE a.ob_rn = 1
 );
@@ -257,6 +263,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.out
     o.last_span_arrival_time,
     o.business_unit,
     o.extends_outside_window,
+    o.blanked_text_count,
     o.labels
   FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.outcomes_base`(from_time, to_time) AS o
   WHERE EXISTS (
@@ -277,9 +284,9 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_
     is_closed,
     open_time,
     close_time,
-    outcome_status,
-    outcome_owner,
-    outcome_parent_id,
+    IF(bad_outcome_status, NULL, outcome_status) AS outcome_status,
+    IF(bad_outcome_owner, NULL, outcome_owner) AS outcome_owner,
+    IF(bad_outcome_parent_id, NULL, outcome_parent_id) AS outcome_parent_id,
     case_id,
     eval_run_id,
     page_count,
@@ -295,6 +302,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_
     last_span_arrival_time,
     business_unit,
     extends_outside_window,
+    blanked_text_count,
     labels
   FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.outcomes_base`(from_time, to_time)
 );

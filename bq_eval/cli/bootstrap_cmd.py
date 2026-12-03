@@ -11,10 +11,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.deploy.contract.bootstrap import (
     BootstrapMode,
     BootstrapValidationReport,
-    DeploySettings,
 )
 from bq_eval.deploy.engine.bootstrap import (
     should_skip_dry_run_statement,

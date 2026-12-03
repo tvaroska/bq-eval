@@ -24,12 +24,10 @@ from tests.conftest import (
     open_runner_for_spans,
     seed_sme_confusion,
 )
-from tests.test_sql_boundary_guards import (
-    _assert_dedup_cpvo_rule0_and_nfr_sql_guards,
-    _assert_unregistered_and_cliff_and_tool_loop_sql_guards,
-)
-from tests.test_sql_quota_and_counterparty_views import (
-    _assert_quota_views_and_procedure_sql_guards,
+from tests.support_sql_guards import (
+    assert_dedup_cpvo_rule0_and_nfr_sql_guards,
+    assert_quota_views_and_procedure_sql_guards,
+    assert_unregistered_and_cliff_and_tool_loop_sql_guards,
 )
 
 
@@ -570,6 +568,6 @@ def test_summary_all_rubrics() -> None:
 
 def test_shipped_sql_fail_closed_and_boundary_branches() -> None:
     """Kill surviving SQL guard and boundary mutants across Gold cost, eval, quota, and FinOps views (`T-1 / S-8`)."""
-    _assert_unregistered_and_cliff_and_tool_loop_sql_guards()
-    _assert_dedup_cpvo_rule0_and_nfr_sql_guards()
-    _assert_quota_views_and_procedure_sql_guards()
+    assert_unregistered_and_cliff_and_tool_loop_sql_guards()
+    assert_dedup_cpvo_rule0_and_nfr_sql_guards()
+    assert_quota_views_and_procedure_sql_guards()

@@ -11,8 +11,7 @@ from bq_eval.runner.engine.bronze_bridge import populate_runner_from_spans
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import make_eval_result_row, make_span
-from tests.test_gold_hub_handoff import _open_isolated_gold_hub_runner
-from tests.test_handoff_transfer import _open_regional_runner
+from tests.support import open_isolated_gold_hub_runner, open_regional_runner
 
 pytestmark = pytest.mark.sql_runner
 
@@ -263,11 +262,11 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
 def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete() -> None:
     """Kills surviving `185b3aa` staging and offline hand-off adapter mutants."""
     with (
-        _open_regional_runner(
+        open_regional_runner(
             source_region="us-central1",
             session_user="retail-only-sa@example.invalid",
         ) as region,
-        _open_isolated_gold_hub_runner() as hub,
+        open_isolated_gold_hub_runner() as hub,
     ):
         t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
         spans = [

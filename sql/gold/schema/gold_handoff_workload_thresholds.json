@@ -1,7 +1,7 @@
 [
   {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for workload threshold rules."},
-  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
-  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the regional staging window that published this row."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the regional staging window that published this row."},
   {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Registered application identifier."},
   {"name": "display_name", "type": "STRING", "mode": "NULLABLE", "description": "Optional human-readable workload title."},
   {"name": "cost_center", "type": "STRING", "mode": "NULLABLE", "description": "Fallback chargeback cost center."},
@@ -16,5 +16,6 @@
   {"name": "funded_gsus", "type": "FLOAT64", "mode": "NULLABLE", "description": "Fallback contracted GSU entitlement."},
   {"name": "spillover_tier", "type": "STRING", "mode": "NULLABLE", "description": "Configured PayGo spillover tier."},
   {"name": "pt_commitment_months", "type": "INT64", "mode": "NULLABLE", "description": "Provisioned Throughput commitment term in months."},
-  {"name": "updated_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when thresholds were last updated."}
+  {"name": "updated_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when thresholds were last updated."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this workload threshold row."}
 ]

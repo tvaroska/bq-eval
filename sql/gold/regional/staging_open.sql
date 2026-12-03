@@ -1,5 +1,7 @@
 -- Gold Split-SA Open Staging & Open Hand-Off Publisher (`ADR-048`, `ADR-049`, `ADR-056`).
 -- Strict open-only boundary: reads ONLY `silver_open`, `silver_ref`, and `agent_eval` (zero restricted datasets).
+-- Publishes 13 of the 18 hand-off tables: four window-staged open rollups and nine straight copies of regional
+-- tables (verdicts without reasoning, reviewer labels, query jobs, burst metrics, thresholds, four catalogues).
 -- All staged tables use scalar columns only (zero `JSON`) to unlock Query Cache, BI Engine, and Parquet hand-off.
 
 CREATE TABLE IF NOT EXISTS `agent_eval.gold_staged_open_waterfall` (
@@ -114,6 +116,8 @@ BEGIN
   DECLARE v_hour_start TIMESTAMP DEFAULT TIMESTAMP_TRUNC(p_from_time, HOUR);
   DECLARE v_window_end TIMESTAMP DEFAULT TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE);
   DECLARE v_hour_end TIMESTAMP DEFAULT TIMESTAMP_ADD(TIMESTAMP_TRUNC(v_window_end, HOUR), INTERVAL 1 HOUR);
+  -- Verdicts, query jobs and burst metrics arrive or change long after their own time stamp.
+  DECLARE v_active_from TIMESTAMP DEFAULT LEAST(p_from_time, TIMESTAMP_SUB(p_to_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR));
 
   CREATE OR REPLACE TEMP TABLE _tmp_open_waterfall AS
   SELECT
@@ -142,6 +146,23 @@ BEGIN
     event_id, trace_owner_app_id, nudge_id, event_type, feedback_reason, event_time
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(p_from_time, p_to_time)
   WHERE nudge_id IS NOT NULL;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_open_verdicts AS
+  SELECT
+    eval_id, eval_run_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version,
+    judge_model, judge_model_snapshot_id, judge_prompt_sha256, seed, sampling_stratum, rule0_pass,
+    ordinal_score, binary_pass, judge_status, judge_input_tokens, judge_output_tokens,
+    judge_thinking_tokens, case_id, shadow_of_trace_id, experiment_id, variant_id, eval_split,
+    policy_sha256, amended_clause_ids, target_clause_id, is_synthetic, evaluated_at
+  FROM `agent_eval.v_eval_verdicts_text_free`
+  WHERE evaluated_at >= v_active_from AND evaluated_at < p_to_time;
+
+  CREATE OR REPLACE TEMP TABLE _tmp_open_bq_jobs AS
+  SELECT
+    job_id, apphub_application_id, outcome_id, total_bytes_billed, total_slot_ms, pricing_mode,
+    query_cost_usd, created_at
+  FROM `agent_eval.v_regional_bq_query_jobs`
+  WHERE created_at >= v_active_from AND created_at < p_to_time;
 
   BEGIN TRANSACTION;
     DELETE FROM `agent_eval.gold_staged_open_waterfall`
@@ -316,6 +337,172 @@ BEGIN
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       event_id, trace_owner_app_id, nudge_id, event_type, feedback_reason, event_time, v_now AS staged_at
     FROM _tmp_open_nudges;
+
+    -- The hub reads the nine tables below from here and never from Gold or Silver. Verdicts, query jobs and
+    -- burst metrics are replaced over the active look-back so late rows, edits and deletions follow; labels,
+    -- thresholds and the four catalogues are small and replaced whole.
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_eval_verdicts`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND (
+        (evaluated_at >= v_active_from AND evaluated_at < p_to_time)
+        OR eval_id IN (SELECT DISTINCT eval_id FROM _tmp_open_verdicts)
+      );
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_eval_verdicts` (
+      source_region, window_from_time, window_to_time,
+      eval_id, eval_run_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version,
+      judge_model, judge_model_snapshot_id, judge_prompt_sha256, seed, sampling_stratum, rule0_pass,
+      ordinal_score, binary_pass, judge_status, judge_input_tokens, judge_output_tokens,
+      judge_thinking_tokens, case_id, shadow_of_trace_id, experiment_id, variant_id, eval_split,
+      policy_sha256, amended_clause_ids, target_clause_id, is_synthetic, evaluated_at, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      eval_id, eval_run_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version,
+      judge_model, judge_model_snapshot_id, judge_prompt_sha256, seed, sampling_stratum, rule0_pass,
+      ordinal_score, binary_pass, judge_status, judge_input_tokens, judge_output_tokens,
+      judge_thinking_tokens, case_id, shadow_of_trace_id, experiment_id, variant_id, eval_split,
+      policy_sha256, amended_clause_ids, target_clause_id, is_synthetic, evaluated_at,
+      v_now AS staged_at
+    FROM _tmp_open_verdicts;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_bq_query_jobs`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND (
+        (created_at >= v_active_from AND created_at < p_to_time)
+        OR job_id IN (SELECT DISTINCT job_id FROM _tmp_open_bq_jobs)
+      );
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_bq_query_jobs` (
+      source_region, window_from_time, window_to_time,
+      job_id, apphub_application_id, outcome_id, total_bytes_billed, total_slot_ms, pricing_mode,
+      query_cost_usd, created_at, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      job_id, apphub_application_id, outcome_id, total_bytes_billed, total_slot_ms, pricing_mode,
+      query_cost_usd, created_at, v_now AS staged_at
+    FROM _tmp_open_bq_jobs;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_burst_metrics_1m`
+    WHERE source_region = '${SOURCE_REGION}'
+      AND minute_utc >= v_active_from AND minute_utc < p_to_time;
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_burst_metrics_1m` (
+      source_region, window_from_time, window_to_time,
+      minute_utc, runtime_pool_id, trace_owner_app_id, risk_tier, window_sec, weighted_burndown_units,
+      committed_capacity_units, peak_burst_ratio, pt_requests, priority_spillover_requests,
+      standard_spillover_requests, involuntary_spillover_requests, http_429_count,
+      gateway_failover_count, caller_retry_count, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      minute_utc, runtime_pool_id, trace_owner_app_id, risk_tier, window_sec, weighted_burndown_units,
+      committed_capacity_units, peak_burst_ratio, pt_requests, priority_spillover_requests,
+      standard_spillover_requests, involuntary_spillover_requests, http_429_count,
+      gateway_failover_count, caller_retry_count, v_now AS staged_at
+    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m`
+    WHERE minute_utc >= v_active_from AND minute_utc < p_to_time;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_sme_labels`
+    WHERE source_region = '${SOURCE_REGION}';
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_sme_labels` (
+      source_region, window_from_time, window_to_time,
+      label_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version, rater_id,
+      rater_a_id, rater_b_id, adjudicator_id, sampling_stratum, rule0_pass, rater_a_score,
+      rater_b_score, human_ordinal_score, human_pass, judge_ordinal_score, judge_pass,
+      judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, validation_expiry_date,
+      labeled_at, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      label_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version, rater_id,
+      rater_a_id, rater_b_id, adjudicator_id, sampling_stratum, rule0_pass, rater_a_score,
+      rater_b_score, human_ordinal_score, human_pass, judge_ordinal_score, judge_pass,
+      judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, validation_expiry_date,
+      labeled_at, v_now AS staged_at
+    FROM `agent_eval.sme_labels`;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_workload_thresholds`
+    WHERE source_region = '${SOURCE_REGION}';
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_workload_thresholds` (
+      source_region, window_from_time, window_to_time,
+      apphub_application_id, display_name, cost_center, sla_latency_ms, max_tool_calls,
+      max_repeated_tool_calls, monthly_budget_usd, is_external_counterparty, storage_usd_per_outcome,
+      autonomy_tier, lifecycle_track_policy, funded_gsus, spillover_tier, pt_commitment_months,
+      updated_at, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      apphub_application_id, display_name, cost_center, sla_latency_ms, max_tool_calls,
+      max_repeated_tool_calls, monthly_budget_usd, is_external_counterparty, storage_usd_per_outcome,
+      autonomy_tier, lifecycle_track_policy, funded_gsus, spillover_tier, pt_commitment_months,
+      updated_at, v_now AS staged_at
+    FROM `agent_eval.workload_thresholds`;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_app_registry`
+    WHERE source_region = '${SOURCE_REGION}';
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_app_registry` (
+      source_region, window_from_time, window_to_time,
+      app_id, apphub_application_id, service_name, environment, owner, business_unit, risk_tier,
+      payload_profile, sampling_mode, runtime_lane, mrm_model_id, validation_expiry_date,
+      effective_from, effective_to, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      app_id, apphub_application_id, service_name, environment, owner, business_unit, risk_tier,
+      payload_profile, sampling_mode, runtime_lane, mrm_model_id, validation_expiry_date,
+      effective_from, effective_to, v_now AS staged_at
+    FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_capacity_pools`
+    WHERE source_region = '${SOURCE_REGION}';
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_capacity_pools` (
+      source_region, window_from_time, window_to_time,
+      order_id, pool_id, runtime_pool_id, cloud_provider, scope_key, model, region, committed_units,
+      unit_rate, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
+      emits_traffic_type, effective_from, effective_to, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      order_id, pool_id, runtime_pool_id, cloud_provider, scope_key, model, region, committed_units,
+      unit_rate, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
+      emits_traffic_type, effective_from, effective_to, v_now AS staged_at
+    FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools`;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_capacity_allocations`
+    WHERE source_region = '${SOURCE_REGION}';
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_capacity_allocations` (
+      source_region, window_from_time, window_to_time,
+      allocation_id, pool_id, order_id, runtime_pool_id, app_id, business_unit, cost_center,
+      funded_units, effective_from, effective_to, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      allocation_id, pool_id, order_id, runtime_pool_id, app_id, business_unit, cost_center,
+      funded_units, effective_from, effective_to, v_now AS staged_at
+    FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`;
+
+    DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_allowed_models`
+    WHERE source_region = '${SOURCE_REGION}';
+
+    INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_allowed_models` (
+      source_region, window_from_time, window_to_time,
+      provider, model, region, environment, business_unit, risk_tier, app_id, is_allowed,
+      invokable_status, zdr_allowed, lifecycle_tier, eol_date, deprecation_notice_days,
+      migration_target_model, min_cache_tokens, effective_from, effective_to, staged_at
+    )
+    SELECT
+      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
+      provider, model, region, environment, business_unit, risk_tier, app_id, is_allowed,
+      invokable_status, zdr_allowed, lifecycle_tier, eol_date, deprecation_notice_days,
+      migration_target_model, min_cache_tokens, effective_from, effective_to, v_now AS staged_at
+    FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models`;
   COMMIT TRANSACTION;
 END;
 

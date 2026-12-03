@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 
 from bq_eval.cli.app import main as cli_main
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.deploy.engine.bootstrap import (
-    normalize_payload_prefix,
     substitute_sql_parameters,
     validate_bootstrap_offline,
 )
@@ -139,12 +139,12 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
     rendered_text = sql_out.read_text(encoding="utf-8")
     assert "${" not in rendered_text
 
-    assert normalize_payload_prefix("/bq-eval") == "bq-eval/"
-    assert normalize_payload_prefix("") == ""
+    assert DeploySettings(payload_prefix="/bq-eval").normalized_payload_prefix == "bq-eval/"
+    assert DeploySettings(payload_prefix="").normalized_payload_prefix == ""
     with pytest.raises(ValueError, match="Invalid"):
         substitute_sql_parameters("SELECT 1", project_id="bad; DROP TABLE x")
     with pytest.raises(ValueError, match="Invalid payload_prefix"):
-        normalize_payload_prefix("../escape")
+        DeploySettings(payload_prefix="../escape")
 
 
 def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:

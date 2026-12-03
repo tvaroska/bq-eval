@@ -10,10 +10,8 @@ import pytest
 from bq_eval.cli.bootstrap_cmd import _run_gcp_dry_run
 from bq_eval.core.contract.otel import OTelGenAISpanRecord, ServingTrafficType
 from bq_eval.core.engine.cost import compute_span_cost_usd
-from bq_eval.deploy.engine.bootstrap import (
-    split_sql_statements_stdlib,
-    validate_bootstrap_offline,
-)
+from bq_eval.core.engine.sql_text import split_sql_statements
+from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.bq_client import (
     apply_bootstrap_statements,
     batch_bootstrap_statements,
@@ -46,7 +44,7 @@ def test_bootstrap_batching_reduces_spawns_and_pt_committed_cost_guard() -> None
     comment_batches = batch_bootstrap_statements(
         [("c#1", "SELECT 1 -- trailing comment"), ("c#2", "SELECT 2")]
     )
-    assert len(split_sql_statements_stdlib(comment_batches[0][2])) == 2
+    assert len(split_sql_statements(comment_batches[0][2])) == 2
 
     apply_calls: list[str] = []
 

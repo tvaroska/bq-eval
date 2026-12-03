@@ -13,6 +13,7 @@ from bq_eval.core.contract.handoff import (
     HandoffTransferReceipt,
     HandoffTransferSpec,
 )
+from bq_eval.core.engine.handoff_schema import load_handoff_schemas
 from bq_eval.core.engine.handoff_template import (
     build_default_batch_id as build_default_batch_id,
 )
@@ -32,7 +33,6 @@ from bq_eval.core.engine.handoff_template import (
 )
 from bq_eval.core.engine.ports import QueryRunner
 from bq_eval.deploy.engine.bq_client import bq_cli_query_runner
-from bq_eval.deploy.engine.handoff_contract import load_handoff_schemas
 
 _DEFAULT_WM_DECL = "DECLARE v_wm_from TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00.000000 UTC';"
 _GCS_BRIDGE_COUNT_COLS: dict[str, str] = {

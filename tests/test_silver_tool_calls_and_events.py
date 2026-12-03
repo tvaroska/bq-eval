@@ -8,6 +8,7 @@ from typing import Any
 
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.loader import OfflineSqlRunner
+from tests.support import schema_columns
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SILVER_SQL_DIR = REPO_ROOT / "sql" / "silver"
@@ -15,11 +16,6 @@ SCHEMA_DIR = SILVER_SQL_DIR / "schema"
 FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures" / "silver"
 MANIFEST_PATH = FIXTURES_DIR / "manifest.json"
 ADMIN_USER = "test-admin@example.invalid"
-
-
-def _schema_columns(name: str) -> tuple[str, ...]:
-    cols = json.loads((SCHEMA_DIR / f"{name}.json").read_text(encoding="utf-8"))
-    return tuple(str(c["name"]) for c in cols)
 
 
 def _new_silver_runner(*, session_user: str = ADMIN_USER) -> OfflineSqlRunner:
@@ -143,8 +139,8 @@ def test_tool_calls_rows() -> None:
             ORDER BY trace_id, start_time, span_id
             """
         )
-        assert res.columns == _schema_columns("tool_calls")
-        assert open_res.columns == _schema_columns("tool_calls_open")
+        assert res.columns == schema_columns("tool_calls")
+        assert open_res.columns == schema_columns("tool_calls_open")
         # 1 (095874) + 1 (616b8e81) + 1 (64080a2b) + 1 (aaaa..01 Shape 3) + 2 (bbbb..01: transfer_funds folded + classify_memo) = 6.
         assert len(res.rows) == 6
         assert len(open_res.rows) == 6
@@ -318,8 +314,8 @@ def test_events_rows() -> None:
             ORDER BY source_class, event_id
             """
         )
-        assert res.columns == _schema_columns("events")
-        assert open_res.columns == _schema_columns("events_open")
+        assert res.columns == schema_columns("events")
+        assert open_res.columns == schema_columns("events_open")
         by_key = {(str(r["source_class"]), str(r["event_id"])): r for r in res.rows}
         open_by_key = {(str(r["source_class"]), str(r["event_id"])): r for r in open_res.rows}
 
@@ -494,7 +490,7 @@ def test_outcome_links_rows() -> None:
             ORDER BY primary_outcome_id, linked_outcome_id
             """
         )
-        assert res.columns == _schema_columns("outcome_links")
+        assert res.columns == schema_columns("outcome_links")
         assert res.rows == (
             {"primary_outcome_id": "out-pay-001", "linked_outcome_id": "out-incident-77"},
         )

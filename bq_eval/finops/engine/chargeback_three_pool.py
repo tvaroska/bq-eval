@@ -122,10 +122,12 @@ def _validate_three_pool_scalars(
     fixed_cost_usd: float,
     funded_gsus_by_app: Mapping[str, float],
 ) -> None:
-    if not math.isfinite(capacity_tokens) or capacity_tokens <= 0:
-        raise ValueError("hourly_reserved_pt_capacity_tokens must be finite and positive.")
+    if not math.isfinite(capacity_tokens) or capacity_tokens < 0:
+        raise ValueError("hourly_reserved_pt_capacity_tokens must be finite and non-negative.")
     if not math.isfinite(fixed_cost_usd) or fixed_cost_usd < 0.0:
         raise ValueError("reserved_pt_fixed_cost_usd must be finite and non-negative.")
+    if capacity_tokens == 0 and fixed_cost_usd > 0.0:
+        raise ValueError("A reservation with no capacity cannot carry a fixed cost.")
     for app_id, gsus in funded_gsus_by_app.items():
         if not math.isfinite(gsus) or gsus < 0.0:
             raise ValueError(f"funded_gsus_by_app[{app_id!r}] must be finite and non-negative.")
@@ -144,6 +146,14 @@ def _is_involuntary_spill(
         return False
     entitlement = (funded / total_funded) * capacity_tokens
     return app_total_tokens <= entitlement + 1e-9
+
+
+def _commit_usd_for(tokens: float, hourly_commit_usd: float, capacity_tokens: float) -> float:
+    """USD of one hour's commitment taken by `tokens` of the reserved capacity."""
+    # A region with no share of the reservation has no capacity: all its demand is overflow.
+    if capacity_tokens <= 0.0:
+        return 0.0
+    return hourly_commit_usd * (tokens / capacity_tokens)
 
 
 def _allocate_hour(  # noqa: PLR0913
@@ -169,9 +179,9 @@ def _allocate_hour(  # noqa: PLR0913
     wf_on_pt = min(spare_after_prod, wf_total)
     idle = max(0.0, spare_after_prod - wf_on_pt)
 
-    pool1_usd = hourly_commit_usd * (prod_on_pt / capacity_tokens)
-    pool2_usd = hourly_commit_usd * (wf_on_pt / capacity_tokens)
-    ledger.idle_usd += hourly_commit_usd * (idle / capacity_tokens)
+    pool1_usd = _commit_usd_for(prod_on_pt, hourly_commit_usd, capacity_tokens)
+    pool2_usd = _commit_usd_for(wf_on_pt, hourly_commit_usd, capacity_tokens)
+    ledger.idle_usd += _commit_usd_for(idle, hourly_commit_usd, capacity_tokens)
     ledger.idle_tokens += idle
     prod_overflow = max(0.0, prod_total - capacity_tokens)
     wf_overflow = max(0.0, wf_total - spare_after_prod)
@@ -228,7 +238,8 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
       whatever is still unused is billed to the platform as idle.
     * Pool 3: pay-as-you-go overflow, split into involuntary (the app stayed within its funded
       share) and tenant burst (it went above it, or had no funded share).
-    The pools add up to the fixed cost plus overflow within `1e-12` USD.
+    The pools add up to the fixed cost plus overflow within `1e-12` USD. A reservation with
+    zero capacity and zero fixed cost is accepted: every token is then overflow.
     """
     _validate_three_pool_scalars(
         hourly_reserved_pt_capacity_tokens, reserved_pt_fixed_cost_usd, funded_gsus_by_app
@@ -373,8 +384,7 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
     if source_region is None and len(matched_regions) > 1:
         raise ValueError(
             f"Cannot pool multiple source_regions ({sorted(matched_regions)}) into one "
-            "CapacityResidualSchedulePayload; pass source_region or use "
-            "build_regional_capacity_residual_schedule_requests."
+            "CapacityResidualSchedulePayload; pass source_region."
         )
     resolved_region = source_region or next(iter(matched_regions))
     effective_grid = (
@@ -397,38 +407,3 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
         evergreen_backfill_tokens=effective_backfill,
         paygo_per_1m_burndown_tokens_usd=paygo_per_1m_burndown_tokens_usd,
     )
-
-
-def build_regional_capacity_residual_schedule_requests(  # noqa: PLR0913
-    hourly_rows: Sequence[HourlyBurndownExportRow],
-    *,
-    model: str,
-    provisioned_gsus: int,
-    grid: Sequence[datetime] | None = None,
-    safety_headroom_ratio: float = 0.85,
-    deadline_jobs: Sequence[CapacityDeadlineJobPayload] = (),
-    evergreen_backfill_tokens: float = 0.0,
-    paygo_per_1m_burndown_tokens_usd: float = 0.50,
-    max_hours: int = 168,
-) -> dict[str, CapacityResidualSchedulePayload]:
-    """Build one isolated `CapacityResidualSchedulePayload` per `source_region` matching `model`."""
-    regions = sorted(
-        {row.source_region for row in hourly_rows if row.model_name == model or row.model == model}
-    )
-    if not regions:
-        raise ValueError(f"No hourly burndown rows matched model {model!r}.")
-    return {
-        region: build_capacity_residual_schedule_request(
-            hourly_rows,
-            model=model,
-            provisioned_gsus=provisioned_gsus,
-            source_region=region,
-            grid=grid,
-            safety_headroom_ratio=safety_headroom_ratio,
-            deadline_jobs=deadline_jobs,
-            evergreen_backfill_tokens=evergreen_backfill_tokens,
-            paygo_per_1m_burndown_tokens_usd=paygo_per_1m_burndown_tokens_usd,
-            max_hours=max_hours,
-        )
-        for region in regions
-    }

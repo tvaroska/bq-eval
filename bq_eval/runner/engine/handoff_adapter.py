@@ -9,26 +9,22 @@ import sqlglot
 
 from bq_eval.core.contract.handoff import (
     FORBIDDEN_HANDOFF_COLUMNS,
+    TRANSFERRED_HANDOFF_TABLES,
     HandoffTransferReceipt,
     HandoffTransferSpec,
 )
+from bq_eval.core.engine.handoff_schema import load_handoff_schemas
 from bq_eval.core.engine.handoff_template import (
-    HANDOFF_TRANSFER_SOURCE_RELATIONS,
-    load_handoff_schema_columns,
     receipt_from_batch_row,
     render_transfer_template,
+    resolve_sql_dir,
     validate_handoff_transfer_spec,
 )
 from bq_eval.core.engine.sql_eval import validate_sql_identifier
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 
 _SAFE_SQLITE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_TEMP_SOURCE_DATASETS: dict[str, str] = {
-    "handoff": "xfer_src_ho_tmp",
-    "gold": "xfer_src_gold_tmp",
-    "silver_ref": "xfer_src_ref_tmp",
-    "silver_open": "xfer_src_open_tmp",
-}
+_TEMP_SOURCE_DATASET = "xfer_src_ho_tmp"
 
 
 def _drop_sqlite_table(runner: OfflineSqlRunner, fqn: str) -> None:
@@ -77,48 +73,38 @@ def transfer_region_to_hub_offline(  # noqa: PLR0913
     else:
         base_spec = spec.model_copy(update={"transport": "offline"})
 
-    source_datasets = {
-        "handoff": validate_sql_identifier(
-            base_spec.source_handoff_dataset, "source_handoff_dataset"
-        ),
-        "gold": validate_sql_identifier(base_spec.source_gold_dataset, "source_gold_dataset"),
-        "silver_ref": validate_sql_identifier(
-            base_spec.source_silver_ref_dataset, "source_silver_ref_dataset"
-        ),
-        "silver_open": validate_sql_identifier(
-            base_spec.source_silver_open_dataset, "source_silver_open_dataset"
-        ),
-    }
+    source_handoff = validate_sql_identifier(
+        base_spec.source_handoff_dataset, "source_handoff_dataset"
+    )
     exec_spec = base_spec.model_copy(
         update={
             "source_project": "offline-region",
             "hub_project": "offline-hub",
-            "source_gold_dataset": _TEMP_SOURCE_DATASETS["gold"],
-            "source_handoff_dataset": _TEMP_SOURCE_DATASETS["handoff"],
-            "source_silver_ref_dataset": _TEMP_SOURCE_DATASETS["silver_ref"],
-            "source_silver_open_dataset": _TEMP_SOURCE_DATASETS["silver_open"],
+            "source_handoff_dataset": _TEMP_SOURCE_DATASET,
             "transport": "offline",
         }
     )
     norm, bq_from, bq_to = validate_handoff_transfer_spec(exec_spec)
-    schemas = load_handoff_schema_columns(sql_dir)
+    schemas, schema_errs = load_handoff_schemas(resolve_sql_dir(sql_dir))
+    if schema_errs:
+        raise ValueError(f"Invalid Gold hand-off schemas: {'; '.join(schema_errs)}")
     rendered_sql = render_transfer_template(
         norm, schemas, bq_from, bq_to, sql_dir=sql_dir, transport_mode="offline"
     )
 
     staged_tmp_fqns: list[str] = []
     try:
-        # Mirror the 18 region source relations verbatim into scratch datasets so the Hub runner
-        # executes the exact production BigQuery SQL template without retaining regional tables.
-        for group, rel_name in HANDOFF_TRANSFER_SOURCE_RELATIONS:
-            src_fqn = f"{source_datasets[group]}.{rel_name}"
+        # Mirror the region's 18 hand-off tables, and nothing else it holds, into a scratch dataset: the Hub
+        # runner then executes the exact production template with the one read grant the transfer has.
+        for table_name in TRANSFERRED_HANDOFF_TABLES:
+            src_fqn = f"{source_handoff}.{table_name}"
             res = region_runner.query(f"SELECT * FROM `{src_fqn}`")  # noqa: S608
             leaked = sorted(set(res.columns) & FORBIDDEN_HANDOFF_COLUMNS)
             if leaked:
                 raise ValueError(
                     f"Forbidden restricted columns in source relation {src_fqn}: {leaked}"
                 )
-            tmp_fqn = f"{_TEMP_SOURCE_DATASETS[group]}.{rel_name}"
+            tmp_fqn = f"{_TEMP_SOURCE_DATASET}.{table_name}"
             hub_runner.load_rows(tmp_fqn, res.rows, extra_columns=res.columns, append=False)
             staged_tmp_fqns.append(tmp_fqn)
 

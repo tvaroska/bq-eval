@@ -16,30 +16,131 @@ from bq_eval.runner.engine.sqlite_udfs import (
     TIMESTAMP_UNIT_TO_US,
 )
 
-# Documented offline BigQuery-to-SQLite approximations; never silently widen without updating tests.
-OFFLINE_APPROXIMATIONS: tuple[tuple[str, str], ...] = (
+# Every place where the offline runner is known to do something other than BigQuery:
+# (name, what differs, SQLite functions the runner registers for it). A registered function is
+# named here or in `sqlite_udfs.EXACT_SQLITE_FUNCTIONS`; an entry without functions is a
+# difference outside the registered functions.
+OFFLINE_APPROXIMATIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "ANY_VALUE",
-        "Lowered to SQLite MAX(...) so arbitrary non-null selection is deterministic offline.",
+        "Lowered to SQLite MAX(...): always the largest non-null value, where BigQuery may return any.",
+        (),
     ),
     (
         "KNOWN_JSON_IDENTIFIERS",
         "Static 36-name JSON column/alias registry (`silver_rewrites._KNOWN_JSON_IDENTIFIERS`) "
         "identifies JSON values for `TO_JSON_STRING` / `JSON_OBJECT` without a full BigQuery catalog.",
+        (),
     ),
     (
         "AI_GENERATE_TABLE",
         "Offline runner substitutes a deterministic synthetic judge handler when executing "
         "`AI.GENERATE_TABLE` unless a custom handler is injected.",
+        (),
+    ),
+    (
+        "VALUE_STORAGE",
+        "BOOL is stored as 0 or 1, TIMESTAMP and DATE as ISO-8601 text, ARRAY, STRUCT and JSON as "
+        "JSON text; SQLite does not enforce column types, so a type error BigQuery raises can pass.",
+        (),
+    ),
+    (
+        "STORAGE_BRIDGE_EXPORT_AND_LOAD",
+        "`EXPORT DATA` and `LOAD DATA` of the storage-bridge transfer are never sent to an engine: "
+        "the offline adapter copies the hand-off rows between two runners in memory.",
+        (),
     ),
     (
         "SESSION_USER",
-        "Evaluated from `RunnerConfig.session_user` via `BQ_SESSION_USER()` rather than IAM auth.",
+        "Returns `RunnerConfig.session_user`; no IAM identity is involved.",
+        ("BQ_SESSION_USER", "SESSION_USER"),
+    ),
+    (
+        "CURRENT_TIMESTAMP_AND_DATE",
+        "A fixed clock from `RunnerConfig`, moved only by `set_current_timestamp`, instead of the "
+        "time the statement starts.",
+        ("BQ_CURRENT_TIMESTAMP", "BQ_CURRENT_DATE"),
     ),
     (
         "APPROX_QUANTILES",
         "Computed as exact sorted quantiles over in-memory group rows rather than BigQuery's "
         "streaming approximate quantile sketch.",
+        ("BQ_APPROX_QUANTILE",),
+    ),
+    (
+        "FARM_FINGERPRINT",
+        "First 8 bytes of SHA-256 as a signed integer instead of FarmHash: stable and well spread, "
+        "but never the number BigQuery returns.",
+        ("BQ_FARM_FINGERPRINT",),
+    ),
+    (
+        "JSON_SET",
+        "Sets top-level keys only and skips NULL values; BigQuery follows nested paths and writes "
+        "JSON null.",
+        ("BQ_JSON_SET",),
+    ),
+    (
+        "JCS_JAVASCRIPT_UDFS",
+        "The four `LANGUAGE js` canonical-JSON functions run as the Python canonicalizer in "
+        "`core/engine/jcs.py`; the JavaScript bodies run only in the node parity script.",
+        (
+            "BQ_JCS_CANONICALIZE",
+            "BQ_JCS_TOOL_ARGS_CANONICALIZE",
+            "BQ_JCS_SHA256",
+            "BQ_JCS_TOOL_ARGS_SHA256",
+        ),
+    ),
+    (
+        "REGEXP",
+        "Patterns run on Python `re`, not RE2: look-around and back-references work offline and "
+        "fail in BigQuery, and `\\p{..}` classes fail offline.",
+        ("REGEXP_REPLACE", "BQ_REGEXP_CONTAINS", "BQ_REGEXP_EXTRACT"),
+    ),
+    (
+        "DIV_AND_MOD_BY_ZERO",
+        "Return NULL for a zero divisor; BigQuery raises a division-by-zero error.",
+        ("BQ_INT_DIV", "BQ_MOD"),
+    ),
+    (
+        "FORMAT_TIMESTAMP_AND_DATE",
+        "Format elements go to Python `strftime` in UTC; of BigQuery's own elements only `%E3S` "
+        "and `%E6S` are translated.",
+        ("FORMAT_TIMESTAMP", "BQ_FORMAT_DATE"),
+    ),
+    (
+        "PARSE_JSON",
+        "Returns NULL for text that is not JSON; BigQuery `PARSE_JSON` raises.",
+        ("BQ_PARSE_JSON",),
+    ),
+    (
+        "JSON_TEXT_EMBEDDING",
+        "A STRING that parses as a JSON object or array is embedded as JSON by `JSON_OBJECT` and "
+        "by JSON array aggregation; BigQuery embeds a STRING as a string.",
+        ("BQ_JSON_OBJECT", "BQ_JSON_ARRAY_AGG"),
+    ),
+    (
+        "TO_JSON_STRING_SCALARS",
+        "Renders scalars only: a BOOL arrives as 0 or 1 and is written as that number unless the "
+        "translator rewrote the expression, and an INT64 beyond 2^53 stays a number where BigQuery "
+        "writes a string.",
+        ("TO_JSON_STRING", "JSON_FORMAT", "BQ_TO_JSON_SCALAR"),
+    ),
+    (
+        "SAFE_CAST_FLOAT64",
+        "Returns NULL for `inf` and `nan`; BigQuery returns the non-finite value.",
+        ("BQ_SAFE_CAST_FLOAT64",),
+    ),
+    (
+        "TIMESTAMP_PARSING",
+        "Text is parsed by Python `datetime.fromisoformat` after a `UTC` or `Z` suffix is mapped; "
+        "a named time zone other than UTC is rejected where BigQuery accepts it.",
+        ("BQ_TIMESTAMP", "BQ_SAFE_CAST_TIMESTAMP"),
+    ),
+    (
+        "UNIX_SECONDS_BEFORE_1970",
+        "A fractional second is cut toward zero; BigQuery rounds down, so a timestamp before 1970 "
+        "can differ by one.",
+        ("BQ_UNIX_SECONDS",),
     ),
 )
 

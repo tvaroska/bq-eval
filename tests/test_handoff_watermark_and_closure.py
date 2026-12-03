@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import HANDOFF_SCHEMA_TABLES, HandoffTransferSpec
 from bq_eval.core.contract.results import BqQueryCostRow
-from bq_eval.deploy.contract.bootstrap import DeploySettings
 from bq_eval.deploy.engine.bootstrap import (
     render_bootstrap_statements,
     validate_bootstrap_offline,
@@ -27,8 +27,7 @@ from bq_eval.runner.engine.bronze_bridge import (
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import REPO_ROOT, SQL_DIR, make_eval_result_row, make_span
-from tests.test_gold_hub_handoff import _open_isolated_gold_hub_runner
-from tests.test_handoff_transfer import _open_regional_runner, _seed_region_workload
+from tests.support import open_isolated_gold_hub_runner, open_regional_runner, seed_region_workload
 
 pytestmark = pytest.mark.sql_runner
 
@@ -48,8 +47,8 @@ def _close_ev(eid: str, oid: str, tid: str, ts: str) -> dict[str, object]:
 def test_watermark_catchup_late_trace_and_settle_boundary() -> None:
     """Watermark transfer catches up >2h late traces and back-dated staging preserves 5-min boundary traces."""
     with (
-        _open_regional_runner(source_region="us-central1") as region,
-        _open_isolated_gold_hub_runner() as hub,
+        open_regional_runner(source_region="us-central1") as region,
+        open_isolated_gold_hub_runner() as hub,
     ):
         t_initial = datetime(2026, 11, 25, 9, 30, 0, tzinfo=UTC)
         # Boundary trace started at 09:58 and arrived at 10:01 (unsettled for [09:00, 10:00) at 5-min settle).
@@ -169,8 +168,8 @@ def test_watermark_catchup_late_trace_and_settle_boundary() -> None:
 def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> None:
     """Merged-outcome tombstones, deleted verdicts, edited BQ jobs, and refused staging runs sync to Hub."""
     with (
-        _open_regional_runner(source_region="us-central1") as region,
-        _open_isolated_gold_hub_runner() as hub,
+        open_regional_runner(source_region="us-central1") as region,
+        open_isolated_gold_hub_runner() as hub,
     ):
         t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
         spans = [
@@ -233,7 +232,13 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
             append=True,
         )
 
+        # Verdicts and query jobs reach the Hub only after open staging has published them in the region.
         region.set_current_timestamp("2026-11-25T10:20:00+00:00")
+        region.call_procedure(
+            "agent_eval.refresh_gold_open_staging",
+            "2026-11-25T09:00:00+00:00",
+            "2026-11-25T11:00:00+00:00",
+        )
         region.call_procedure(
             "agent_eval_internal.refresh_gold_restricted_staging",
             "2026-11-25T09:00:00+00:00",
@@ -274,6 +279,11 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
             "UPDATE agent_eval__bq_query_jobs SET query_cost_usd = 0.45 WHERE job_id = 'job-edit-1'"
         )
         region.set_current_timestamp("2026-11-25T11:20:00+00:00")
+        region.call_procedure(
+            "agent_eval.refresh_gold_open_staging",
+            "2026-11-25T09:00:00+00:00",
+            "2026-11-25T11:00:00+00:00",
+        )
         region.call_procedure(
             "agent_eval_internal.refresh_gold_restricted_staging",
             "2026-11-25T09:00:00+00:00",
@@ -341,18 +351,18 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
 def test_cross_region_colliding_ids_and_per_region_calibration() -> None:
     """Identical trace/outcome/app/eval IDs across two regions never collide and calibrate per region."""
     with (
-        _open_regional_runner(source_region="us-central1") as us_reg,
-        _open_regional_runner(source_region="europe-west1") as eu_reg,
-        _open_isolated_gold_hub_runner() as hub,
+        open_regional_runner(source_region="us-central1") as us_reg,
+        open_regional_runner(source_region="europe-west1") as eu_reg,
+        open_isolated_gold_hub_runner() as hub,
     ):
-        _seed_region_workload(
+        seed_region_workload(
             us_reg,
             prefix="shared",
             app_id="global-kyc-app",
             business_unit="retail",
             bq_cost_usd=0.05,
         )
-        _seed_region_workload(
+        seed_region_workload(
             eu_reg,
             prefix="shared",
             app_id="global-kyc-app",
@@ -363,6 +373,11 @@ def test_cross_region_colliding_ids_and_per_region_calibration() -> None:
         eu_reg.conn.execute("DELETE FROM agent_eval__sme_labels")
 
         for reg in (us_reg, eu_reg):
+            reg.call_procedure(
+                "agent_eval.refresh_gold_open_staging",
+                "2026-11-25T09:00:00+00:00",
+                "2026-11-25T11:00:00+00:00",
+            )
             reg.call_procedure(
                 "agent_eval_internal.refresh_gold_restricted_staging",
                 "2026-11-25T09:00:00+00:00",
@@ -432,7 +447,7 @@ def test_rendered_same_location_sql_executes_directly_on_offline_runner() -> Non
         ):
             runner.register_sql(stmt)
 
-        _seed_region_workload(
+        seed_region_workload(
             runner, prefix="tpl", app_id="tpl-app", business_unit="retail", bq_cost_usd=0.09
         )
         runner.call_procedure(
@@ -451,7 +466,6 @@ def test_rendered_same_location_sql_executes_directly_on_offline_runner() -> Non
             to_time="2026-11-25T11:00:00Z",
             source_project="test-proj",
             hub_project="hub-proj",
-            source_gold_dataset="agent_eval",
             source_handoff_dataset="agent_eval_handoff",
             hub_handoff_dataset="hub_handoff",
         )

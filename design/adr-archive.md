@@ -4,9 +4,9 @@ up: "bq-eval.md"
 tags: [bq-eval, decisions]
 ---
 
-# Architectural Decisions Archive (`ADR-001`–`ADR-044`)
+# Architectural Decisions Archive (`ADR-001`–`ADR-057`)
 
-> Archived baseline decisions (`ADR-001`–`ADR-044`). Current active architecture decisions (`ADR-045`–`ADR-058`) live in [`DECISIONS.md`](../DECISIONS.md).
+> Archived decisions (`ADR-001`–`ADR-057`). Current active architecture decisions (`ADR-058`–`ADR-062`) live in [`DECISIONS.md`](../DECISIONS.md).
 
 ## ADR-001: Repository Separation & Cross-Repo Boundaries (`bq-eval` vs. `agent-evals` vs. `capacity`)
 - **Decision**: Decouple three repos behind versioned **Ports, Adapters and Contracts**: `bq-eval` owns Bronze/Silver SQL + Gold add-ons; `agent-evals` owns `EVAL-P01`–`EVAL-P11`, MRM playbooks, and `eval-audit`; `capacity` owns Newsvendor sizing, burst physics, shedding policies, and billing actuation over exported payloads (never naming `bq-eval` views).
@@ -139,3 +139,54 @@ tags: [bq-eval, decisions]
 
 ## ADR-044: Business Units Are Separated Inside the Restricted Functions *(Amended by `ADR-045`)*
 - **Decision**: Restricted TVFs filter to caller BUs via `unit_entitlements` (mapping `NULL` BU to `'__unowned__'` for admin/audit); row policies stay on stored tables (measured unsupported on linked datasets/views/TVFs).
+
+## ADR-045: Committed Silver Schemas, JSON Typing, Payload/Event/Outcome Rules & Fixes
+- **Decision**: Ship Silver JSON schemas + `labels_registry.json` (`sql/silver/schema/`): internal `spans` text-free; structured cols `JSON`; child counts default `0`; `traces` token sums `NULL` when `model_call_count = 0`; subject-less bools `NULL`; `embeddings` `content_missing = false`; precedence gateway -> root -> earliest; 5 `*_read_whole` flags; lift `linked_outcome_id`/`outcome_status`/`feedback_reason`/`state_transition_to`; `outcomes.extends_outside_window`.
+
+## ADR-046: Tiered Multi-Cloud Routing (Cross-Cloud Connections, Borderless Lakehouse & Staged Hub Transfer)
+- **Decision**: Retire BigQuery Omni spoke SQL; route spokes via 3 modes ([`specs/clouds.md`](../specs/clouds.md)): (1) Direct Cross-Cloud Bronze (`RL-4`–`RL-5`, `P.C.N.T`, `ADR-044`); (2) Zero-Copy Federated `*_open` Iceberg V2 + In-Cloud Judge Port (`RL-1`–`RL-3` regional CCI Hub, `restrictNonCmekServices`); (3) Staged Hub Transfer Port (`STS -> GCS -> LOAD DATA`) for `US`/`EU` Hubs, Azure gaps, and sovereign spokes.
+
+## ADR-047: `M18-0` Span Edge Cases, Event Ties, Hash-Free Open Twins, Outcome Close Order & Entitlements
+- **Decision**: Positive-token tool spans keep `span_kind = 'tool_call'` + `is_model_call = true`; zero-token non-convention ops stay `'other'`; same-timestamp `workflow_events` ties break lexically; single-cloud `silver_open` omits `*_hash`; `outcomes` break closes by `system_of_record > platform > application`, earliest `event_time`/`event_id`; `unit_entitlements` holds `(principal_email, business_unit, tenant_id)` + `'__unowned__'`.
+
+## ADR-048: Silver Dataset Layout, Window Constants, V8 JS JCS UDF & Bootstrap Mode *(Amended by `ADR-049`, `M20-0`)*
+- **Decision**: Four datasets (`silver_internal`, `silver_ref`, `silver_open`, `silver_restricted`) isolate 2-hop routines; deploy constants (`60m`/`5m`/`30d`) keep `37x` pruning; inline V8 `LANGUAGE js` JCS canonicalizers (`<= 65532` B + SQL `SHA256`) replace Managed Python (`7.8x` slower, no CMEK/Cache; `10,000/10,000` parity + `node:22-slim` CI).
+
+## ADR-049: Gold Requester Precedence, Fail-Closed IRR Gate, Capacity/Gold Datasets & Legacy Retirement (`M19`)
+- **Decision**: Gold resolves `COALESCE(platform_user_id, user_id)`, fails closed on spoofed/unattested `RL-1`–`RL-3` (`unbound`/`unregistered` = `RL-1`); `passes_irr_gate` fails closed unless `AC2` (`0.85`/`0.80`/`0.75`), cut-point (`0.85`), and floors (`10`, `100` `RL-1`) pass; capacity tables -> `silver_ref`, `requests`/`burst_metrics_1m` -> `silver_open`, Gold -> `agent_eval` via `bootstrap --mode silver|regional-eval|gold-hub|gold`.
+
+## ADR-050: Tail Alignment, Causal Loop/Empty-RAG Rule-0 Gates & `step_outputs` Exposure
+- **Decision**: Align `build_ai_generate_table_judge_sql()` and summary monitoring on loop/empty-RAG/429/escalation `tail_root_cause`; gate `rule0_pass` on repeated-call caps and `silent_empty_rag_count = 0`; expose XML-escaped `step_outputs`.
+
+## ADR-051: Gold Rule-0 Completed-Turn Error Policy, Regulated Upload Delivery & Offline Runner Cache Budget
+- **Decision**: `rule0_pass` requires settled `is_turn`, `root_status != 'ERROR'`, `NOT app_failed`, `tool_error_count = 0`, `non_429_err_cnt = 0`, `NOT orphaned_activity_alert` (`HTTP_429` tail vs. `MODEL_ERR`); `regulated_worm` `AsyncReferenceUploadHook` adds retries, `on_write_error`, non-daemon worker, idempotent writes, fail-closed `flush()`/`close()`; `< 5s` Local/CI runner uses content-addressed disk caches (`BQ_EVAL_RUNNER_CACHE_DIR`).
+
+## ADR-052: Paved-Road `presets/` vs. Full Use Cases (`examples/`) & Open Ports
+- **Decision**: Separate reusable version-pinned Bronze configs (`presets/{agents,gateways,events}/`, gated on recorded traces) from full use cases (`examples/`). Non-standard systems target open Bronze Trace and 20-column `workflow_events` Ports directly.
+
+## ADR-053: Consolidate Target Use Cases (`UC1`–`UC11` -> `UC1`–`UC8`) Preserving 100% Feature Coverage
+- **Decision**: Consolidate [`specs/use-cases.md`](../specs/use-cases.md) to 8 UCs (`UC1`–`UC7` workloads + `UC8` platform) keeping 100% of `F01`–`F34` and existing fixture IDs unchanged.
+
+## ADR-054: Region-to-Hub Gold Hand-Off, Single Outcome Roll-Up & Summary Body *(Amended by `ADR-055`–`ADR-058`)*
+- **Context**: Live, staged, and Hub summary/CPVO queries previously duplicated SQL across three files and mixed restricted `tenant_id` / raw judge `reasoning_trace` fields with Hub-bound metrics.
+- **Decision**: Publish tenant-free `gold_handoff_*` tables + `v_eval_verdicts_text_free` beside 2-hop `v_staged_*` views; render live, staged, and Hub outcome roll-ups and calibrated summaries from single shared SQL templates (`outcome_rollup.sql`, `calibrated_summary.sql`); block restricted refs, `tenant_id`, and direct `eval_results` reads in `gold-hub`.
+- **Alternatives rejected**: Maintaining hand-synced regional/Hub SQL copies (caused verified-outcome and cost drift); reading `silver_restricted` from Hub views (violates residency).
+- **Consequences**: One summary body guarantees 37-column live/staged/Hub parity; template variant rendering becomes mandatory in both deploy and offline runner pipelines.
+
+## ADR-055: Dedicated Hand-Off Dataset, Unit-Safe Staging, Exact-Column Schemas & Hub Transfer Port *(Amended by `ADR-056`–`ADR-058`, `ADR-061`)*
+- **Context**: Placing hand-off tables inside `agent_eval` blurred IAM boundaries with regional raw tables, and column drift between DDL, staging `INSERT`s, and transfer scripts could fail silently at runtime.
+- **Decision**: Isolate text-free Hub inputs inside `agent_eval_handoff`, drop regional raw tables from `--mode gold-hub`, add 2-hop `caller_entitlements()` + fail-closed staging completeness guards, pin exact `(name, type, mode)` hand-off JSON schemas (`sql/gold/schema/`), and ship `bq-eval transfer-handoff` (same-location SQL, Mode-3 GCS Parquet bridge, offline adapter).
+- **Alternatives rejected**: Column-less `INSERT INTO ... SELECT *` (breaks on column reorder) and `ALTER TABLE` schema migrations on hand-off tables (drifts from Terraform/JSON contracts).
+- **Consequences**: Every schema edit must update JSON, DDL, staging `INSERT`, and transfer together; offline bootstrap validation rejects any single-side drift before BigQuery deployment.
+
+## ADR-056: Watermark Transfer, Per-Region Hub Keys, Single Staging SA, Standalone Hub Closure & Outward Contracts *(Amended by `ADR-057`, `ADR-058`, `ADR-061`)*
+- **Context**: Per-BU staging SAs deadlocked cross-BU outcomes, fixed-window transfers dropped late-arriving traces and outcome merges, standalone `--mode gold-hub` required regional stand-ins, and outward consumers lacked pinned column schemas.
+- **Decision**: Run `refresh_gold_restricted_staging` as one regional all-unit SA (2-hop `v_staged_*` views enforce BU/tenant isolation) logging `gold_handoff_staging_runs` + `gold_handoff_tombstones` into `v_hub_handoff_health`; transfer `18` scalar tables + `gold_handoff_batches` (`19` schemas) via watermark template (`gold_hub_transfer.sql.tpl`) with `0` stand-ins in empty-project `gold-hub`; unify deploy/runner order in `SQL_MANIFEST` + `DeploySettings`; pin outward view schemas, packaged `bq-eval sme-kit`, `BigQueryEvalBackend` CLI, and `sql_file_sha256` receipts.
+- **Alternatives rejected**: Per-BU staging service accounts (deadlocked cross-BU outcomes whenever two BUs shared an outcome); fixed-window transfers without watermarks (silently dropped `> 2h` late arrivals and merges); re-transferring full look-back windows on every run (high slot cost); keeping `scripts/blind_sme_kit.py` outside the wheel (breaks packaged installs).
+- **Consequences**: Proven live across two GCP projects on `3a1f689` (`0` stand-ins, `37`-col parity); requires single-template execution and complete per-region keys across every Hub FinOps/cost view (`ADR-057`, `ADR-058`).
+
+## ADR-057: Complete Per-Region Hub Isolation, Single Executed Transfer Template, Gold SQL Reorganization & Honest Receipts *(Amended by `ADR-058`)*
+- **Context**: The 2026-12-01 architecture code review found `12` Hub cost/FinOps/monitoring views still pooling multi-region rows when two regions share an `apphub_application_id`, a duplicated Python transfer copy in `handoff_adapter.py`, flat `sql/core/` + `sql/finops/` folders with unenforced `SqlManifestEntry.side`, a compacted single-line `eval_gates.sql`, `4` unused tables + `4` dead example views, and `sql_file_sha256` omitting `.tpl` files.
+- **Decision**: Add `source_region` across all `12` remaining Hub views (all `26` non-pricing Hub views and all outward JSON schemas now key on `source_region`), execute `gold_hub_transfer.sql.tpl` directly in `handoff_adapter.py` via shared `handoff_template.py`, reorganize `23` Gold `.sql` files under `sql/gold/{shared,regional,hub,outward}/`, rewrite `eval_gates.sql` cleanly under `32,768 B`, delete `4` unused tables + `4` dead example views, include `sql/**/*.tpl` in receipt hashes, mark `m20_silver_gold_live_receipt.json` honestly as `"sql_changed_since_live_capture": true` (`3a1f689`), and add [`design/operations.md`](operations.md).
+- **Alternatives rejected**: Leaving `handoff_adapter.py` as a Python mirror of `.tpl` (guaranteed drift); keeping `v_gold_worm_snapshot_candidates` / `v_optimizer_gold_export` inside `eval_gates.sql` (mixed outward contracts with internal gates); prefixing `apphub_application_id` with `region:` in `v1.1` chargeback rows (short-lived workaround replaced by `v1.2` in `ADR-058`); regenerating historical live receipt hashes offline (dishonest provenance).
+- **Consequences**: Two-region shared-`apphub_application_id` tests verify zero cross-region pooling across all `26` non-pricing Hub views and single-template execution; live BigQuery re-proof remains explicitly pending until the next two-project apply/dry-run.

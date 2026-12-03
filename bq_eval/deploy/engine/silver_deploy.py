@@ -8,12 +8,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Unpack
 
+from bq_eval.core.contract.deploy_settings import DeploySettings, DeploySettingsOverrides
 from bq_eval.core.contract.sql_manifest import manifest_paths_for_mode
-from bq_eval.deploy.contract.bootstrap import (
-    BootstrapValidationReport,
-    DeploySettings,
-    DeploySettingsOverrides,
-)
+from bq_eval.deploy.contract.bootstrap import BootstrapValidationReport
 
 SILVER_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode("silver", layer="silver")
 
@@ -402,59 +399,6 @@ def build_gold_view_authorizations(
             if entry not in bucket:
                 bucket.append(entry)
     return {ds: tuple(entries) for ds, entries in auth_lists.items() if entries}
-
-
-def render_silver_params(
-    settings: DeploySettings | None = None,
-    **overrides: Unpack[DeploySettingsOverrides],
-) -> dict[str, str]:
-    """Validate and return deploy-time template constants for `sql/silver/*.sql` (`ADR-048`, `ADR-056`)."""
-    cfg = resolve_deploy_settings(settings, **overrides)
-    eff_cache = cfg.effective_shape3_cache_mode
-    cache_options = (
-        f",\n  metadata_cache_mode = '{eff_cache}',\n"
-        f"  max_staleness = INTERVAL {cfg.shape3_max_staleness_minutes} MINUTE"
-        if eff_cache
-        else ""
-    )
-    rap_grantees_sql = f"'{cfg.rap_grantee.strip()}'"
-    rap_admin = cfg.rap_admin_grantee.strip()
-    rap_admin_policy_sql = (
-        f"\nCREATE OR REPLACE ROW ACCESS POLICY rap_unit_entitlements_admin\n"
-        f"ON `{cfg.project_id}.{cfg.silver_internal_dataset}.unit_entitlements`\n"
-        f"GRANT TO ('{rap_admin}')\n"
-        f"FILTER USING (TRUE);"
-        if rap_admin
-        else ""
-    )
-    return {
-        "PROJECT_ID": cfg.project_id.strip(),
-        "LOCATION": cfg.location.strip(),
-        "SILVER_INTERNAL_DATASET": cfg.silver_internal_dataset.strip(),
-        "SILVER_REF_DATASET": cfg.silver_ref_dataset.strip(),
-        "SILVER_OPEN_DATASET": cfg.silver_open_dataset.strip(),
-        "SILVER_RESTRICTED_DATASET": cfg.silver_restricted_dataset.strip(),
-        "GOLD_INTERNAL_DATASET": cfg.gold_internal_dataset.strip(),
-        "GOLD_HANDOFF_DATASET": cfg.gold_handoff_dataset.strip(),
-        "SOURCE_REGION": cfg.source_region.strip(),
-        "TRACES_DATASET_ID": cfg.traces_dataset_id.strip(),
-        "PLATFORM_TRACES_DATASET_ID": cfg.platform_traces_dataset_id.strip(),
-        "PLATFORM_TRACES_TABLE_ID": cfg.platform_traces_table_id.strip(),
-        "LOGS_DATASET_ID": cfg.logs_dataset_id.strip(),
-        "PLATFORM_LOGS_DATASET_ID": cfg.platform_logs_dataset_id.strip(),
-        "PLATFORM_LOGS_TABLE_ID": cfg.platform_logs_table_id.strip(),
-        "CONNECTION_ID": cfg.connection_id.strip(),
-        "PAYLOAD_BUCKET": cfg.effective_payload_bucket,
-        "SHAPE3_PREFIX": cfg.normalized_shape3_prefix,
-        "SHAPE3_FORMAT": cfg.effective_shape3_format,
-        "SHAPE3_CACHE_OPTIONS": cache_options,
-        "SHAPE3_ICEBERG_METADATA_URI": cfg.effective_shape3_iceberg_uri,
-        "READ_MARGIN_MINUTES": str(cfg.read_margin_minutes),
-        "SETTLE_MINUTES": str(cfg.settle_minutes),
-        "OUTCOME_LOOKBACK_DAYS": str(cfg.effective_outcome_lookback_days),
-        "RAP_GRANTEES_SQL": rap_grantees_sql,
-        "RAP_ADMIN_POLICY_SQL": rap_admin_policy_sql,
-    }
 
 
 def _validate_one_silver_statement(  # noqa: PLR0913

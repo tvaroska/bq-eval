@@ -26,6 +26,7 @@
   {"name": "feedback_reason", "type": "STRING", "mode": "NULLABLE", "description": "Structured feedback code from _AllLogs labels or workflow_events.payload_json."},
   {"name": "duplicate_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of later identical repeats of (source_class, event_id); identical-event_time ties break by canonical row content lex order (ADR-047)."},
   {"name": "conflict_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of later or tied repeats of (source_class, event_id) with differing content (0 when none; ADR-047)."},
+  {"name": "blanked_text_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of this row's writer-supplied string columns (linked_outcome_id, outcome_status, state_transition_to, nudge_id, control_id, control_layer, control_action, feedback_reason) whose value is not a short code (ASCII letters, digits, _ . : -; at most 64 characters) and is NULL in events_open (0 when none)."},
   {"name": "user_id", "type": "STRING", "mode": "NULLABLE", "description": "Requester user identifier (restricted only)."},
   {"name": "tenant_id", "type": "STRING", "mode": "NULLABLE", "description": "Tenant boundary identifier (restricted only)."},
   {"name": "actor_id", "type": "STRING", "mode": "NULLABLE", "description": "Approver or reviewer actor identifier for Segregation-of-Duties checks (restricted only)."},

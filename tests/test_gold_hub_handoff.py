@@ -14,32 +14,13 @@ import pytest
 
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.deploy.engine.bootstrap import (
-    render_bootstrap_statements,
     validate_bootstrap_offline,
 )
-from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans, seed_sme_confusion
-
-
-def _open_isolated_gold_hub_runner(config: RunnerConfig | None = None) -> OfflineSqlRunner:
-    """Boot ONLY rendered `--mode gold-hub` SQL into an empty runner with zero stand-ins.
-
-    Creates zero `silver_*`, `agent_eval_internal`, or Bronze tables so any external
-    leakage or dangling reference fails loudly at query time (`ADR-056`).
-    """
-    cfg = config or RunnerConfig(
-        current_date_utc="2026-11-25",
-        current_timestamp_utc="2026-11-25T12:00:00+00:00",
-        default_dataset="agent_eval",
-    )
-    runner = OfflineSqlRunner(cfg)
-    stmts = render_bootstrap_statements(mode="gold-hub", project_id="hub-proj")
-    for _, stmt in stmts:
-        runner.register_sql(stmt)
-    return runner
+from tests.support import open_isolated_gold_hub_runner
 
 
 def _assert_hub_resilience_and_orphan_guard(
@@ -394,7 +375,7 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
         ).rows[0]
 
         # Feed an isolated 0-stand-in `gold-hub` strictly through the Hub Transfer Port adapter.
-        with _open_isolated_gold_hub_runner() as hub:
+        with open_isolated_gold_hub_runner() as hub:
             receipt = transfer_region_to_hub_offline(
                 region,
                 hub,

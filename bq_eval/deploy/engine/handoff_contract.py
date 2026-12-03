@@ -7,27 +7,23 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import (
-    FORBIDDEN_HANDOFF_COLUMNS,
-    HANDOFF_PROVENANCE_COLUMNS,
     HANDOFF_SCHEMA_TABLES,
-    STAGED_HANDOFF_TABLES,
+    HANDOFF_WATERMARK_COLUMN,
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
 )
 from bq_eval.core.contract.sql_manifest import (
     OUTWARD_CONTRACT_VIEWS as OUTWARD_CONTRACT_VIEWS,
 )
+from bq_eval.core.engine.handoff_schema import load_handoff_schemas, validate_schema_column
 from bq_eval.core.engine.manifest_validator import (
     validate_manifest_invariants as validate_manifest_invariants,
 )
-from bq_eval.deploy.contract.bootstrap import DeploySettings
+from bq_eval.core.engine.sql_text import split_top_level_commas
 from bq_eval.deploy.engine.silver_deploy import extract_top_level_select_aliases
 
-_SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_ALLOWED_BQ_TYPES: frozenset[str] = frozenset(
-    {"STRING", "INT64", "FLOAT64", "BOOL", "TIMESTAMP", "DATE", "JSON"}
-)
 _CREATE_TABLE_RE = re.compile(
     r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_.-]+)`?\s*\("
 )
@@ -53,30 +49,6 @@ _OUTWARD_VIEWS_BY_MODE: dict[str, tuple[str, ...]] = {
         "v_lob_model_lifecycle_export",
     ),
 }
-
-
-def _split_top_level_commas(body: str) -> list[str]:
-    parts: list[str] = []
-    depth = 0
-    in_sq = False
-    start = 0
-    for idx, ch in enumerate(body):
-        if ch == "'" and (idx == 0 or body[idx - 1] != "\\"):
-            in_sq = not in_sq
-        elif not in_sq:
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth = max(0, depth - 1)
-            elif ch == "," and depth == 0:
-                piece = body[start:idx].strip()
-                if piece:
-                    parts.append(piece)
-                start = idx + 1
-    tail = body[start:].strip()
-    if tail:
-        parts.append(tail)
-    return parts
 
 
 def _extract_balanced_parens(text: str, open_idx: int) -> str | None:
@@ -108,7 +80,7 @@ def parse_create_table_columns(
     if col_block is None:
         return None
     parsed: list[tuple[str, str, str]] = []
-    for raw_col in _split_top_level_commas(col_block):
+    for raw_col in split_top_level_commas(col_block):
         cleaned = re.sub(r"--[^\n]*", "", raw_col).strip()
         if not cleaned:
             continue
@@ -143,91 +115,6 @@ def parse_insert_statements(stmt: str) -> list[tuple[str, list[str], list[str]]]
         select_aliases = extract_top_level_select_aliases(match.group(3))
         found.append((table_short, target_cols, select_aliases))
     return found
-
-
-def _validate_one_column(
-    table_name: str,
-    item: object,
-    seen: set[str],
-) -> tuple[HandoffColumnSpec | None, list[str]]:
-    if not isinstance(item, dict) or set(item.keys()) != {"name", "type", "mode", "description"}:
-        return None, [f"{table_name}.json has malformed column entry {item!r}"]
-    cname, ctype, cmode = str(item["name"]), str(item["type"]).upper(), str(item["mode"]).upper()
-    desc = str(item["description"]).strip()
-    errs: list[str] = []
-    if not _SNAKE_CASE_RE.match(cname):
-        errs.append(f"{table_name}.{cname} must be snake_case")
-    if cname in seen:
-        errs.append(f"{table_name}: duplicate column {cname!r}")
-    seen.add(cname)
-    if cname in FORBIDDEN_HANDOFF_COLUMNS:
-        errs.append(f"{table_name}: forbidden restricted column {cname!r}")
-    if ctype not in _ALLOWED_BQ_TYPES:
-        errs.append(f"{table_name}.{cname}: disallowed type {ctype!r}")
-    if cmode not in {"REQUIRED", "NULLABLE"}:
-        errs.append(f"{table_name}.{cname}: invalid mode {cmode!r}")
-    if len(desc) < 12:
-        errs.append(f"{table_name}.{cname}: description too short")
-    spec = (
-        HandoffColumnSpec(
-            name=cname,
-            type=ctype,
-            mode="REQUIRED" if cmode == "REQUIRED" else "NULLABLE",
-            description=desc,
-        )
-        if cmode in {"REQUIRED", "NULLABLE"}
-        else None
-    )
-    return spec, errs
-
-
-def _validate_schema_rows(
-    table_name: str,
-    raw_rows: object,
-) -> tuple[tuple[HandoffColumnSpec, ...], list[str]]:
-    if not isinstance(raw_rows, list) or not raw_rows:
-        return (), [f"sql/gold/schema/{table_name}.json must be a non-empty JSON list"]
-    errs: list[str] = []
-    specs: list[HandoffColumnSpec] = []
-    seen: set[str] = set()
-    for item in raw_rows:
-        spec, col_errs = _validate_one_column(table_name, item, seen)
-        errs.extend(col_errs)
-        if spec is not None:
-            specs.append(spec)
-    if table_name in TRANSFERRED_HANDOFF_TABLES:
-        leading = tuple(spec.name for spec in specs[: len(HANDOFF_PROVENANCE_COLUMNS)])
-        if leading != HANDOFF_PROVENANCE_COLUMNS:
-            errs.append(
-                f"{table_name}: must lead with provenance columns {HANDOFF_PROVENANCE_COLUMNS}, got {leading}"
-            )
-    return tuple(specs), errs
-
-
-def load_handoff_schemas(
-    sql_dir: Path,
-) -> tuple[dict[str, tuple[HandoffColumnSpec, ...]], list[str]]:
-    """Load and validate all `sql/gold/schema/gold_handoff_*.json` contract files."""
-    schema_dir = sql_dir / "gold" / "schema"
-    if not schema_dir.is_dir():
-        return {}, [f"Missing Gold hand-off schema directory: {schema_dir}"]
-    actual = {p.stem for p in schema_dir.glob("*.json")}
-    expected = set(HANDOFF_SCHEMA_TABLES)
-    errs: list[str] = []
-    if actual != expected:
-        errs.append(
-            f"sql/gold/schema/ mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
-        )
-    schemas: dict[str, tuple[HandoffColumnSpec, ...]] = {}
-    for table_name in HANDOFF_SCHEMA_TABLES:
-        path = schema_dir / f"{table_name}.json"
-        if not path.is_file():
-            continue
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        specs, table_errs = _validate_schema_rows(table_name, raw)
-        errs.extend(table_errs)
-        schemas[table_name] = specs
-    return schemas, errs
 
 
 def _check_ddl_against_schemas(
@@ -295,13 +182,13 @@ def _check_writers_and_views(
     require_staging_writers: bool,
 ) -> list[str]:
     errs: list[str] = []
-    written_staged: set[str] = set()
+    written: set[str] = set()
     verdicts_view_checked = False
     for label, stmt in gold_stmts:
         for tname, target_cols, select_cols in parse_insert_statements(stmt):
             if tname not in schemas:
                 continue
-            written_staged.add(tname)
+            written.add(tname)
             errs.extend(
                 _check_insert_columns(
                     label, tname, target_cols, select_cols, [c.name for c in schemas[tname]]
@@ -310,17 +197,19 @@ def _check_writers_and_views(
         vm = _VIEW_NAME_RE.match(stmt)
         if vm is not None and vm.group(1).rsplit(".", 1)[-1].lower() == "v_eval_verdicts_text_free":
             verdicts_view_checked = True
+            # Staging adds the window and the publish time when it copies the view into the hand-off table.
+            staging_stamped = {"window_from_time", "window_to_time", HANDOFF_WATERMARK_COLUMN}
             expected_verdict_cols = [
                 c.name
                 for c in schemas.get("gold_handoff_eval_verdicts", ())
-                if c.name not in {"window_from_time", "window_to_time"}
+                if c.name not in staging_stamped
             ]
             if extract_top_level_select_aliases(stmt) != expected_verdict_cols:
                 errs.append(
                     f"{label}: v_eval_verdicts_text_free columns drifted from gold_handoff_eval_verdicts.json"
                 )
     if require_staging_writers:
-        missing_writers = sorted(set(STAGED_HANDOFF_TABLES) - written_staged)
+        missing_writers = sorted(set(TRANSFERRED_HANDOFF_TABLES) - written)
         if missing_writers:
             errs.append(
                 f"Regional staging missing INSERT writers for hand-off tables: {missing_writers}"
@@ -386,7 +275,7 @@ def load_outward_view_schemas(
         specs: list[HandoffColumnSpec] = []
         seen: set[str] = set()
         for item in raw:
-            spec, col_errs = _validate_one_column(vname, item, seen)
+            spec, col_errs = validate_schema_column(vname, item, seen)
             errs.extend(col_errs)
             if spec is not None:
                 specs.append(spec)
@@ -426,62 +315,6 @@ def validate_outward_view_contracts(
                 f"missing={sorted(set(expected_cols) - set(actual_cols))})"
             )
     return total_cols, errs
-
-
-def hub_relation_overrides(hub_mode: bool) -> dict[str, str]:
-    """Return relation placeholders routing regional open/eval sources vs Hub hand-off tables."""
-    ho = "${PROJECT_ID}.${GOLD_HANDOFF_DATASET}"
-    if hub_mode:
-        return {
-            "VERDICTS_SOURCE_RELATION": f"{ho}.gold_handoff_eval_verdicts",
-            "VERDICTS_SOURCE_REGION_EXPR": "source_region",
-            "SME_LABELS_RELATION": f"{ho}.gold_handoff_sme_labels",
-            "SME_LABELS_SOURCE_REGION_EXPR": "source_region",
-            "BQ_QUERY_JOBS_RELATION": f"{ho}.gold_handoff_bq_query_jobs",
-            "BQ_QUERY_JOBS_EFFECTIVE_RELATION": f"{ho}.gold_handoff_bq_query_jobs",
-            "TRACE_WATERFALL_SOURCE": f"`{ho}.gold_handoff_open_waterfall`",
-            "STAGED_OPEN_KPI_RELATION": f"{ho}.gold_handoff_open_kpi",
-            "REQUEST_RECONCILIATION_RELATION": f"{ho}.gold_handoff_request_reconciliation",
-            "NUDGE_EVENTS_SOURCE": f"`{ho}.gold_handoff_nudge_events`",
-            "TRACE_EFF_TIER_RELATION": "agent_eval.v_hub_app_effective_risk_tier",
-            "BURST_METRICS_RELATION": f"{ho}.gold_handoff_burst_metrics_1m",
-            "APP_REGISTRY_RELATION": f"{ho}.gold_handoff_app_registry",
-            "APP_REGISTRY_SOURCE_REGION_EXPR": "source_region",
-            "HANDOFF_SOURCE_REGION_EXPR": "source_region",
-            "CAPACITY_POOLS_RELATION": f"{ho}.gold_handoff_capacity_pools",
-            "CAPACITY_ALLOCATIONS_RELATION": f"{ho}.gold_handoff_capacity_allocations",
-            "ALLOWED_MODELS_RELATION": f"{ho}.gold_handoff_allowed_models",
-            "WORKLOAD_THRESHOLDS_RELATION": f"{ho}.gold_handoff_workload_thresholds",
-        }
-    return {
-        "VERDICTS_SOURCE_RELATION": "agent_eval.eval_results",
-        "VERDICTS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-        "SME_LABELS_RELATION": "agent_eval.sme_labels",
-        "SME_LABELS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-        "BQ_QUERY_JOBS_RELATION": "agent_eval.bq_query_jobs",
-        "BQ_QUERY_JOBS_EFFECTIVE_RELATION": "agent_eval.v_regional_bq_query_jobs",
-        "TRACE_WATERFALL_SOURCE": (
-            "`agent_eval.gold_trace_waterfall`("
-            "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), "
-            "CURRENT_TIMESTAMP())"
-        ),
-        "STAGED_OPEN_KPI_RELATION": "agent_eval.gold_staged_open_kpi",
-        "REQUEST_RECONCILIATION_RELATION": "agent_eval.v_regional_inference_request_reconciliation",
-        "NUDGE_EVENTS_SOURCE": (
-            "`${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`("
-            "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), "
-            "CURRENT_TIMESTAMP())"
-        ),
-        "TRACE_EFF_TIER_RELATION": "agent_eval.v_regional_app_effective_risk_tier",
-        "BURST_METRICS_RELATION": "${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m",
-        "APP_REGISTRY_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry",
-        "APP_REGISTRY_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-        "HANDOFF_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-        "CAPACITY_POOLS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools",
-        "CAPACITY_ALLOCATIONS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations",
-        "ALLOWED_MODELS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models",
-        "WORKLOAD_THRESHOLDS_RELATION": "agent_eval.workload_thresholds",
-    }
 
 
 def check_gold_hub_statement_safety(label: str, stmt: str) -> list[str]:

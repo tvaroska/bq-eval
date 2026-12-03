@@ -257,4 +257,15 @@ run "standalone_regulated_prod_locks_worm_and_schedules_split_sa_staging" {
     )
     error_message = "Active regulated_prod profile must enable Split-SA staging and single-template watermark Hub hand-off transfer schedules."
   }
+
+  assert {
+    condition = (
+      strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.agent_eval_handoff.gold_handoff_eval_verdicts")
+      && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.agent_eval_handoff.gold_handoff_workload_thresholds")
+      && !strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.agent_eval.")
+      && !strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.silver_ref.")
+      && !strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.silver_open.")
+    )
+    error_message = "The Hub transfer query must read the regional hand-off dataset only: no regional Gold, silver_ref or silver_open table."
+  }
 }

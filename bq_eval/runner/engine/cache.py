@@ -76,7 +76,7 @@ class DiskTemplateMetadata:
 
 
 def runner_engine_fingerprint() -> str:
-    """Return a deterministic SHA-256 over runner engine modules and `sqlglot` version."""
+    """Return a deterministic SHA-256 over runner engine modules, the SQL renderer and `sqlglot` version."""
     if _ENGINE_FP_CACHE:
         return _ENGINE_FP_CACHE[0]
     engine_dir = Path(__file__).resolve().parent
@@ -84,7 +84,12 @@ def runner_engine_fingerprint() -> str:
     h.update(_CACHE_SCHEMA_VERSION.encode("utf-8"))
     h.update(b"\0")
     h.update(str(getattr(sqlglot, "__version__", "unknown")).encode("utf-8"))
-    for py_path in sorted(engine_dir.glob("*.py")):
+    # The renderer decides the text the runner registers, so a change there must drop the caches too.
+    core_engine_dir = engine_dir.parents[1] / "core" / "engine"
+    renderer_sources = [
+        core_engine_dir / name for name in ("sql_eval.py", "sql_render.py", "sql_text.py")
+    ]
+    for py_path in (*sorted(engine_dir.glob("*.py")), *renderer_sources):
         h.update(b"\0")
         h.update(py_path.name.encode("utf-8"))
         h.update(b"\0")

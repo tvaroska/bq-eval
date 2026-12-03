@@ -1,7 +1,7 @@
 [
   {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for the allowed model rule."},
-  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
-  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the regional staging window that published this row."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the regional staging window that published this row."},
   {"name": "provider", "type": "STRING", "mode": "REQUIRED", "description": "Model provider family."},
   {"name": "model", "type": "STRING", "mode": "REQUIRED", "description": "Canonical model identifier."},
   {"name": "region", "type": "STRING", "mode": "REQUIRED", "description": "Permitted serving region."},
@@ -18,5 +18,6 @@
   {"name": "migration_target_model", "type": "STRING", "mode": "NULLABLE", "description": "Recommended successor model identifier."},
   {"name": "min_cache_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Minimum prefix-cache token floor."},
   {"name": "effective_from", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "SCD-2 inclusive effective start timestamp."},
-  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."}
+  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this allowed model row."}
 ]

@@ -26,71 +26,6 @@ JsonStepFn = Callable[[object, list[str | int]], tuple[bool, object]]
 BQ_JSON_BOOL_TRUE = "__BQ_JSON_BOOL_TRUE__"
 BQ_JSON_BOOL_FALSE = "__BQ_JSON_BOOL_FALSE__"
 
-DEFAULT_SILVER_SQL_PARAMS: Mapping[str, str] = {
-    "PROJECT_ID": "showcase-project",
-    "LOCATION": "US",
-    "SILVER_INTERNAL_DATASET": "silver_internal",
-    "SILVER_REF_DATASET": "silver_ref",
-    "SILVER_OPEN_DATASET": "silver_open",
-    "SILVER_RESTRICTED_DATASET": "silver_restricted",
-    "TRACES_DATASET_ID": "obs_traces",
-    "PLATFORM_TRACES_DATASET_ID": "platform_traces",
-    "PLATFORM_TRACES_TABLE_ID": "_AllSpans",
-    "LOGS_DATASET_ID": "obs_logs",
-    "PLATFORM_LOGS_DATASET_ID": "platform_logs",
-    "PLATFORM_LOGS_TABLE_ID": "_AllLogs",
-    "READ_MARGIN_MINUTES": "60",
-    "SETTLE_MINUTES": "5",
-    "OUTCOME_LOOKBACK_DAYS": "30",
-    "CONNECTION_ID": "us.vertex_ai_connection",
-    "PAYLOAD_BUCKET": "showcase-project-payloads",
-    "SHAPE3_PREFIX": "",
-    "SHAPE3_FORMAT": "JSON",
-    "SHAPE3_CACHE_OPTIONS": "",
-    "DATASET_ID": "agent_eval",
-    "GOLD_INTERNAL_DATASET": "agent_eval_internal",
-    "GOLD_HANDOFF_DATASET": "agent_eval_handoff",
-    "SOURCE_REGION": "local",
-    "GOLD_LOOKBACK_HOURS": "720",
-    "RAP_GRANTEES_SQL": "'allAuthenticatedUsers'",
-    "RAP_ADMIN_POLICY_SQL": "",
-    "VERDICTS_SOURCE_RELATION": "agent_eval.eval_results",
-    "VERDICTS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-    "SME_LABELS_RELATION": "agent_eval.sme_labels",
-    "SME_LABELS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-    "BQ_QUERY_JOBS_RELATION": "agent_eval.bq_query_jobs",
-    "BQ_QUERY_JOBS_EFFECTIVE_RELATION": "agent_eval.v_regional_bq_query_jobs",
-    "TRACE_WATERFALL_SOURCE": (
-        "`agent_eval.gold_trace_waterfall`("
-        "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), "
-        "CURRENT_TIMESTAMP())"
-    ),
-    "STAGED_OPEN_KPI_RELATION": "agent_eval.gold_staged_open_kpi",
-    "REQUEST_RECONCILIATION_RELATION": "agent_eval.v_regional_inference_request_reconciliation",
-    "NUDGE_EVENTS_SOURCE": (
-        "`${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`("
-        "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), "
-        "CURRENT_TIMESTAMP())"
-    ),
-    "TRACE_EFF_TIER_RELATION": "agent_eval.v_regional_app_effective_risk_tier",
-    "BURST_METRICS_RELATION": "${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m",
-    "APP_REGISTRY_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry",
-    "APP_REGISTRY_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-    "HANDOFF_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
-    "CAPACITY_POOLS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools",
-    "CAPACITY_ALLOCATIONS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations",
-    "ALLOWED_MODELS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models",
-    "WORKLOAD_THRESHOLDS_RELATION": "agent_eval.workload_thresholds",
-    "SUMMARY_TRACES_RELATION": "agent_eval_handoff.gold_handoff_trace_eval",
-    "SUMMARY_OUTCOMES_RELATION": "agent_eval.v_hub_app_outcomes",
-    "SUMMARY_VERDICTS_RELATION": "agent_eval.v_eval_verdict_priced",
-    "OUTCOME_SLICES_RELATION": "agent_eval_handoff.gold_handoff_outcomes",
-    "OUTCOME_TRACES_RELATION": "agent_eval_handoff.gold_handoff_outcome_traces",
-    "OUTCOME_VERDICTS_RELATION": "agent_eval.v_eval_verdict_priced",
-    "OUTCOME_ROLLUP_RELATION": "agent_eval.v_hub_outcome_rollup",
-    "LIVE_OUTCOME_ROLLUP_RELATION": "agent_eval.v_hub_outcome_rollup",
-}
-
 SILVER_MANIFEST_TABLE_MAP: Mapping[str, str] = {
     "app_registry": "silver_ref.app_registry",
     "tools": "silver_ref.tools",
@@ -111,18 +46,6 @@ _SCALAR_UDF_MAP: Mapping[str, str] = {
     "jcs_sha256": "BQ_JCS_SHA256",
     "jcs_tool_args_sha256": "BQ_JCS_TOOL_ARGS_SHA256",
 }
-
-
-def render_silver_sql(sql: str, params: Mapping[str, str] | None = None) -> str:
-    """Substitute `${PARAM}` placeholders in Silver/Gold SQL files using ADR-048/ADR-056 defaults."""
-    merged = dict(DEFAULT_SILVER_SQL_PARAMS)
-    if params:
-        merged.update(params)
-    rendered = sql
-    for _ in range(2):
-        for key, val in merged.items():
-            rendered = rendered.replace(f"${{{key}}}", val)
-    return rendered
 
 
 def _compact_json(value: object) -> str:

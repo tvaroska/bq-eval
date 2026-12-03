@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,10 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bq_eval.core.contract.handoff import (
-    FORBIDDEN_HANDOFF_COLUMNS,
-    HANDOFF_PROVENANCE_COLUMNS,
     HANDOFF_SCHEMA_TABLES,
-    STAGED_HANDOFF_TABLES,
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
     HandoffTransferReceipt,
@@ -34,28 +30,6 @@ _REGION_RE = re.compile(r"^[a-zA-Z0-9_-]{2,32}$")
 _BATCH_ID_RE = re.compile(r"^[a-zA-Z0-9_.:-]{4,128}$")
 _GCS_URI_RE = re.compile(r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/[a-zA-Z0-9_./-]+$")
 _UNRESOLVED_TPL_RE = re.compile(r"\$\{[a-zA-Z0-9_]+\}")
-_STAGED_SET: frozenset[str] = frozenset(STAGED_HANDOFF_TABLES)
-
-HANDOFF_TRANSFER_SOURCE_RELATIONS: tuple[tuple[str, str], ...] = (
-    ("handoff", "gold_handoff_trace_eval"),
-    ("handoff", "gold_handoff_outcomes"),
-    ("handoff", "gold_handoff_outcome_traces"),
-    ("handoff", "gold_handoff_tombstones"),
-    ("handoff", "gold_handoff_staging_runs"),
-    ("handoff", "gold_handoff_open_waterfall"),
-    ("handoff", "gold_handoff_open_kpi"),
-    ("handoff", "gold_handoff_request_reconciliation"),
-    ("handoff", "gold_handoff_nudge_events"),
-    ("gold", "v_eval_verdicts_text_free"),
-    ("gold", "sme_labels"),
-    ("gold", "v_regional_bq_query_jobs"),
-    ("gold", "workload_thresholds"),
-    ("silver_open", "burst_metrics_1m"),
-    ("silver_ref", "app_registry"),
-    ("silver_ref", "capacity_pools"),
-    ("silver_ref", "capacity_allocations"),
-    ("silver_ref", "allowed_models"),
-)
 
 
 def parse_iso_utc(raw: str, name: str) -> datetime:
@@ -121,12 +95,7 @@ def validate_handoff_transfer_spec(
         raise ValueError(f"from_time ({spec.from_time}) must precede to_time ({spec.to_time}).")
     src_proj = validate_sql_identifier(spec.source_project, "source_project", allow_hyphen=True)
     hub_proj = validate_sql_identifier(spec.hub_project, "hub_project", allow_hyphen=True)
-    src_gold = validate_sql_identifier(spec.source_gold_dataset, "source_gold_dataset")
     src_ho = validate_sql_identifier(spec.source_handoff_dataset, "source_handoff_dataset")
-    src_ref = validate_sql_identifier(spec.source_silver_ref_dataset, "source_silver_ref_dataset")
-    src_open = validate_sql_identifier(
-        spec.source_silver_open_dataset, "source_silver_open_dataset"
-    )
     hub_ho = validate_sql_identifier(spec.hub_handoff_dataset, "hub_handoff_dataset")
     if spec.active_window_hours < 1:
         raise ValueError(f"active_window_hours must be >= 1, got {spec.active_window_hours}")
@@ -146,35 +115,13 @@ def validate_handoff_transfer_spec(
             "to_time": to_dt.isoformat(),
             "source_project": src_proj,
             "hub_project": hub_proj,
-            "source_gold_dataset": src_gold,
             "source_handoff_dataset": src_ho,
-            "source_silver_ref_dataset": src_ref,
-            "source_silver_open_dataset": src_open,
             "hub_handoff_dataset": hub_ho,
             "staging_gcs_uri": staging_uri,
             "batch_id": batch_id,
         }
     )
     return normalized, format_bq_ts(from_dt), format_bq_ts(to_dt)
-
-
-def load_handoff_schema_columns(
-    sql_dir: Path | None = None,
-) -> dict[str, tuple[HandoffColumnSpec, ...]]:
-    """Load ordered column specs from `sql/gold/schema/gold_handoff_*.json` and guard forbidden columns."""
-    schema_dir = resolve_sql_dir(sql_dir) / "gold" / "schema"
-    if not schema_dir.is_dir():
-        raise ValueError(f"Missing Gold hand-off schema directory: {schema_dir}")
-    out: dict[str, tuple[HandoffColumnSpec, ...]] = {}
-    for table_name in HANDOFF_SCHEMA_TABLES:
-        path = schema_dir / f"{table_name}.json"
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        specs = tuple(HandoffColumnSpec.model_validate(item) for item in raw)
-        leaked = sorted({c.name for c in specs} & FORBIDDEN_HANDOFF_COLUMNS)
-        if leaked:
-            raise ValueError(f"Forbidden restricted columns in {table_name}.json: {leaked}")
-        out[table_name] = specs
-    return out
 
 
 def _template_vars(
@@ -188,9 +135,6 @@ def _template_vars(
     values: dict[str, str] = {
         "source_project": norm.source_project,
         "source_handoff_dataset": norm.source_handoff_dataset,
-        "source_gold_dataset": norm.source_gold_dataset,
-        "source_silver_ref_dataset": norm.source_silver_ref_dataset,
-        "source_silver_open_dataset": norm.source_silver_open_dataset,
         "hub_project": norm.hub_project,
         "hub_handoff_dataset": norm.hub_handoff_dataset,
         "source_region": norm.source_region,
@@ -203,10 +147,6 @@ def _template_vars(
     for tname in HANDOFF_SCHEMA_TABLES:
         short = tname.removeprefix("gold_handoff_")
         values[f"cols_{short}"] = ", ".join(c.name for c in schemas[tname])
-        if tname not in _STAGED_SET and tname != "gold_handoff_batches":
-            values[f"non_prov_{short}"] = ", ".join(
-                c.name for c in schemas[tname] if c.name not in HANDOFF_PROVENANCE_COLUMNS
-            )
     return values
 
 

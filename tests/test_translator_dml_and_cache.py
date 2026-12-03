@@ -9,7 +9,8 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from bq_eval.deploy.contract.bootstrap import DeploySettings
+from bq_eval.core.contract.deploy_settings import DeploySettings
+from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.runner.engine.cache import (
     compute_sql_tree_fingerprint,
     load_staged_query,
@@ -24,7 +25,6 @@ from bq_eval.runner.engine.dml import (
     execute_alter_table_ddl,
     execute_create_table_ddl,
     execute_merge_statement,
-    split_bigquery_script_statements,
 )
 from bq_eval.runner.engine.procedures import canonical_procedure_key, parse_procedure_def
 from bq_eval.runner.engine.rewriter import sqlite_table_name
@@ -37,7 +37,7 @@ from bq_eval.runner.engine.tvf import (
 pytestmark = pytest.mark.unit
 
 
-def test_split_bigquery_script_statements_preserves_procedures_transactions_and_case() -> None:
+def test_split_sql_statements_preserves_procedures_transactions_and_case() -> None:
     script = """
     -- Leading comment; with semicolon inside
     CREATE TABLE IF NOT EXISTS `agent_eval.t1` (id STRING, note STRING);
@@ -50,7 +50,7 @@ def test_split_bigquery_script_statements_preserves_procedures_transactions_and_
     END;
     SELECT 1;
     """
-    stmts = split_bigquery_script_statements(script)
+    stmts = split_sql_statements(script)
     assert len(stmts) == 3
     assert stmts[0].startswith("CREATE TABLE IF NOT EXISTS")
     assert stmts[1].startswith("CREATE OR REPLACE PROCEDURE")

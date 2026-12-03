@@ -13,13 +13,13 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Unpack
 
-from bq_eval.core.contract.sql_manifest import manifest_stage_for_path
-from bq_eval.core.engine.ports import QueryRunner
-from bq_eval.core.engine.sql_eval import validate_sql_identifier
-from bq_eval.deploy.contract.bootstrap import (
+from bq_eval.core.contract.deploy_settings import (
     DeploySettings,
     DeploySettingsBodyOverrides,
 )
+from bq_eval.core.contract.sql_manifest import manifest_stage_for_path
+from bq_eval.core.engine.ports import QueryRunner
+from bq_eval.core.engine.sql_eval import validate_sql_identifier
 from bq_eval.deploy.engine.silver_deploy import (
     build_gold_view_authorizations,
     build_silver_routine_authorizations,

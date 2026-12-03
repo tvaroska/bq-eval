@@ -1,7 +1,7 @@
 [
   {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier stamping which spoke produced this verdict row."},
-  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
-  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the regional staging window that published this row."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the regional staging window that published this row."},
   {"name": "eval_id", "type": "STRING", "mode": "REQUIRED", "description": "Unique evaluation record identifier."},
   {"name": "eval_run_id", "type": "STRING", "mode": "NULLABLE", "description": "Logical run identifier grouping traces evaluated in one batch or experiment."},
   {"name": "trace_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluated W3C trace identifier."},
@@ -30,5 +30,6 @@
   {"name": "amended_clause_ids", "type": "STRING", "mode": "NULLABLE", "description": "Comma-separated clause IDs modified under the active policy revision."},
   {"name": "target_clause_id", "type": "STRING", "mode": "NULLABLE", "description": "Optional clause identifier evaluated for clause-scoped NFR gating."},
   {"name": "is_synthetic", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE for synthetic or simulated judge rows excluded from production calibration."},
-  {"name": "evaluated_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC judge execution timestamp."}
+  {"name": "evaluated_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC judge execution timestamp."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this judge verdict row."}
 ]

@@ -12,15 +12,15 @@ from sqlglot import exp
 
 from bq_eval.core.contract.otel import FinOpsTrafficType
 from bq_eval.core.contract.results import ConfusionMatrix
+from bq_eval.core.engine.sql_render import render_sql
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.silver_deploy import (
     SILVER_SQL_ORDER,
     build_gold_view_authorizations,
     build_silver_routine_authorizations,
 )
-from bq_eval.runner.contract.spec import RunnerConfig
+from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
-from bq_eval.runner.engine.silver_udfs import render_silver_sql
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans, seed_sme_confusion
 
 SILVER_DIR = SQL_DIR / "silver"
@@ -40,7 +40,7 @@ def _load_silver_tvf_asts() -> dict[str, exp.Expr]:
     for rel in SILVER_SQL_ORDER:
         if rel == "silver/shape3.sql":
             continue
-        rendered = render_silver_sql((SQL_DIR / rel).read_text(encoding="utf-8"))
+        rendered = render_sql((SQL_DIR / rel).read_text(encoding="utf-8"), OFFLINE_DEPLOY_SETTINGS)
         for stmt in sqlglot.parse(rendered, read="bigquery"):
             if not isinstance(stmt, exp.Create) or stmt.expression is None:
                 continue

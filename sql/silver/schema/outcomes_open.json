@@ -3,9 +3,9 @@
   {"name": "is_closed", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when an outcome.closed span or event is observed within the bounded lookback window."},
   {"name": "open_time", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "Earliest outcome.opened event_time (NULL when no opening event was emitted)."},
   {"name": "close_time", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "Timestamp of the winning outcome.closed record (authority system_of_record > platform > application, then earliest event_time, tie-break event_id asc; NULL when open; ADR-047)."},
-  {"name": "outcome_status", "type": "STRING", "mode": "NULLABLE", "description": "Terminal outcome.status (succeeded, failed, abandoned, escalated, rejected, denied; NULL when open or unreported)."},
-  {"name": "outcome_owner", "type": "STRING", "mode": "NULLABLE", "description": "Claimed owning application ID from outcome.owner."},
-  {"name": "outcome_parent_id", "type": "STRING", "mode": "NULLABLE", "description": "Optional parent outcome identifier from outcome.parent_id."},
+  {"name": "outcome_status", "type": "STRING", "mode": "NULLABLE", "description": "Terminal outcome.status (succeeded, failed, abandoned, escalated, rejected, denied; NULL when open or unreported) (NULL when not a short code)."},
+  {"name": "outcome_owner", "type": "STRING", "mode": "NULLABLE", "description": "Claimed owning application ID from outcome.owner (NULL when not a short code)."},
+  {"name": "outcome_parent_id", "type": "STRING", "mode": "NULLABLE", "description": "Optional parent outcome identifier from outcome.parent_id (NULL when not a short code)."},
   {"name": "case_id", "type": "STRING", "mode": "NULLABLE", "description": "Earliest non-null bq_eval.case_id across member traces."},
   {"name": "eval_run_id", "type": "STRING", "mode": "NULLABLE", "description": "Earliest non-null bq_eval.eval_run_id across member traces."},
   {"name": "page_count", "type": "INT64", "mode": "NULLABLE", "description": "MAX of page_count across member traces (NULL when unreported)."},
@@ -21,5 +21,6 @@
   {"name": "last_span_arrival_time", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "Latest receive_time across spans of member traces (NULL when trace_count = 0)."},
   {"name": "business_unit", "type": "STRING", "mode": "NULLABLE", "description": "Business unit resolved from outcome_owner in app_registry else earliest member trace owner."},
   {"name": "extends_outside_window", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when member traces or events exist in [from_time - outcome_lookback_days, to_time + read_margin) outside [from_time, to_time)."},
+  {"name": "blanked_text_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of this row's writer-supplied string columns (outcome_status, outcome_owner, outcome_parent_id) whose value was not a short code (ASCII letters, digits, _ . : -; at most 64 characters) and is NULL here; silver_restricted.outcomes keeps the value (0 when none)."},
   {"name": "labels", "type": "JSON", "mode": "NULLABLE", "description": "Open-safe registered slice-only attributes JSON object."}
 ]

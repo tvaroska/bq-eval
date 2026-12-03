@@ -10,11 +10,11 @@ from bq_eval.core.contract.otel import TracePayloadRecord
 from bq_eval.core.engine.sql_eval import build_ai_evaluate_agent_sql
 from tests.conftest import (
     SQL_DIR,
-    make_eval_result_row,
     make_span,
     open_runner_for_spans,
     parse_bigquery_sql,
 )
+from tests.support_sql_guards import extract_selected_candidates_query
 
 
 def _extract_quota_exceeded_query(
@@ -39,36 +39,6 @@ def _extract_quota_exceeded_query(
         .replace("UNNEST(v_app_batches)", "req_batches")
         .replace("v_quota_date_utc", f"DATE '{quota_date_utc}'")
         .replace("v_batch_tokens", str(batch_tokens))
-    )
-
-
-def _extract_selected_candidates_query(  # noqa: PLR0913
-    quota_sql: str,
-    *,
-    rubric_id: str = "groundedness_4pt_v1",
-    quota_date_utc: str = "2026-11-21",
-    now_utc: str = "2026-11-21T12:00:00Z",
-    headroom_tokens: int = 1000,
-    lookback_hours: int = 24,
-    canary_pct: int = 100,
-    select_cols: str = "trace_id, apphub_application_id, est_call_tokens",
-) -> str:
-    start_marker = "CREATE OR REPLACE TEMP TABLE _quota_selected_candidates AS\n"
-    end_marker = ";\n\n    SET v_selected_count"
-    inner = quota_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
-    return (
-        inner.replace("p_rubric_id", f"'{rubric_id}'")
-        .replace("v_quota_date_utc", f"DATE '{quota_date_utc}'")
-        .replace("v_now_utc", f"TIMESTAMP '{now_utc}'")
-        .replace("v_lookback_hours", str(lookback_hours))
-        .replace("v_call_headroom_tokens", str(headroom_tokens))
-        .replace("v_eval_run_id", "'sched_test_run'")
-        .replace("COALESCE(p_canary_sample_pct, 10)", str(canary_pct))
-        .replace(
-            "SELECT * EXCEPT (app_cumulative_tokens, global_cumulative_tokens, "
-            "app_remaining_today, global_remaining_today)",
-            f"SELECT {select_cols}",
-        )
     )
 
 
@@ -452,7 +422,7 @@ def test_rejected_judge_rows_stay_in_burn_and_dedup() -> None:
         assert int(str(sum_row["judged_samples"])) == 1
         assert float(str(sum_row["raw_judge_pass_rate"])) == pytest.approx(1.0)
 
-        cand_q = _extract_selected_candidates_query(quota_sql)
+        cand_q = extract_selected_candidates_query(quota_sql)
         selected_ids = [str(r["trace_id"]) for r in runner.query(cand_q).rows]
         assert selected_ids == ["tr-s19-fresh"]
 
@@ -494,174 +464,6 @@ def test_quota_procedure_exit_reasons_and_date_pin() -> None:
         assert int(str(clamp_rows["zero_val"])) == 1
         assert int(str(clamp_rows["null_val"])) == 24
         assert int(str(clamp_rows["huge_val"])) == 168
-
-
-def _assert_quota_views_and_procedure_sql_guards() -> None:
-    """Guard `FAILED_BILLED`, exact cap boundary, and procedure candidate-selection SQL."""
-    quota_path = SQL_DIR / "gold" / "regional" / "quota_guard.sql"
-    quota_text = quota_path.read_text(encoding="utf-8")
-    assert "IF COALESCE(v_quota_exceeded, TRUE) THEN" in quota_text
-    assert "UNNEST(v_app_batches)" in quota_text
-    assert "MERGE INTO `agent_eval.eval_daily_quota_state`" in quota_text
-    assert "UPDATE `agent_eval.eval_daily_quota_state`" in quota_text
-    assert "COALESCE(status, '') = ''" in quota_text
-    assert "ordinal_score BETWEEN 1 AND 4" in quota_text
-    assert "EXCEPTION WHEN ERROR THEN" in quota_text
-    assert "SET status = 'FAILED_BILLED'" in quota_text
-
-    base = datetime(2026, 11, 21, 11, 10, 0, tzinfo=UTC)
-    cand_specs = [
-        ("tr-p-a1", "o1", "app-a", 0),
-        ("tr-p-a2", "o2", "app-a", 60),
-        ("tr-p-a3", "o3", "app-a", 120),
-        ("tr-p-b1", "o4", "app-b", 180),
-        ("tr-p-b2", "o5", "app-b", 240),
-    ]
-    spans = [
-        make_span(tid, f"sp-{tid}", app_id=app_id, outcome_id=oid, offset_s=off, base_time=base)
-        for tid, oid, app_id, off in cand_specs
-    ]
-    payloads = [
-        TracePayloadRecord(
-            trace_id=tid,
-            apphub_application_id=app_id,
-            ingested_at=base + timedelta(seconds=off),
-            user_prompt="x" * 6600,
-            retrieved_context="",
-            final_response="ok",
-        )
-        for tid, _, app_id, off in cand_specs
-    ]
-    with open_runner_for_spans(
-        spans,
-        payloads=payloads,
-        current_date_utc="2026-11-21",
-        current_timestamp_utc="2026-11-21T12:00:00+00:00",
-    ) as runner:
-        runner.load_rows(
-            "agent_eval.eval_daily_quota_config",
-            [
-                {
-                    "quota_name": "default_step2_daily_cap",
-                    "apphub_application_id": "*",
-                    "daily_judge_token_cap": 10_000,
-                    "per_app_default_token_cap": 6_000,
-                    "max_output_tokens": 1_000,
-                    "thinking_budget_tokens": 0,
-                    "updated_at": "2026-11-21T00:00:00+00:00",
-                }
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "agent_eval.eval_daily_quota_reservations",
-            [
-                {
-                    "reservation_id": "r-fb",
-                    "quota_date_utc": "2026-11-21",
-                    "apphub_application_id": "app-q",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "reserved_tokens": 4_000,
-                    "status": "FAILED_BILLED",
-                    "created_at": "2026-11-21T08:00:00+00:00",
-                    "updated_at": "2026-11-21T08:01:00+00:00",
-                },
-                {
-                    "reservation_id": "r-rel",
-                    "quota_date_utc": "2026-11-21",
-                    "apphub_application_id": "app-q",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "reserved_tokens": 99_999,
-                    "status": "RELEASED",
-                    "created_at": "2026-11-21T08:00:00+00:00",
-                    "updated_at": "2026-11-21T08:01:00+00:00",
-                },
-                {
-                    "reservation_id": "r-com",
-                    "quota_date_utc": "2026-11-21",
-                    "apphub_application_id": "app-q",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "reserved_tokens": 99_999,
-                    "status": "COMMITTED",
-                    "created_at": "2026-11-21T08:00:00+00:00",
-                    "updated_at": "2026-11-21T08:01:00+00:00",
-                },
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "agent_eval.eval_results",
-            [
-                {
-                    "eval_id": "e-q1",
-                    "eval_run_id": "r1",
-                    "trace_id": "t-q1",
-                    "apphub_application_id": "app-q",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "judge_model": "gemini-3.8-flash",
-                    "sampling_stratum": "CANARY_5PCT",
-                    "rule0_pass": True,
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 2_000,
-                    "judge_output_tokens": 0,
-                    "judge_thinking_tokens": 0,
-                    "evaluated_at": "2026-11-21T09:00:00+00:00",
-                },
-                {
-                    "eval_id": "e-q2",
-                    "eval_run_id": "r1",
-                    "trace_id": "t-q2",
-                    "apphub_application_id": "app-other",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "judge_model": "gemini-3.8-flash",
-                    "sampling_stratum": "CANARY_5PCT",
-                    "rule0_pass": True,
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 3_999,
-                    "judge_output_tokens": 0,
-                    "judge_thinking_tokens": 0,
-                    "evaluated_at": "2026-11-21T09:00:00+00:00",
-                },
-            ],
-            append=False,
-        )
-        g_below = runner.query("SELECT * FROM `agent_eval.v_step2_daily_quota_status`").rows[0]
-        a_rows = {
-            str(r["apphub_application_id"]): dict(r)
-            for r in runner.query("SELECT * FROM `agent_eval.v_step2_app_daily_quota_status`").rows
-        }
-        assert int(str(g_below["tokens_reserved_today"])) == 4_000
-        assert int(str(g_below["tokens_remaining_today"])) == 1
-        assert int(str(g_below["quota_available"])) == 1
-        assert int(str(a_rows["app-q"]["app_tokens_reserved_today"])) == 4_000
-        assert int(str(a_rows["app-q"]["app_tokens_remaining_today"])) == 0
-        assert int(str(a_rows["app-q"]["app_quota_available"])) == 0
-
-        runner.load_rows(
-            "agent_eval.eval_results",
-            [
-                {
-                    **make_eval_result_row(
-                        "e-q3", "r1", "t-q3", "app-other", evaluated_at="2026-11-21T09:05:00+00:00"
-                    ),
-                    "sampling_stratum": "CANARY_5PCT",
-                    "judge_input_tokens": 1,
-                    "judge_output_tokens": 0,
-                    "judge_thinking_tokens": 0,
-                }
-            ],
-            append=True,
-        )
-        g_exact = runner.query(
-            "SELECT tokens_remaining_today, quota_available FROM `agent_eval.v_step2_daily_quota_status`"
-        ).rows[0]
-        assert int(str(g_exact["tokens_remaining_today"])) == 0
-        assert int(str(g_exact["quota_available"])) == 0
-
-        runner.load_rows("agent_eval.eval_results", (), append=False)
-        runner.load_rows("agent_eval.eval_daily_quota_reservations", (), append=False)
-        selected = runner.query(_extract_selected_candidates_query(quota_text)).rows
-        assert [str(r["trace_id"]) for r in selected] == ["tr-p-a1", "tr-p-a2", "tr-p-b1"]
 
 
 def test_s36_quota_stratum_tail_and_example_view() -> None:
@@ -722,7 +524,7 @@ def test_s36_quota_stratum_tail_and_example_view() -> None:
         cand0 = {
             str(r["trace_id"]): str(r["sampling_stratum"])
             for r in runner.query(
-                _extract_selected_candidates_query(
+                extract_selected_candidates_query(
                     quota_sql,
                     canary_pct=0,
                     select_cols="trace_id, tail_class, sampling_stratum, est_call_tokens",
@@ -734,7 +536,7 @@ def test_s36_quota_stratum_tail_and_example_view() -> None:
         cand100 = {
             str(r["trace_id"]): str(r["sampling_stratum"])
             for r in runner.query(
-                _extract_selected_candidates_query(
+                extract_selected_candidates_query(
                     quota_sql,
                     canary_pct=100,
                     select_cols="trace_id, tail_class, sampling_stratum, est_call_tokens",

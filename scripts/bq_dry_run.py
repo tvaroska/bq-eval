@@ -17,22 +17,22 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.sql_manifest import manifest_hub_dry_run_paths
 from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
 )
-from bq_eval.deploy.contract.bootstrap import DeploySettings
+from bq_eval.core.engine.sql_text import split_sql_statements
+from bq_eval.core.engine.sql_text import (
+    strip_leading_sql_comments as strip_leading_sql_comments,
+)
 from bq_eval.deploy.engine.bootstrap import (
     SKIP_DRY_RUN_PREFIXES as SKIP_DRY_RUN_PREFIXES,
 )
 from bq_eval.deploy.engine.bootstrap import (
     should_skip_dry_run_statement,
-    split_sql_statements_stdlib,
     substitute_sql_parameters,
-)
-from bq_eval.deploy.engine.bootstrap import (
-    strip_leading_sql_comments as strip_leading_sql_comments,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -88,11 +88,6 @@ def qualify_project_datasets(  # noqa: PLR0913
 def should_skip_dry_run(statement: str) -> bool:
     """Return True for empty/comment-only chunks and bootstrap DDL skipped in `--dry_run`."""
     return should_skip_dry_run_statement(statement)
-
-
-def split_sql_statements(sql: str) -> list[str]:
-    """Split a multi-statement BigQuery SQL script via `bootstrap.split_sql_statements_stdlib`."""
-    return split_sql_statements_stdlib(sql)
 
 
 def _generated_sql_cases(

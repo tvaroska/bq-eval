@@ -30,7 +30,7 @@ from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.handoff_contract import OUTWARD_CONTRACT_VIEWS
 from bq_eval.finops.contract.capacity_export import (
     CAPACITY_EXPORT_SCHEMA_VERSION,
-    CapacityExportEnvelopeV1_2,
+    CapacityExportEnvelope,
 )
 from bq_eval.finops.engine.chargeback_three_pool import (
     TrafficLane,
@@ -466,7 +466,7 @@ def test_capacity_export_warehouse_bigquery_backend_path_returns_typed_v1_1() ->
         max_hours=168,
     )
     env = build_capacity_export_envelope(args, query_runner=_mock_runner)
-    assert isinstance(env, CapacityExportEnvelopeV1_2)
+    assert isinstance(env, CapacityExportEnvelope)
     assert env.schema_version == CAPACITY_EXPORT_SCHEMA_VERSION
     assert env.corpus_id == "bigquery:hub-prod-01.agent_eval"
     assert env.model == "gemini-3.8-flash"

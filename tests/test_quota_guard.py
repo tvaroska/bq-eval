@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scripts.bq_dry_run import split_sql_statements
+from bq_eval.core.engine.sql_text import split_sql_statements
 from tests.conftest import SQL_DIR, open_runner_for_spans
 
 

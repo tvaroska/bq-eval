@@ -14,7 +14,10 @@ from types import TracebackType
 import sqlglot
 from sqlglot import exp
 
+from bq_eval.core.engine.sql_render import render_sql
+from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.runner.contract.spec import (
+    OFFLINE_DEPLOY_SETTINGS,
     FixtureTableLoadResult,
     RunnerConfig,
     RunnerQueryResult,
@@ -34,7 +37,6 @@ from bq_eval.runner.engine.dml import (
     execute_alter_table_ddl,
     execute_create_table_ddl,
     execute_merge_statement,
-    split_bigquery_script_statements,
 )
 from bq_eval.runner.engine.procedures import (
     AiGenerateTableHandler,
@@ -43,10 +45,7 @@ from bq_eval.runner.engine.procedures import (
     execute_stored_procedure,
     parse_procedure_def,
 )
-from bq_eval.runner.engine.silver_udfs import (
-    SILVER_MANIFEST_TABLE_MAP,
-    render_silver_sql,
-)
+from bq_eval.runner.engine.silver_udfs import SILVER_MANIFEST_TABLE_MAP
 from bq_eval.runner.engine.sqlite_udfs import (
     new_sqlite_bq_conn,
     normalize_bq_timestamp,
@@ -526,14 +525,9 @@ class OfflineSqlRunner:
             schema_dir=schema_dir,
         )
 
-    def register_silver_file(
-        self,
-        sql_path: Path,
-        *,
-        params: Mapping[str, str] | None = None,
-    ) -> list[str]:
-        """Render placeholders in a `sql/silver/*.sql` file and register its SQL objects."""
-        rendered = render_silver_sql(sql_path.read_text(encoding="utf-8"), params=params)
+    def register_silver_file(self, sql_path: Path) -> list[str]:
+        """Render one file under `sql/` with the offline settings and register its SQL objects."""
+        rendered = render_sql(sql_path.read_text(encoding="utf-8"), OFFLINE_DEPLOY_SETTINGS)
         return self.register_sql(rendered)
 
     def _register_table_stmt(self, stmt: exp.Create) -> str | None:
@@ -630,7 +624,7 @@ class OfflineSqlRunner:
         """Register BigQuery table functions, views, tables, ALTERs, or MERGEs from a SQL script."""
         self._ensure_registry_hydrated()
         registered: list[str] = []
-        for raw_stmt in split_bigquery_script_statements(sql):
+        for raw_stmt in split_sql_statements(sql):
             special = self._register_special_head(raw_stmt)
             if special is not None:
                 if special:

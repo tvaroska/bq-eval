@@ -12,6 +12,7 @@ from bq_eval.core.contract.pricing import (
     MANAGED_EVALUATE_AGENT_METRICS,
 )
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS, build_autorater_system_prompt
+from bq_eval.core.engine.sql_text import split_sql_statements
 
 __all__ = [
     "OUTCOME_BINDING_HUB",
@@ -27,9 +28,11 @@ __all__ = [
     "build_ai_generate_table_judge_sql",
     "escape_sql_xml_expr",
     "outcome_rollup_bindings_for_mode",
+    "outcome_rollup_placeholders",
     "render_calibrated_summary_sql",
     "render_outcome_rollup_sql_variants",
     "summary_bindings_for_mode",
+    "summary_placeholders",
     "validate_sql_identifier",
 ]
 
@@ -558,27 +561,6 @@ def outcome_rollup_bindings_for_mode(mode: str) -> tuple[OutcomeRollupBinding, .
     return ()
 
 
-_SQL_SPLIT_TOKEN_RE = re.compile(
-    r"--[^\n]*|/\*[\s\S]*?\*/|'(?:\\.|[^'])*'|\"(?:\\.|[^\"])*\"|`[^`]*`|;"
-)
-
-
-def _split_top_level_sql(raw_sql: str) -> list[str]:
-    """Split top-level semicolon-terminated SQL statements while ignoring quotes and comments."""
-    stmts: list[str] = []
-    start = 0
-    for match in _SQL_SPLIT_TOKEN_RE.finditer(raw_sql):
-        if match.group(0) == ";":
-            stmt = raw_sql[start : match.start()].strip()
-            if stmt:
-                stmts.append(stmt)
-            start = match.end()
-    tail = raw_sql[start:].strip()
-    if tail:
-        stmts.append(tail)
-    return stmts
-
-
 _NAMED_VIEW_RE = re.compile(
     r"CREATE\s+OR\s+REPLACE\s+VIEW\s+`([a-zA-Z0-9_.-]+)`\s+AS\b",
     re.IGNORECASE,
@@ -588,11 +570,21 @@ _NAMED_VIEW_RE = re.compile(
 def _extract_named_view_templates(raw_sql: str) -> dict[str, str]:
     """Index top-level `CREATE OR REPLACE VIEW` statements in `raw_sql` by qualified view name."""
     by_name: dict[str, str] = {}
-    for stmt in _split_top_level_sql(raw_sql):
+    for stmt in split_sql_statements(raw_sql):
         match = _NAMED_VIEW_RE.search(stmt)
         if match is not None:
             by_name[match.group(1)] = stmt
     return by_name
+
+
+def outcome_rollup_placeholders(binding: OutcomeRollupBinding) -> dict[str, str]:
+    """Return the value of each `${NAME}` placeholder of `gold/shared/outcome_rollup.sql` under `binding`."""
+    return {
+        "OUTCOME_SLICES_RELATION": binding.slices_relation,
+        "OUTCOME_TRACES_RELATION": binding.traces_relation,
+        "OUTCOME_VERDICTS_RELATION": binding.verdicts_relation,
+        "OUTCOME_ROLLUP_RELATION": binding.rollup_view_name,
+    }
 
 
 def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
@@ -608,21 +600,19 @@ def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
         )
     variants: list[str] = []
     for binding in outcome_rollup_bindings_for_mode(mode):
-        bound_rollup = (
-            rollup_tpl.replace(
-                "CREATE OR REPLACE VIEW `agent_eval.v_hub_outcome_rollup`",
-                f"CREATE OR REPLACE VIEW `{binding.rollup_view_name}`",
-                1,
-            )
-            .replace("${OUTCOME_SLICES_RELATION}", binding.slices_relation)
-            .replace("${OUTCOME_TRACES_RELATION}", binding.traces_relation)
-            .replace("${OUTCOME_VERDICTS_RELATION}", binding.verdicts_relation)
+        bound_rollup = rollup_tpl.replace(
+            "CREATE OR REPLACE VIEW `agent_eval.v_hub_outcome_rollup`",
+            f"CREATE OR REPLACE VIEW `{binding.rollup_view_name}`",
+            1,
         )
         bound_app = app_tpl.replace(
             "CREATE OR REPLACE VIEW `agent_eval.v_hub_app_outcomes`",
             f"CREATE OR REPLACE VIEW `{binding.app_outcomes_view_name}`",
             1,
-        ).replace("${OUTCOME_ROLLUP_RELATION}", binding.rollup_view_name)
+        )
+        for name, value in outcome_rollup_placeholders(binding).items():
+            bound_rollup = bound_rollup.replace(f"${{{name}}}", value)
+            bound_app = bound_app.replace(f"${{{name}}}", value)
         variants.append(f"{bound_rollup};\n\n{bound_app};\n")
     return variants
 
@@ -674,6 +664,15 @@ def summary_bindings_for_mode(mode: str) -> tuple[SummaryViewBinding, ...]:
     return ()
 
 
+def summary_placeholders(binding: SummaryViewBinding) -> dict[str, str]:
+    """Return the value of each `${NAME}` placeholder of `gold/shared/calibrated_summary.sql` under `binding`."""
+    return {
+        "SUMMARY_TRACES_RELATION": binding.traces_relation,
+        "SUMMARY_OUTCOMES_RELATION": binding.outcomes_relation,
+        "SUMMARY_VERDICTS_RELATION": binding.verdicts_relation,
+    }
+
+
 def render_calibrated_summary_sql(raw_sql: str, binding: SummaryViewBinding) -> str:
     """Bind view name and input relations onto `gold/shared/calibrated_summary.sql`."""
     rendered = raw_sql.replace(
@@ -681,8 +680,6 @@ def render_calibrated_summary_sql(raw_sql: str, binding: SummaryViewBinding) -> 
         f"CREATE OR REPLACE VIEW `{binding.view_name}`",
         1,
     )
-    return (
-        rendered.replace("${SUMMARY_TRACES_RELATION}", binding.traces_relation)
-        .replace("${SUMMARY_OUTCOMES_RELATION}", binding.outcomes_relation)
-        .replace("${SUMMARY_VERDICTS_RELATION}", binding.verdicts_relation)
-    )
+    for name, value in summary_placeholders(binding).items():
+        rendered = rendered.replace(f"${{{name}}}", value)
+    return rendered

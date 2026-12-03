@@ -8,9 +8,9 @@ from pathlib import Path
 import sqlglot
 from sqlglot import exp
 
-from bq_eval.runner.contract.spec import RunnerConfig
+from bq_eval.core.engine.sql_render import render_sql
+from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig
 from bq_eval.runner.engine.loader import OfflineSqlRunner
-from bq_eval.runner.engine.silver_udfs import render_silver_sql
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SILVER_SQL_DIR = REPO_ROOT / "sql" / "silver"
@@ -250,7 +250,7 @@ def test_open_sql_reads_no_restricted_source() -> None:
     forbidden_re = re.compile(r"\bsilver_restricted\b|\bshape3_payloads\b", re.IGNORECASE)
 
     for sql_file in sorted(SILVER_SQL_DIR.rglob("*.sql")):
-        rendered = render_silver_sql(sql_file.read_text(encoding="utf-8"))
+        rendered = render_sql(sql_file.read_text(encoding="utf-8"), OFFLINE_DEPLOY_SETTINGS)
         for stmt in sqlglot.parse(rendered, read="bigquery"):
             if not isinstance(stmt, exp.Create):
                 continue
@@ -274,7 +274,7 @@ def test_open_sql_reads_no_restricted_source() -> None:
     )
     checked_bases: set[str] = set()
     for sql_file in sorted(SILVER_SQL_DIR.rglob("*.sql")):
-        rendered = render_silver_sql(sql_file.read_text(encoding="utf-8"))
+        rendered = render_sql(sql_file.read_text(encoding="utf-8"), OFFLINE_DEPLOY_SETTINGS)
         for stmt in sqlglot.parse(rendered, read="bigquery"):
             if not isinstance(stmt, exp.Create) or stmt.this is None:
                 continue

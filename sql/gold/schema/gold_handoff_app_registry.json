@@ -1,7 +1,7 @@
 [
   {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for the app registry snapshot."},
-  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
-  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the regional staging window that published this row."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the regional staging window that published this row."},
   {"name": "app_id", "type": "STRING", "mode": "REQUIRED", "description": "Registered application identifier."},
   {"name": "apphub_application_id", "type": "STRING", "mode": "NULLABLE", "description": "App Hub application identifier."},
   {"name": "service_name", "type": "STRING", "mode": "NULLABLE", "description": "Primary OTel service name."},
@@ -15,5 +15,6 @@
   {"name": "mrm_model_id", "type": "STRING", "mode": "NULLABLE", "description": "Model Risk Management inventory identifier."},
   {"name": "validation_expiry_date", "type": "DATE", "mode": "NULLABLE", "description": "SR 11-7 calibration validation expiry date."},
   {"name": "effective_from", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "SCD-2 inclusive effective start timestamp."},
-  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."}
+  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this application registry row."}
 ]

@@ -11,11 +11,16 @@ from typing import Protocol
 import sqlglot
 from sqlglot import exp
 
+from bq_eval.core.engine.sql_text import (
+    skip_sql_token_or_comment,
+    split_sql_statements,
+    split_top_level_commas,
+    strip_leading_sql_comments,
+)
 from bq_eval.runner.engine.aggregates import SqliteValue
 from bq_eval.runner.engine.dml import (
     MergeContext,
     execute_merge_statement,
-    split_bigquery_script_statements,
 )
 from bq_eval.runner.engine.tvf import (
     TableFunctionRegistry,
@@ -89,33 +94,6 @@ class StoredProcedureDef:
     body_sql: str
 
 
-def _split_top_level_commas(text: str) -> list[str]:
-    parts: list[str] = []
-    depth = 0
-    in_sq = False
-    in_dq = False
-    start = 0
-    for i, ch in enumerate(text):
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif not in_sq and not in_dq:
-            if ch in "(<":
-                depth += 1
-            elif ch in ")>":
-                depth = max(0, depth - 1)
-            elif ch == "," and depth == 0:
-                piece = text[start:i].strip()
-                if piece:
-                    parts.append(piece)
-                start = i + 1
-    tail = text[start:].strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
 def canonical_procedure_key(name: str, default_dataset: str | None = None) -> str:
     """Normalize a BigQuery procedure name into lowercase `dataset.name` key."""
     dataset, proc_name = parse_qualified_parts(name.replace("`", ""))
@@ -138,73 +116,13 @@ def parse_procedure_def(
     raw_name, raw_params, body_sql = match.group(1), match.group(2), match.group(3)
     canonical = canonical_procedure_key(raw_name, default_dataset)
     params: list[tuple[str, str]] = []
-    for raw_p in _split_top_level_commas(raw_params):
+    for raw_p in split_top_level_commas(raw_params):
         tokens = raw_p.split()
         if tokens and tokens[0].upper() in {"IN", "OUT", "INOUT"}:
             tokens = tokens[1:]
         if len(tokens) >= 2:
             params.append((tokens[0], " ".join(tokens[1:]).upper()))
     return StoredProcedureDef(canonical_key=canonical, params=tuple(params), body_sql=body_sql)
-
-
-def _strip_comments_head(sql: str) -> str:
-    i, n = 0, len(sql)
-    while i < n:
-        if sql[i].isspace():
-            i += 1
-        elif sql.startswith(("--", "#"), i):
-            nl = sql.find("\n", i)
-            i = n if nl == -1 else nl + 1
-        elif sql.startswith("/*", i):
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-        else:
-            break
-    return sql[i:].strip()
-
-
-def _scan_quoted_literal(sql: str, idx: int) -> int:
-    n = len(sql)
-    q = sql[idx]
-    j = idx + 1
-    while j < n:
-        if sql[j] == "\\":
-            j += 2
-        elif sql[j] == q:
-            return j + 1
-        else:
-            j += 1
-    return n
-
-
-def _skip_quoted_or_comment(sql: str, idx: int) -> int | None:
-    n = len(sql)
-    res: int | None = None
-    if sql.startswith(("--", "#"), idx):
-        nl = sql.find("\n", idx)
-        res = n if nl == -1 else nl + 1
-    elif sql.startswith("/*", idx):
-        end = sql.find("*/", idx + 2)
-        res = n if end == -1 else end + 2
-    elif sql[idx] == "`":
-        end = sql.find("`", idx + 1)
-        res = n if end == -1 else end + 1
-    else:
-        p_off = 1 if sql[idx] in {"r", "R", "b", "B"} else 0
-        if sql.startswith(('"""', "'''"), idx + p_off):
-            delim = sql[idx + p_off : idx + p_off + 3]
-            j = idx + p_off + 3
-            while j < n:
-                if sql[j] == "\\":
-                    j += 2
-                    continue
-                if sql.startswith(delim, j):
-                    return j + 3
-                j += 1
-            return n
-        elif p_off == 0 and sql[idx] in {"'", '"'}:
-            res = _scan_quoted_literal(sql, idx)
-    return res
 
 
 def _read_ident(sql: str, start: int) -> tuple[str, int]:
@@ -270,16 +188,19 @@ def _advance_body_word(
 
 
 def split_procedure_body(body_sql: str) -> list[str]:
-    """Split a procedure block into top-level procedural/SQL statements."""
+    """Split a procedure block into top-level procedural/SQL statements.
+
+    Unlike `split_sql_statements`, an `IF ... END IF` and a `WHILE ... END WHILE` stay whole.
+    """
     stmts: list[str] = []
     n = len(body_sql)
     i = start = ctrl_depth = case_depth = 0
     while i < n:
-        skipped = _skip_quoted_or_comment(body_sql, i)
+        skipped = skip_sql_token_or_comment(body_sql, i)
         if skipped is not None:
-            i = skipped
+            i = n if skipped == -1 else skipped
         elif body_sql[i] == ";" and ctrl_depth == 0:
-            piece = _strip_comments_head(body_sql[start:i])
+            piece = strip_leading_sql_comments(body_sql[start:i])
             if piece:
                 stmts.append(piece)
             start = i = i + 1
@@ -287,7 +208,7 @@ def split_procedure_body(body_sql: str) -> list[str]:
             i, ctrl_depth, case_depth = _advance_body_word(body_sql, i, ctrl_depth, case_depth)
         else:
             i += 1
-    tail = _strip_comments_head(body_sql[start:])
+    tail = strip_leading_sql_comments(body_sql[start:])
     if tail:
         stmts.append(tail)
     return stmts
@@ -298,9 +219,9 @@ def _find_top_level_keyword(inner: str, target: str, start: int = 0) -> int | No
     i = start
     depth = 0
     while i < n:
-        skipped = _skip_quoted_or_comment(inner, i)
+        skipped = skip_sql_token_or_comment(inner, i)
         if skipped is not None:
-            i = skipped
+            i = n if skipped == -1 else skipped
             continue
         ch = inner[i]
         if ch == "(":
@@ -428,10 +349,11 @@ def _substitute_vars(
     n = len(sql)
     i = 0
     while i < n:
-        skipped = _skip_quoted_or_comment(sql, i)
+        skipped = skip_sql_token_or_comment(sql, i)
         if skipped is not None:
-            out.append(sql[i:skipped])
-            i = skipped
+            end = n if skipped == -1 else skipped
+            out.append(sql[i:end])
+            i = end
             continue
         if sql[i].isalpha() or sql[i] == "_":
             ident, j = _read_ident(sql, i)
@@ -476,9 +398,9 @@ def _unwrap_outer_parens(expr: str) -> str:
         i = 0
         n = len(s)
         while i < n:
-            skipped = _skip_quoted_or_comment(s, i)
+            skipped = skip_sql_token_or_comment(s, i)
             if skipped is not None:
-                i = skipped
+                i = n if skipped == -1 else skipped
                 continue
             if s[i] == "(":
                 depth += 1
@@ -674,7 +596,7 @@ class _ProcedureExecutor:
             tbl = dm.group(2).replace("`", "").rsplit(".", 1)[-1]
             col_names = tuple(
                 part.strip().split()[0].strip("`")
-                for part in _split_top_level_commas(dm.group(3))
+                for part in split_top_level_commas(dm.group(3))
                 if part.strip()
             )
             _materialize_rows_temp_table(self.runner, tbl, col_names, (), replace=replace)
@@ -697,7 +619,7 @@ class _ProcedureExecutor:
             raise ValueError("EXECUTE IMMEDIATE expression did not evaluate to a SQL string.")
         dyn_sql = sql_val
         if m.group(2):
-            for binding in _split_top_level_commas(m.group(2)):
+            for binding in split_top_level_commas(m.group(2)):
                 bm = re.match(r"([\s\S]+?)\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)$", binding, re.I)
                 if bm is not None:
                     val = self._eval_scalar(bm.group(1).strip())
@@ -725,7 +647,7 @@ class _ProcedureExecutor:
                 self.runner, "_proc_ai_gen_tbl", ai_cols, ai_rows, replace=True
             )
             dyn_sql = dyn_sql[: ai_m.start()] + "_proc_ai_gen_tbl" + dyn_sql[ai_m.end() :]
-        for piece in split_bigquery_script_statements(dyn_sql):
+        for piece in split_sql_statements(dyn_sql):
             _execute_bq_dml(self.runner, piece)
 
     def _exec_tx_control(self, upper: str) -> bool:

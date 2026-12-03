@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import shutil
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from bq_eval.cli.capacity_cmd import build_capacity_export_envelope
 from bq_eval.core.contract.handoff import HandoffTransferSpec
-from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.core.contract.sql_manifest import SQL_MANIFEST, SqlManifestEntry
 from bq_eval.core.engine.ports import BigQueryEvalBackend
 from bq_eval.deploy.engine.bootstrap import (
@@ -23,16 +20,17 @@ from bq_eval.deploy.engine.bootstrap import (
 )
 from bq_eval.deploy.engine.handoff_contract import validate_manifest_invariants
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
-from bq_eval.runner.engine.bronze_bridge import populate_runner_from_spans
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
-from tests.conftest import SQL_DIR, make_span, seed_sme_confusion
-from tests.test_gold_hub_handoff import _open_isolated_gold_hub_runner
-from tests.test_handoff_transfer import _open_regional_runner
+from tests.conftest import SQL_DIR
+from tests.support import (
+    WINDOW_FROM,
+    WINDOW_TO,
+    open_isolated_gold_hub_runner,
+    open_regional_runner,
+    seed_shared_app_region,
+)
 
-_WINDOW_FROM = "2026-11-25T09:00:00+00:00"
-_WINDOW_TO = "2026-11-25T11:00:00+00:00"
-_BASE_TIME = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
 _VIEW_NAME_RE = re.compile(
     r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+`?([a-zA-Z0-9_.-]+)`?\s+AS\b"
 )
@@ -177,241 +175,18 @@ def test_offline_transfer_executes_production_template_positive_control(tmp_path
         encoding="utf-8",
     )
     with (
-        _open_regional_runner(source_region="us-central1") as region,
-        _open_isolated_gold_hub_runner() as hub,
+        open_regional_runner(source_region="us-central1") as region,
+        open_isolated_gold_hub_runner() as hub,
     ):
         with pytest.raises(RuntimeError, match="TEMPLATE_MUTANT_EXECUTED"):
             transfer_region_to_hub_offline(
                 region,
                 hub,
                 source_region="us-central1",
-                from_time=_WINDOW_FROM,
-                to_time=_WINDOW_TO,
+                from_time=WINDOW_FROM,
+                to_time=WINDOW_TO,
                 sql_dir=mut_sql,
             )
-
-
-def _seed_shared_app_region(  # noqa: PLR0913
-    region: OfflineSqlRunner,
-    *,
-    tag: str,
-    input_tokens: int,
-    bq_cost_usd: float,
-    funded_gsus: float,
-    pool_id: str,
-    model_eol: str,
-) -> None:
-    """Seed identical `apphub_application_id` + `outcome_id` with region-specific metrics."""
-    app_id = "shared-global-app"
-    partner_id = "shared-partner-app"
-    spans = [
-        *[
-            make_span(
-                f"tr-{tag}-ok-{i:02d}",
-                f"sp-{tag}-ok-{i:02d}",
-                app_id=app_id,
-                outcome_id=f"out-shared-{i % 2}",
-                session_id=f"sess-shared-{tag}",
-                input_tokens=input_tokens,
-                output_tokens=200,
-                latency_ms=400.0 if tag == "us" else 6_200.0,
-                http_status_code=200 if i > 0 else 429,
-                offset_s=i,
-                base_time=_BASE_TIME,
-                attributes={
-                    "gcp.apphub.business_unit": "retail",
-                    "bq_eval.tenant_id": f"tenant-{tag}",
-                },
-            )
-            for i in range(6)
-        ],
-        make_span(
-            f"tr-{tag}-partner-0",
-            f"sp-{tag}-partner-0",
-            app_id=partner_id,
-            outcome_id="out-partner-0",
-            input_tokens=input_tokens,
-            output_tokens=100,
-            offset_s=20,
-            base_time=_BASE_TIME,
-            attributes={
-                "gcp.apphub.business_unit": "retail",
-                "apphub.external": "true",
-            },
-        ),
-    ]
-    bq_jobs = [
-        BqQueryCostRow(
-            job_id=f"job-{tag}-shared",
-            apphub_application_id=app_id,
-            outcome_id="out-shared-0",
-            total_bytes_billed=1024**3,
-            total_slot_ms=500,
-            pricing_mode="on_demand",
-            query_cost_usd=bq_cost_usd,
-        )
-    ]
-    populate_runner_from_spans(region, spans, bq_query_jobs=bq_jobs)
-    region_name = "us-central1" if tag == "us" else "europe-west1"
-    region.load_rows(
-        "silver_ref.capacity_pools",
-        [
-            {
-                "order_id": f"ord-{tag}",
-                "pool_id": pool_id,
-                "runtime_pool_id": pool_id,
-                "cloud_provider": "gcp",
-                "scope_key": f"gcp:{region_name}:gemini-3.8-flash",
-                "model": "gemini-3.8-flash",
-                "region": region_name,
-                "committed_units": 100.0,
-                "unit_rate": 1.2 if tag == "us" else 2.4,
-                "renewal_type": "FIXED_TERM",
-                "expiry_date": "2027-01-01",
-                "min_cache_tokens": 2048,
-                "supports_priority_paygo": True,
-                "emits_traffic_type": True,
-                "effective_from": "2020-01-01T00:00:00+00:00",
-                "effective_to": None,
-            }
-        ],
-        append=True,
-    )
-    region.load_rows(
-        "silver_ref.capacity_allocations",
-        [
-            {
-                "allocation_id": f"alloc-{tag}",
-                "pool_id": pool_id,
-                "order_id": f"ord-{tag}",
-                "runtime_pool_id": pool_id,
-                "app_id": app_id,
-                "business_unit": "retail",
-                "cost_center": f"CC-{tag.upper()}",
-                "funded_units": funded_gsus,
-                "effective_from": "2020-01-01T00:00:00+00:00",
-                "effective_to": None,
-            }
-        ],
-        append=True,
-    )
-    region.load_rows(
-        "silver_ref.allowed_models",
-        [
-            {
-                "provider": "gcp",
-                "model": "gemini-3.8-flash",
-                "region": region_name,
-                "environment": "prod",
-                "business_unit": "retail",
-                "risk_tier": "RL-3b",
-                "app_id": app_id,
-                "is_allowed": True,
-                "invokable_status": "active",
-                "zdr_allowed": True,
-                "lifecycle_tier": "long_term_ga",
-                "eol_date": model_eol,
-                "deprecation_notice_days": 90,
-                "migration_target_model": f"gemini-4-{tag}",
-                "min_cache_tokens": 2048,
-                "effective_from": "2020-01-01T00:00:00+00:00",
-                "effective_to": None,
-            }
-        ],
-        append=True,
-    )
-    region.load_rows(
-        "silver_open.burst_metrics_1m",
-        [
-            {
-                "minute_utc": "2026-11-25T10:00:00+00:00",
-                "runtime_pool_id": pool_id,
-                "trace_owner_app_id": app_id,
-                "risk_tier": "RL-3b",
-                "window_sec": 60,
-                "weighted_burndown_units": 25_000.0 if tag == "us" else 90_000.0,
-                "committed_capacity_units": 100.0,
-                "peak_burst_ratio": 1.15 if tag == "us" else 2.40,
-                "pt_requests": 50,
-                "priority_spillover_requests": 2 if tag == "us" else 9,
-                "standard_spillover_requests": 0,
-                "involuntary_spillover_requests": 1 if tag == "us" else 4,
-                "http_429_count": 1 if tag == "us" else 7,
-                "gateway_failover_count": 0,
-                "caller_retry_count": 0,
-            }
-        ],
-        append=True,
-    )
-    region.load_rows(
-        "silver_internal.workflow_events_sor",
-        [
-            {
-                "event_id": f"ev-close-{tag}-{idx}",
-                "event_time": "2026-11-25T10:05:00+00:00",
-                "event_type": "outcome.closed",
-                "source_system": "core_ledger",
-                "outcome_id": f"out-shared-{idx}",
-                "trace_id": f"tr-{tag}-ok-{idx:02d}",
-                "payload_json": json.dumps(
-                    {
-                        "outcome_status": "succeeded",
-                        "evaluation_score_label": "verified",
-                    }
-                ),
-            }
-            for idx in range(2)
-        ],
-        append=True,
-    )
-    region.load_rows(
-        "silver_internal.workflow_events_app",
-        [
-            {
-                "event_id": f"ev-nudge-{tag}-1",
-                "event_time": "2026-11-25T10:04:00+00:00",
-                "event_type": "feedback.thumbs_up",
-                "source_system": "ui",
-                "outcome_id": "out-shared-0",
-                "trace_id": f"tr-{tag}-ok-00",
-                "nudge_id": "nudge-shared-1",
-                "payload_json": "{}",
-            }
-        ],
-        append=True,
-    )
-    region.load_rows(
-        "agent_eval.eval_results",
-        [
-            {
-                "eval_id": f"ev-{tag}-{sp.trace_id}",
-                "eval_run_id": f"run-{tag}-1",
-                "trace_id": sp.trace_id,
-                "apphub_application_id": app_id,
-                "rubric_id": "groundedness_4pt_v1",
-                "judge_model": "gemini-3.8-flash",
-                "sampling_stratum": "CANARY_5PCT",
-                "rule0_pass": True,
-                "reasoning_trace": f"PRIVATE_{tag}",
-                "ordinal_score": 4,
-                "binary_pass": True,
-                "judge_status": "SCORED",
-                "judge_input_tokens": 300,
-                "judge_output_tokens": 50,
-                "judge_thinking_tokens": 0,
-                "evaluated_at": "2026-11-25T10:06:00+00:00",
-            }
-            for sp in spans
-            if sp.resolved_application_id == app_id
-        ],
-        append=True,
-    )
-    seed_sme_confusion(
-        region,
-        app_id,
-        ConfusionMatrix(tp=12, fn=1, tn=6, fp=1),
-        sampling_stratum="HEALTHY_POPULATION",
-    )
 
 
 def _assert_multiregion_capacity_export_v12(hub: OfflineSqlRunner) -> None:
@@ -445,7 +220,7 @@ def _assert_multiregion_capacity_export_v12(hub: OfflineSqlRunner) -> None:
     assert {r.source_region for r in hourly} == {"us-central1", "europe-west1"}
 
     envelope = build_capacity_export_envelope(args, query_runner=_hub_query_bridge)
-    assert envelope.schema_version == "1.2"
+    assert envelope.schema_version == "1.3"
     assert {r.source_region for r in envelope.burst_metrics_1m} == {"us-central1", "europe-west1"}
     assert {r.source_region for r in envelope.app_risk_governance} == {
         "us-central1",
@@ -508,11 +283,11 @@ def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export(
     assert len(non_pricing_views) == 26, (len(non_pricing_views), non_pricing_views)
 
     with (
-        _open_regional_runner(source_region="us-central1") as us_reg,
-        _open_regional_runner(source_region="europe-west1") as eu_reg,
-        _open_isolated_gold_hub_runner() as hub,
+        open_regional_runner(source_region="us-central1") as us_reg,
+        open_regional_runner(source_region="europe-west1") as eu_reg,
+        open_isolated_gold_hub_runner() as hub,
     ):
-        _seed_shared_app_region(
+        seed_shared_app_region(
             us_reg,
             tag="us",
             input_tokens=4_000,
@@ -521,7 +296,7 @@ def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export(
             pool_id="pool-us",
             model_eol="2027-01-15",
         )
-        _seed_shared_app_region(
+        seed_shared_app_region(
             eu_reg,
             tag="eu",
             input_tokens=16_000,
@@ -531,16 +306,16 @@ def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export(
             model_eol="2027-06-30",
         )
         for reg in (us_reg, eu_reg):
-            reg.call_procedure("agent_eval.refresh_gold_open_staging", _WINDOW_FROM, _WINDOW_TO)
+            reg.call_procedure("agent_eval.refresh_gold_open_staging", WINDOW_FROM, WINDOW_TO)
             reg.call_procedure(
-                "agent_eval_internal.refresh_gold_restricted_staging", _WINDOW_FROM, _WINDOW_TO
+                "agent_eval_internal.refresh_gold_restricted_staging", WINDOW_FROM, WINDOW_TO
             )
 
         transfer_region_to_hub_offline(
-            us_reg, hub, source_region="us-central1", from_time=_WINDOW_FROM, to_time=_WINDOW_TO
+            us_reg, hub, source_region="us-central1", from_time=WINDOW_FROM, to_time=WINDOW_TO
         )
         transfer_region_to_hub_offline(
-            eu_reg, hub, source_region="europe-west1", from_time=_WINDOW_FROM, to_time=_WINDOW_TO
+            eu_reg, hub, source_region="europe-west1", from_time=WINDOW_FROM, to_time=WINDOW_TO
         )
         # Replay region 1 via HandoffTransferSpec to verify idempotency and zero cross-region outcome deletion.
         transfer_region_to_hub_offline(
@@ -548,8 +323,8 @@ def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export(
             hub,
             spec=HandoffTransferSpec(
                 source_region="us-central1",
-                from_time=_WINDOW_FROM,
-                to_time=_WINDOW_TO,
+                from_time=WINDOW_FROM,
+                to_time=WINDOW_TO,
                 source_project="offline-region",
                 hub_project="offline-hub",
                 transport="offline",

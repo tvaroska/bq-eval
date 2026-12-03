@@ -8,17 +8,13 @@ from typing import Any
 
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.loader import OfflineSqlRunner
+from tests.support import schema_columns
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SILVER_SQL_DIR = REPO_ROOT / "sql" / "silver"
 SCHEMA_DIR = SILVER_SQL_DIR / "schema"
 MANIFEST_PATH = REPO_ROOT / "tests" / "fixtures" / "silver" / "manifest.json"
 ALL_ADMIN_USER = "admin-all@example.invalid"
-
-
-def _schema_columns(name: str) -> tuple[str, ...]:
-    raw = json.loads((SCHEMA_DIR / f"{name}.json").read_text(encoding="utf-8"))
-    return tuple(str(col["name"]) for col in raw)
 
 
 def _setup_runner(session_user: str = ALL_ADMIN_USER) -> OfflineSqlRunner:
@@ -313,8 +309,8 @@ def test_traces_rows() -> None:
             """
         )
 
-        assert res_restricted.columns == _schema_columns("traces")
-        assert res_open.columns == _schema_columns("traces_open")
+        assert res_restricted.columns == schema_columns("traces")
+        assert res_open.columns == schema_columns("traces_open")
         assert len(res_restricted.rows) == 11
         assert len(res_open.rows) == 11
 
@@ -577,7 +573,7 @@ def test_trace_payloads_rows() -> None:
             ORDER BY trace_id
             """
         )
-        assert res.columns == _schema_columns("trace_payloads")
+        assert res.columns == schema_columns("trace_payloads")
         by_id = {str(row["trace_id"]): row for row in res.rows}
 
         # Content-missing and non-turn traces must NOT appear in `trace_payloads` (`ADR-036`).

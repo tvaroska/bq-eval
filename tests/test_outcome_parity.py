@@ -24,7 +24,7 @@ from bq_eval.runner.engine.bronze_bridge import (
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import make_eval_result_row, make_span, seed_sme_confusion
-from tests.test_gold_hub_handoff import _open_isolated_gold_hub_runner
+from tests.support import open_isolated_gold_hub_runner
 
 _SUMMARY_VIEWS: tuple[str, ...] = (
     "agent_eval.v_agent_eval_and_finops_summary",
@@ -460,7 +460,14 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
             expected_sj_model_usd + expected_sj_judge_usd, abs=1e-12
         )
 
-        with _open_isolated_gold_hub_runner() as hub:
+        with open_isolated_gold_hub_runner() as hub:
+            # The transfer reads the regional hand-off dataset only: verdicts written after restricted
+            # staging, query jobs and catalogues cross once open staging has published them.
+            region.call_procedure(
+                "agent_eval.refresh_gold_open_staging",
+                "2026-11-25T09:00:00+00:00",
+                "2026-11-25T11:00:00+00:00",
+            )
             transfer_region_to_hub_offline(
                 region,
                 hub,

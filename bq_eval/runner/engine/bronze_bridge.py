@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import (
     GenAISpanKind,
     OTelGenAISpanRecord,
@@ -17,17 +18,12 @@ from bq_eval.core.contract.otel import (
 from bq_eval.core.contract.results import BqQueryCostRow
 from bq_eval.core.contract.sql_manifest import (
     manifest_ci_only_paths,
-    manifest_entry_by_path,
     manifest_paths_for_mode,
 )
 from bq_eval.core.engine.manifest_validator import validate_manifest_invariants
 from bq_eval.core.engine.resources import resolve_packaged_data
-from bq_eval.core.engine.sql_eval import (
-    render_calibrated_summary_sql,
-    render_outcome_rollup_sql_variants,
-    summary_bindings_for_mode,
-)
-from bq_eval.runner.contract.spec import RunnerConfig
+from bq_eval.core.engine.sql_render import bootstrap_statements
+from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig
 from bq_eval.runner.engine.cache import (
     compute_sql_tree_fingerprint,
     load_warehouse_template_disk,
@@ -35,7 +31,6 @@ from bq_eval.runner.engine.cache import (
 )
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from bq_eval.runner.engine.procedures import StoredProcedureDef
-from bq_eval.runner.engine.silver_udfs import render_silver_sql
 from bq_eval.runner.engine.tvf import TableFunctionDef
 
 SILVER_BOOT_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold", layer="silver")
@@ -91,7 +86,6 @@ class _CachedWarehouseTemplate:
     hydrated: list[bool]
 
 
-_TEMPLATE_PARAMS: dict[str, str] = {"GOLD_LOOKBACK_HOURS": "87600"}
 _TEMPLATE_CACHE: dict[str, _CachedWarehouseTemplate] = {}
 _VALIDATED_SQL_DIRS: set[Path] = set()
 _TEMPLATE_LOCK = threading.Lock()
@@ -107,34 +101,28 @@ def _ensure_manifest_validated(sql_dir: Path) -> None:
     _VALIDATED_SQL_DIRS.add(resolved)
 
 
-def _register_boot_sql_file(
+def register_bootstrap(
     runner: OfflineSqlRunner,
-    sql_dir: Path,
-    rel: str,
+    settings: DeploySettings,
     *,
-    mode: str = "gold",
+    files: Collection[str] | None = None,
 ) -> None:
-    entry = manifest_entry_by_path(rel)
-    variant_kind = entry.variant_kind if entry is not None else "none"
-    if variant_kind == "outcome_rollup":
-        raw = (sql_dir / rel).read_text(encoding="utf-8")
-        for variant in render_outcome_rollup_sql_variants(raw, mode):
-            runner.register_sql(render_silver_sql(variant, _TEMPLATE_PARAMS))
-        return
-    if variant_kind == "calibrated_summary":
-        raw = (sql_dir / rel).read_text(encoding="utf-8")
-        for binding in summary_bindings_for_mode(mode):
-            runner.register_sql(
-                render_silver_sql(render_calibrated_summary_sql(raw, binding), _TEMPLATE_PARAMS)
-            )
-        return
-    runner.register_silver_file(sql_dir / rel, params=_TEMPLATE_PARAMS)
+    """Register on `runner` the statements deploy sends for `settings.mode`, in deploy order.
+
+    `files` keeps only the statements of those manifest paths (the CI-only profile boots a
+    subset). Raises what `register_sql` raises for a statement the translator cannot run.
+    """
+    for label, stmt in bootstrap_statements(settings):
+        if files is None or label.split("#", 1)[0] in files:
+            runner.register_sql(stmt)
 
 
 def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTemplate:
     sql_dir = Path(resolve_packaged_data("sql"))
     _ensure_manifest_validated(sql_dir)
-    template_fp = compute_sql_tree_fingerprint(sql_dir, boot_files, _TEMPLATE_PARAMS)
+    # Every settings field is part of the key: any of them can change the rendered SQL.
+    settings_key = {k: str(v) for k, v in OFFLINE_DEPLOY_SETTINGS.model_dump().items()}
+    template_fp = compute_sql_tree_fingerprint(sql_dir, boot_files, settings_key)
     disk_meta = load_warehouse_template_disk(template_fp)
     if disk_meta is not None:
         mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
@@ -163,8 +151,7 @@ def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTe
     runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
     runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
     runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
-    for rel in boot_files:
-        _register_boot_sql_file(runner, sql_dir, rel)
+    register_bootstrap(runner, OFFLINE_DEPLOY_SETTINGS, files=boot_files)
     runner.clear_temp_stages()
     reg_fp = runner.registry.content_fingerprint
     save_warehouse_template_disk(
@@ -213,10 +200,8 @@ def _hydrate_runner_from_template(
 ) -> None:
     with _TEMPLATE_LOCK:
         if not tmpl.hydrated[0]:
-            sql_dir = Path(resolve_packaged_data("sql"))
             scratch = OfflineSqlRunner(RunnerConfig(default_dataset="agent_eval"))
-            for rel in tmpl.boot_files:
-                _register_boot_sql_file(scratch, sql_dir, rel)
+            register_bootstrap(scratch, OFFLINE_DEPLOY_SETTINGS, files=tmpl.boot_files)
             tmpl.defs.update(scratch.registry._defs)
             tmpl.views.update(scratch.registry._views)
             tmpl.def_digests.update(scratch.registry._def_digests)

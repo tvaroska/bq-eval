@@ -4,6 +4,21 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
+
+# The one settings value the offline runner renders SQL with. Gateway spans and logs keep
+# datasets of their own, named like the Cloud Trace and Cloud Logging exports, because every
+# fixture loads them there.
+OFFLINE_DEPLOY_SETTINGS = DeploySettings(
+    project_id="showcase-project",
+    location="US",
+    source_region="local",
+    platform_traces_dataset_id="platform_traces",
+    platform_traces_table_id="_AllSpans",
+    platform_logs_dataset_id="platform_logs",
+    platform_logs_table_id="_AllLogs",
+)
+
 
 class RunnerConfig(BaseModel):
     """Runtime settings for an in-memory offline SQL runner session."""

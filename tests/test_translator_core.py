@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Collection, Sequence
 
 import pytest
 import sqlglot
 from sqlglot import exp
 
+from bq_eval.core.engine.sql_render import render_sql
+from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS
+from bq_eval.runner.engine import sqlite_udfs
 from bq_eval.runner.engine.aggregates import (
     SQLiteArrayAtAgg,
     SQLiteJsonArrayAgg,
@@ -31,9 +35,9 @@ from bq_eval.runner.engine.silver_udfs import (
     BQ_JSON_BOOL_FALSE,
     BQ_JSON_BOOL_TRUE,
     register_silver_sqlite_udfs,
-    render_silver_sql,
 )
 from bq_eval.runner.engine.sqlite_udfs import (
+    EXACT_SQLITE_FUNCTIONS,
     new_sqlite_bq_conn,
     normalize_bq_timestamp,
     parse_json_path_tokens,
@@ -50,17 +54,75 @@ def _exec_bq(conn: sqlite3.Connection, bq_sql: str) -> list[dict[str, object]]:
     return [dict(r) for r in rows]
 
 
-def test_offline_approximations_documents_all_five_known_divergences() -> None:
-    keys = {k for k, _ in OFFLINE_APPROXIMATIONS}
-    assert keys == {
+def _functions_the_runner_registers() -> set[str]:
+    """Names `new_sqlite_bq_conn` adds to, or replaces on, a plain SQLite connection."""
+
+    def application_defined(conn: sqlite3.Connection) -> set[tuple[str, int]]:
+        rows = conn.execute("SELECT name, narg FROM pragma_function_list WHERE builtin = 0")
+        return {(str(name).upper(), int(narg)) for name, narg in rows}
+
+    plain = sqlite3.connect(":memory:")
+    runner_conn = new_sqlite_bq_conn()
+    try:
+        return {name for name, _ in application_defined(runner_conn) - application_defined(plain)}
+    finally:
+        plain.close()
+        runner_conn.close()
+
+
+def _classification_problems(
+    registered: Collection[str],
+    exact: Collection[str],
+    approximations: Sequence[tuple[str, str, tuple[str, ...]]],
+) -> list[str]:
+    listed = [fn for _, _, functions in approximations for fn in functions]
+    unclassified = set(registered) - set(exact) - set(listed)
+    return [
+        *(f"registered but neither exact nor listed: {fn}" for fn in sorted(unclassified)),
+        *(f"listed but not registered: {fn}" for fn in sorted(set(listed) - set(registered))),
+        *(
+            f"declared exact but not registered: {fn}"
+            for fn in sorted(set(exact) - set(registered))
+        ),
+        *(f"both exact and listed: {fn}" for fn in sorted(set(exact) & set(listed))),
+        *(f"listed twice: {fn}" for fn in sorted({fn for fn in listed if listed.count(fn) > 1})),
+    ]
+
+
+def test_every_registered_function_is_exact_or_a_listed_approximation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registered = _functions_the_runner_registers()
+    assert (
+        _classification_problems(registered, EXACT_SQLITE_FUNCTIONS, OFFLINE_APPROXIMATIONS) == []
+    )
+
+    names = [name for name, _, _ in OFFLINE_APPROXIMATIONS]
+    assert len(names) == len(set(names))
+    assert all(
+        len(differs) >= 20 and "\n" not in differs for _, differs, _ in OFFLINE_APPROXIMATIONS
+    )
+    assert {name for name, _, functions in OFFLINE_APPROXIMATIONS if not functions} == {
         "ANY_VALUE",
         "KNOWN_JSON_IDENTIFIERS",
         "AI_GENERATE_TABLE",
-        "SESSION_USER",
-        "APPROX_QUANTILES",
+        "VALUE_STORAGE",
+        "STORAGE_BRIDGE_EXPORT_AND_LOAD",
     }
-    assert all(len(desc.strip()) >= 20 for _, desc in OFFLINE_APPROXIMATIONS)
     assert len(_KNOWN_JSON_IDENTIFIERS) == 36
+
+    monkeypatch.setattr(
+        sqlite_udfs,
+        "_STATIC_SCALAR_UDFS",
+        (*sqlite_udfs._STATIC_SCALAR_UDFS, ("BQ_UNCLASSIFIED_PROBE", 1, str)),
+    )
+    assert _classification_problems(
+        _functions_the_runner_registers(), EXACT_SQLITE_FUNCTIONS, OFFLINE_APPROXIMATIONS
+    ) == ["registered but neither exact nor listed: BQ_UNCLASSIFIED_PROBE"]
+    never_registered = ("GHOST", "Names a function that nothing registers.", ("BQ_GHOST",))
+    assert _classification_problems(
+        registered, EXACT_SQLITE_FUNCTIONS, (*OFFLINE_APPROXIMATIONS, never_registered)
+    ) == ["listed but not registered: BQ_GHOST"]
 
 
 def test_rewriter_parse_qualified_parts_supports_1_to_4_part_lakehouse_names() -> None:
@@ -285,7 +347,9 @@ def test_aggregates_typed_ordering_quantiles_array_at_string_and_json_array() ->
 
 
 def test_silver_udfs_non_jcs_json_padding_greatest_least_and_render() -> None:
-    rendered = render_silver_sql("${PROJECT_ID}.${DATASET_ID}.${HANDOFF_SOURCE_REGION_EXPR}")
+    rendered = render_sql(
+        "${PROJECT_ID}.${DATASET_ID}.${HANDOFF_SOURCE_REGION_EXPR}", OFFLINE_DEPLOY_SETTINGS
+    )
     assert rendered == "showcase-project.agent_eval.'local'"
 
     conn = sqlite3.connect(":memory:")

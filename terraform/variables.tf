@@ -40,7 +40,7 @@ variable "eval_internal_dataset_id" {
 }
 
 variable "eval_handoff_dataset_id" {
-  description = "Dedicated text-free BigQuery dataset ID hosting region-to-hub Gold hand-off tables."
+  description = "Dedicated text-free BigQuery dataset ID hosting region-to-hub Gold hand-off tables; the only regional dataset the Hub transfer reads."
   type        = string
   default     = "agent_eval_handoff"
   validation {
@@ -86,7 +86,7 @@ variable "handoff_transfer_schedule" {
 }
 
 variable "handoff_transfer_service_account_email" {
-  description = "Optional service account email running the scheduled per-region hand-off transfer query."
+  description = "Optional service account email running the scheduled per-region hand-off transfer query. In the regional project it needs BigQuery read on the hand-off dataset (eval_handoff_dataset_id) only, never on agent_eval, silver_ref or silver_open; in the Hub project it needs write on hub_handoff_dataset_id."
   type        = string
   default     = ""
 }
@@ -374,7 +374,7 @@ variable "gold_staging_schedule" {
 }
 
 variable "open_staging_service_account_email" {
-  description = "Optional Open-SA email running refresh_gold_open_staging over silver_open and silver_ref."
+  description = "Optional Open-SA email running refresh_gold_open_staging over silver_open, silver_ref and agent_eval; it publishes 13 of the 18 hand-off tables (four open rollups and nine copies: verdicts, labels, query jobs, burst metrics, thresholds, four catalogues)."
   type        = string
   default     = ""
 }

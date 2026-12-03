@@ -580,7 +580,7 @@ def test_residual_schedule_preserves_zero_traffic_hours_and_capacity_export_cli(
     rc = cli_main(["capacity-export", "--corpus", "m2-live", "--provisioned-gsus", "4"])
     assert rc == 0
     exported = json.loads(capsys.readouterr().out)
-    assert exported["schema_version"] == "1.2"
+    assert exported["schema_version"] == "1.3"
     assert exported["corpus_id"] == "m2-live"
     assert "residual_schedule_request" not in exported
     assert set(exported["residual_schedule_requests"]) == {"local"}

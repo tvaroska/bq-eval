@@ -7,16 +7,12 @@ from pathlib import Path
 
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.loader import OfflineSqlRunner
+from tests.support import schema_columns
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SILVER_SQL_DIR = REPO_ROOT / "sql" / "silver"
 SCHEMA_DIR = SILVER_SQL_DIR / "schema"
 MANIFEST_PATH = REPO_ROOT / "tests" / "fixtures" / "silver" / "manifest.json"
-
-
-def _schema_columns(name: str) -> tuple[str, ...]:
-    cols = json.loads((SCHEMA_DIR / f"{name}.json").read_text(encoding="utf-8"))
-    return tuple(str(c["name"]) for c in cols)
 
 
 def _new_silver_runner() -> OfflineSqlRunner:
@@ -67,7 +63,7 @@ def test_spans_rows() -> None:
             ORDER BY trace_id, span_id
             """
         )
-        assert res.columns == _schema_columns("spans")
+        assert res.columns == schema_columns("spans")
         assert len(res.rows) == 101
         by_key: dict[tuple[str, str], dict[str, object]] = {
             (str(r["trace_id"]), str(r["span_id"])): dict(r) for r in res.rows
@@ -115,7 +111,7 @@ def test_model_calls_rows() -> None:
             ORDER BY trace_id, start_time, span_id
             """
         )
-        assert res.columns == _schema_columns("model_calls")
+        assert res.columns == schema_columns("model_calls")
         # 2 (003466) + 1 (081f625e) + 2 (095874) + 2 (616b8e81) + 2 (64080a2b) + 1 (f64f78b6)
         # + 2 (aaaa..01: generate_content + embeddings) + 1 (aaaa..02) + 1 (bbbb..01 classify_memo) = 14.
         assert len(res.rows) == 14

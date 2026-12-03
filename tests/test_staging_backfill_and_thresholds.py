@@ -10,7 +10,8 @@ import pytest
 from bq_eval.runner.engine.bronze_bridge import populate_runner_from_spans
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
-from tests.conftest import make_span, open_regional_runner
+from tests.conftest import make_span
+from tests.support import open_isolated_gold_hub_runner, open_regional_runner
 
 pytestmark = pytest.mark.sql_runner
 
@@ -87,15 +88,13 @@ def _seed_four_outcomes(reg: OfflineSqlRunner, app_id: str) -> None:
     )
 
 
-def test_restaging_older_window_preserves_later_merges_and_late_links(
-    isolated_gold_hub_runner: OfflineSqlRunner,
-) -> None:
+def test_restaging_older_window_preserves_later_merges_and_late_links() -> None:
     """Manual backfill of an earlier window never rewinds later outcome merges or late trace links."""
-    hub = isolated_gold_hub_runner
     app_id = "shared-app"
     with (
         open_regional_runner(source_region="us-central1") as us,
         open_regional_runner(source_region="europe-west1") as eu,
+        open_isolated_gold_hub_runner() as hub,
     ):
         _seed_four_outcomes(us, app_id)
         _seed_four_outcomes(eu, app_id)

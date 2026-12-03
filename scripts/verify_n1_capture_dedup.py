@@ -19,6 +19,7 @@ import sys
 import sqlglot
 from sqlglot import exp
 
+from bq_eval.core.engine.sql_text import split_sql_statements
 from scripts import bq_dry_run
 
 _BQ_IDENT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -131,7 +132,7 @@ def verify_n1_capture_dedup_sql(*, live_project_id: str | None = None) -> dict[s
         raise RuntimeError("sqlglot failed to parse N1 duplicate-capture SQL as GoogleSQL AST")
 
     qualified = bq_dry_run.qualify_project_datasets(raw_sql, "showcase-project")
-    stmts = bq_dry_run.split_sql_statements(qualified)
+    stmts = split_sql_statements(qualified)
     if len(stmts) != 1 or bq_dry_run.should_skip_dry_run(stmts[0]):
         raise RuntimeError("bq_dry_run statement splitter rejected N1 duplicate-capture SQL")
 

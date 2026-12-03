@@ -8,17 +8,13 @@ from typing import Any
 
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.loader import OfflineSqlRunner
+from tests.support import schema_columns
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SILVER_SQL_DIR = REPO_ROOT / "sql" / "silver"
 SCHEMA_DIR = SILVER_SQL_DIR / "schema"
 MANIFEST_PATH = REPO_ROOT / "tests" / "fixtures" / "silver" / "manifest.json"
 ALL_ADMIN_USER = "admin-all@example.invalid"
-
-
-def _schema_columns(name: str) -> tuple[str, ...]:
-    raw = json.loads((SCHEMA_DIR / f"{name}.json").read_text(encoding="utf-8"))
-    return tuple(str(col["name"]) for col in raw)
 
 
 def test_outcomes_rows() -> None:
@@ -181,8 +177,8 @@ def test_outcomes_rows() -> None:
             """
         )
 
-        assert res_restricted.columns == _schema_columns("outcomes")
-        assert res_open.columns == _schema_columns("outcomes_open")
+        assert res_restricted.columns == schema_columns("outcomes")
+        assert res_open.columns == schema_columns("outcomes_open")
 
         by_id: dict[str, dict[str, Any]] = {str(r["outcome_id"]): r for r in res_restricted.rows}
         open_by_id: dict[str, dict[str, Any]] = {str(r["outcome_id"]): r for r in res_open.rows}

@@ -133,11 +133,12 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_e
   amended_clause_ids STRING,
   target_clause_id STRING,
   is_synthetic BOOL,
-  evaluated_at TIMESTAMP NOT NULL
+  evaluated_at TIMESTAMP NOT NULL,
+  staged_at TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(evaluated_at)
 CLUSTER BY source_region, apphub_application_id, rubric_id, trace_id
-OPTIONS (description = 'Text-free region-to-hub judge verdicts transferred from v_eval_verdicts_text_free.');
+OPTIONS (description = 'Text-free judge verdicts staged per region from v_eval_verdicts_text_free and transferred to the Gold Hub.');
 
 CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_sme_labels` (
   source_region STRING NOT NULL,
@@ -165,7 +166,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_s
   judge_prompt_sha256 STRING,
   calibration_snapshot_id STRING,
   validation_expiry_date DATE,
-  labeled_at TIMESTAMP NOT NULL
+  labeled_at TIMESTAMP NOT NULL,
+  staged_at TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(labeled_at)
 CLUSTER BY source_region, apphub_application_id, rubric_id
@@ -182,7 +184,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_b
   total_slot_ms INT64 NOT NULL,
   pricing_mode STRING NOT NULL,
   query_cost_usd FLOAT64 NOT NULL,
-  created_at TIMESTAMP NOT NULL
+  created_at TIMESTAMP NOT NULL,
+  staged_at TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(created_at)
 CLUSTER BY source_region, apphub_application_id, pricing_mode
@@ -378,7 +381,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_b
   involuntary_spillover_requests INT64 NOT NULL,
   http_429_count INT64 NOT NULL,
   gateway_failover_count INT64 NOT NULL,
-  caller_retry_count INT64 NOT NULL
+  caller_retry_count INT64 NOT NULL,
+  staged_at TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(minute_utc)
 CLUSTER BY source_region, runtime_pool_id, trace_owner_app_id
@@ -401,7 +405,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_a
   mrm_model_id STRING,
   validation_expiry_date DATE,
   effective_from TIMESTAMP NOT NULL,
-  effective_to TIMESTAMP
+  effective_to TIMESTAMP,
+  staged_at TIMESTAMP NOT NULL
 )
 CLUSTER BY source_region, app_id
 OPTIONS (description = 'Scalar SCD-2 app registry snapshot transferred per region for standalone Hub governance.');
@@ -425,7 +430,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_c
   supports_priority_paygo BOOL NOT NULL,
   emits_traffic_type BOOL NOT NULL,
   effective_from TIMESTAMP NOT NULL,
-  effective_to TIMESTAMP
+  effective_to TIMESTAMP,
+  staged_at TIMESTAMP NOT NULL
 )
 CLUSTER BY source_region, runtime_pool_id, model
 OPTIONS (description = 'Scalar SCD-2 capacity pool snapshot transferred per region for standalone Hub chargeback.');
@@ -443,7 +449,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_c
   cost_center STRING,
   funded_units FLOAT64 NOT NULL,
   effective_from TIMESTAMP NOT NULL,
-  effective_to TIMESTAMP
+  effective_to TIMESTAMP,
+  staged_at TIMESTAMP NOT NULL
 )
 CLUSTER BY source_region, runtime_pool_id, app_id
 OPTIONS (description = 'Scalar SCD-2 capacity allocation snapshot transferred per region for standalone Hub chargeback.');
@@ -468,7 +475,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_a
   migration_target_model STRING,
   min_cache_tokens INT64,
   effective_from TIMESTAMP NOT NULL,
-  effective_to TIMESTAMP
+  effective_to TIMESTAMP,
+  staged_at TIMESTAMP NOT NULL
 )
 CLUSTER BY source_region, provider, model
 OPTIONS (description = 'Scalar SCD-2 allowed model policy snapshot transferred per region for standalone Hub lifecycle views.');
@@ -491,7 +499,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_w
   funded_gsus FLOAT64,
   spillover_tier STRING,
   pt_commitment_months INT64,
-  updated_at TIMESTAMP NOT NULL
+  updated_at TIMESTAMP NOT NULL,
+  staged_at TIMESTAMP NOT NULL
 )
 CLUSTER BY source_region, apphub_application_id
 OPTIONS (description = 'Email-free workload threshold snapshot transferred per region for standalone Hub FinOps views.');

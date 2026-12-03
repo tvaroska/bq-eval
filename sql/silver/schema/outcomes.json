@@ -22,5 +22,6 @@
   {"name": "last_span_arrival_time", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "Latest receive_time across spans of member traces (NULL when trace_count = 0)."},
   {"name": "business_unit", "type": "STRING", "mode": "NULLABLE", "description": "Business unit resolved from outcome_owner in app_registry else earliest member trace owner (mapped to '__unowned__' in filter when NULL)."},
   {"name": "extends_outside_window", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when member traces or events exist in [from_time - outcome_lookback_days, to_time + read_margin) outside [from_time, to_time)."},
+  {"name": "blanked_text_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of this row's writer-supplied string columns (outcome_status, outcome_owner, outcome_parent_id) whose value is not a short code (ASCII letters, digits, _ . : -; at most 64 characters) and is NULL in outcomes_open (0 when none)."},
   {"name": "labels", "type": "JSON", "mode": "NULLABLE", "description": "Registered slice-only attributes JSON object."}
 ]

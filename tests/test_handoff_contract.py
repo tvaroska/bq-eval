@@ -15,9 +15,9 @@ from bq_eval.core.contract.handoff import (
     TRANSFERRED_HANDOFF_TABLES,
     HandoffTransferSpec,
 )
+from bq_eval.core.engine.handoff_schema import load_handoff_schemas
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.handoff_contract import (
-    load_handoff_schemas,
     parse_insert_statements,
     validate_handoff_contracts,
 )

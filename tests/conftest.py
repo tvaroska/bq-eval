@@ -24,6 +24,7 @@ from bq_eval.core.contract.results import (
     ConfusionMatrix,
     SQLTraceEvalSummary,
 )
+from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.finops.contract.results import HourlyBurndownExportRow
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
 from bq_eval.runner.contract.spec import RunnerConfig
@@ -33,7 +34,7 @@ from bq_eval.runner.engine.bronze_bridge import (
 )
 from bq_eval.runner.engine.eval_adapter import OfflineEvalBackend
 from bq_eval.runner.engine.loader import OfflineSqlRunner
-from scripts.bq_dry_run import qualify_project_datasets, split_sql_statements
+from scripts.bq_dry_run import qualify_project_datasets
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = REPO_ROOT / "sql"
@@ -503,24 +504,6 @@ def clean_sqlite_conn() -> Iterator[sqlite3.Connection]:
 
 
 @pytest.fixture
-def sample_spans() -> list[OTelGenAISpanRecord]:
-    """Return a deterministic 4-span baseline workload across two applications."""
-    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
-    return [
-        make_span(
-            f"tr-fix-{i:02d}",
-            f"sp-fix-{i:02d}",
-            app_id="fixture-app-a" if i < 2 else "fixture-app-b",
-            outcome_id=f"out-fix-{i % 2}",
-            offset_s=i * 10,
-            base_time=base,
-            attributes={"gcp.apphub.business_unit": "retail"},
-        )
-        for i in range(4)
-    ]
-
-
-@pytest.fixture
 def silver_gold_runner() -> Iterator[OfflineSqlRunner]:
     """Yield a booted full Silver + Gold offline BigQuery-SQL runner."""
     cfg = RunnerConfig(
@@ -531,55 +514,3 @@ def silver_gold_runner() -> Iterator[OfflineSqlRunner]:
     )
     with open_silver_gold_runner(cfg) as runner:
         yield runner
-
-
-@pytest.fixture
-def isolated_gold_hub_runner() -> Iterator[OfflineSqlRunner]:
-    """Yield an empty 0-stand-in `gold-hub` offline runner with zero Silver/Bronze tables."""
-    from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
-
-    cfg = RunnerConfig(
-        current_date_utc="2026-11-25",
-        current_timestamp_utc="2026-11-25T12:00:00+00:00",
-        default_dataset="agent_eval",
-    )
-    with OfflineSqlRunner(cfg) as hub:
-        for _, stmt in render_bootstrap_statements(mode="gold-hub", project_id="hub-test-proj"):
-            hub.register_sql(stmt)
-        yield hub
-
-
-def open_regional_runner(
-    *,
-    source_region: str,
-    session_user: str = "full-staging-sa@example.invalid",
-) -> OfflineSqlRunner:
-    """Boot a 720h Silver + Gold offline runner stamped with `source_region`."""
-    from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
-    from bq_eval.runner.engine.bronze_bridge import (
-        BRONZE_LOG_EXTRA_COLS,
-        BRONZE_SPAN_EXTRA_COLS,
-        SHAPE3_EXTRA_COLS,
-    )
-
-    runner = OfflineSqlRunner(
-        RunnerConfig(
-            current_date_utc="2026-11-25",
-            current_timestamp_utc="2026-11-25T12:00:00+00:00",
-            default_dataset="agent_eval",
-            session_user=session_user,
-        )
-    )
-    runner.load_rows("obs_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-    runner.load_rows("platform_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-    runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
-    runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
-    runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
-    for _, stmt in render_bootstrap_statements(
-        mode="gold",
-        project_id="test-proj",
-        gold_lookback_hours=720,
-        source_region=source_region,
-    ):
-        runner.register_sql(stmt)
-    return runner

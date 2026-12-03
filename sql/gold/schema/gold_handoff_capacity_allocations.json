@@ -1,7 +1,7 @@
 [
   {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Origin regional perimeter identifier for the capacity allocation."},
-  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the transfer window."},
-  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the transfer window."},
+  {"name": "window_from_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Inclusive UTC start timestamp of the regional staging window that published this row."},
+  {"name": "window_to_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Exclusive UTC end timestamp of the regional staging window that published this row."},
   {"name": "allocation_id", "type": "STRING", "mode": "REQUIRED", "description": "Unique capacity allocation identifier."},
   {"name": "pool_id", "type": "STRING", "mode": "REQUIRED", "description": "Logical capacity pool identifier."},
   {"name": "order_id", "type": "STRING", "mode": "NULLABLE", "description": "Optional backing capacity order identifier."},
@@ -11,5 +11,6 @@
   {"name": "cost_center", "type": "STRING", "mode": "NULLABLE", "description": "FinOps chargeback cost center."},
   {"name": "funded_units", "type": "FLOAT64", "mode": "REQUIRED", "description": "Funded GSU entitlement units for this allocation."},
   {"name": "effective_from", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "SCD-2 inclusive effective start timestamp."},
-  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."}
+  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "SCD-2 exclusive effective end timestamp (NULL when active)."},
+  {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this capacity allocation row."}
 ]
