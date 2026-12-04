@@ -161,7 +161,9 @@ def silver() -> Iterator[OfflineSqlRunner]:
         "jcs.sql",
         "spans.sql",
         "tool_calls.sql",
+        "events_landed.sql",
         "events.sql",
+        "outcome_links.sql",
         "trace_aux.sql",
         "traces.sql",
         "outcomes.sql",
@@ -271,9 +273,8 @@ def test_one_pattern_and_one_cap_guard_every_declared_column() -> None:
             assert len(re.findall(rf"\b{col}\b", open_body)) == 2, (obj, col)
             assert len(re.findall(rf"IF\((?:\w+\.)?bad_{col}, 1, 0\)", sql)) == 1, (obj, col)
 
-    links_body = (
-        (SILVER_SQL_DIR / "events.sql").read_text(encoding="utf-8").split(".outcome_links`(", 1)[1]
-    )
+    links_sql = (SILVER_SQL_DIR / "outcome_links.sql").read_text(encoding="utf-8")
+    links_body = links_sql.split(".outcome_links`(", 1)[1]
     assert f"AND NOT REGEXP_CONTAINS(linked_outcome_id, {CODE_PATTERN})" in links_body
     assert f"AND LENGTH(linked_outcome_id) <= {CODE_MAX_CHARS}" in links_body
 

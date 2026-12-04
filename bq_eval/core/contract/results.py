@@ -139,7 +139,8 @@ class SQLTraceEvalSummary(BaseModel):
     total_spend_usd: NonNegFloat
     cost_per_verified_outcome_usd: NonNegFloat | None
     outcome_total_count: int = Field(default=0, ge=0)
-    outcome_verified_count: int = Field(default=0, ge=0)
+    # None: the application's judge has scored without being calibrated, so the count is unknown.
+    outcome_verified_count: int | None = Field(default=0, ge=0)
     outcome_cost_per_verified_ai_usd: NonNegFloat | None = None
     outcome_cost_per_verified_usd: NonNegFloat | None = None
 
@@ -186,6 +187,13 @@ class SQLTraceEvalSummary(BaseModel):
 
     @model_validator(mode="after")
     def _validate_status_and_rates(self) -> SQLTraceEvalSummary:
+        if self.outcome_verified_count is None and (
+            self.outcome_cost_per_verified_ai_usd is not None
+            or self.outcome_cost_per_verified_usd is not None
+        ):
+            raise ValueError(
+                "outcome_verified_count=None (judge not calibrated) requires both outcome cost-per-verified fields to be None."
+            )
         if self.calibration_status == "CALIBRATED":
             self._validate_calibrated()
         else:

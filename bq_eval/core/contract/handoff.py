@@ -79,6 +79,23 @@ class HandoffColumnSpec(BaseModel):
     description: str
 
 
+HandoffStringKind = Literal["region", "identifier", "code", "name", "operator_text", "message"]
+HandoffStringOrigin = Literal["application", "operator", "pipeline"]
+
+
+class HandoffStringClass(BaseModel):
+    """What one `STRING` column of a hand-off table holds and who wrote the value.
+
+    One entry of `sql/gold/schema/string_classes.json`. Regional staging checks every column
+    whose origin is `application`; `operator` and `pipeline` columns cross unchanged.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    string_class: HandoffStringKind = Field(alias="class")
+    origin: HandoffStringOrigin
+
+
 class HandoffTransferSpec(BaseModel):
     """Validated transfer parameters for one regional window into a Gold Hub.
 

@@ -6,9 +6,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.support import schema_columns
+
+pytestmark = pytest.mark.sql_runner
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SILVER_SQL_DIR = REPO_ROOT / "sql" / "silver"
@@ -148,7 +153,9 @@ def test_outcomes_rows() -> None:
             "jcs.sql",
             "spans.sql",
             "tool_calls.sql",
+            "events_landed.sql",
             "events.sql",
+            "outcome_links.sql",
             "trace_aux.sql",
             "traces.sql",
             "outcomes.sql",

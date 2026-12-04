@@ -85,3 +85,23 @@ The core is one location-aligned processing domain (defaulting to a `US` or `EU`
 
 - **More than one cloud or region:** non-GCP clouds (AWS/Azure Apache Iceberg V2 via Borderless Lakehouse or Cross-Cloud Connections, `ADR-046`) and sovereign single-region GCP spokes run the same Silver contract and In-Cloud Judge Port locally, federating or staging text-free open rows and verdicts (`v_eval_verdicts_text_free`) into regional BigQuery Gold Hubs (`--mode gold-hub`). See [clouds](clouds.md).
 - **Capacity and governance:** custom-proxy `1:N` `requests` (`x-client-request-id`), `burst_metrics_1m`, SCD-2 `capacity_pools`/`capacity_allocations` (3-pool `FOCUS 1.2` + invoice reconciliation + pro-rata `order_id` splits), and extended `allowed_models`. See [capacity](capacity.md).
+
+## Settled items that were open questions (`ADR-029`–`ADR-033`)
+
+- **Hub region & residency (`ADR-031`):** Multi-region (`US` or `EU`) is the default Hub topology with strict per-domain location/CMEK alignment (never mix `US` and `us-east4` in one query domain); non-hub sovereign/single regions act as spokes via the Hub Transfer Port.
+- **Regulated WORM & RTBF (`ADR-031`):** Regulated snapshots export to PII-free **GCS Bucket Retention-Lock + CMEK** archives (not BigQuery tables alone) paired with per-subject crypto-shredding DEKs for RTBF (`terraform/main.tf`, `sql/gold/outward/regional_audit_and_optimizer.sql`, `v_gold_worm_snapshot_candidates`).
+- **Fast local/CI gates (`ADR-032`):** Sub-5s DevAI PR gates and offline optimizer sweeps run through the **Local/CI Eval Runner Port** (`CI_ONLY`), never polling BigQuery.
+- **Cross-cloud skew (`ADR-031`):** Hub views flag split traces whose remote spoke `transfer_watermark_utc` has not yet advanced as `remote_fragment_pending = true`.
+- **Outcome status (`ADR-029`):** `rejected | denied` added alongside `guardrail.intervention` and synced into cross-repo `EVAL-P11`.
+
+## SQL files by job (`ADR-063`)
+
+- **Silver:** `events_landed.sql` (the internal function that reads the three `workflow_events_*` tables, guardrail span events and evaluation log rows), `events.sql` (`events_base` with the closing spans, `events`, `events_open`), `outcome_links.sql`.
+- **Rule gate:** three table functions, each reading the previous once: `gold_trace_rule_gate` (`eval_gates.sql`: every base read, the settle filter, the clauses), `gold_trace_tail_classes` (`tail_classes.sql`), `gold_trace_sql_evaluation` (`trace_cost.sql`: cost columns and the public 86-column output). `judge_turn_views.sql` holds the two views that feed the judges.
+- **Cost:** `cost_views.sql`, `trace_waterfall.sql`, `request_reconciliation.sql`.
+- **Staging:** `staging_open_sources.sql` (one source per hand-off table the open procedure writes) and `staging_open.sql` (the procedure); `staging_restricted_sources.sql` (the staged tables, the `v_staged_*` views, four helper functions) and `staging_restricted.sql` (the procedure, which builds its hand-off rows from temporary snapshots).
+- **Calibration status:** `sql/gold/shared/calibration_status.sql`, one view per variant, created before the roll-up in every mode.
+
+## Test tiers (`ADR-064`)
+
+The tiers are markers in `pyproject.toml`: `unit` (no SQL on the offline runner, also when the tier runs alone), `slow` (5 s or more in the whole-suite run of 2026-12-03), `sql_runner` (every other test). `tier_problem` and `pytest_collection_modifyitems` in `tests/conftest.py` stop collection with a usage error that names a test with no tier or two. Shared helpers live in `tests/support.py` and `tests/support_sql_guards.py`. `copy_runner` (`bq_eval/runner/engine/bronze_bridge.py`) copies a registered warehouse, so tests pay bootstrap registration once per mode, region and session user. `-m unit` is the inner loop and `-m "not slow"` the middle run.

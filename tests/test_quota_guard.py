@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from bq_eval.core.engine.sql_text import split_sql_statements
 from tests.conftest import SQL_DIR, open_runner_for_spans
+
+pytestmark = pytest.mark.sql_runner
 
 
 def test_sql_app_daily_quota_view_and_procedure_splitter() -> None:

@@ -30,6 +30,8 @@ from tests.support_sql_guards import (
     assert_unregistered_and_cliff_and_tool_loop_sql_guards,
 )
 
+pytestmark = pytest.mark.sql_runner
+
 
 def test_shipped_enterprise_views_value_parity_dedup_and_latest_verdict() -> None:
     """Gold `v_agent_eval_and_finops_summary` matches Python Rogan-Gladen, dedups, and uses latest verdict."""

@@ -2,9 +2,18 @@
 -- Scans `${OUTCOME_SLICES_RELATION}` and `${OUTCOME_TRACES_RELATION}` exactly once each so live,
 -- regional staged, and hub renderings execute cleanly within BigQuery's query-planning budget.
 -- Mode-specific CPVO views live in `sql/gold/hub/cpvo_views.sql` and `sql/gold/regional/cpvo_views.sql`.
+-- `is_verified` is the one definition of "verified" that the summary and every cost-per-outcome view read:
+-- TRUE or FALSE where it is known, NULL where the rules pass but the application's judge has scored
+-- without being calibrated. Readers count a NULL as unknown, never as 0.
 
 CREATE OR REPLACE VIEW `agent_eval.v_hub_outcome_rollup` AS
-WITH win_slices AS (
+WITH uncalibrated_apps AS (
+  SELECT source_region, apphub_application_id
+  FROM `${OUTCOME_CALIBRATION_STATUS_RELATION}`
+  WHERE judged_samples > 0 AND calibration_status != 'CALIBRATED'
+  GROUP BY 1, 2
+),
+window_slices AS (
   SELECT
     o.source_region,
     o.outcome_id,
@@ -12,56 +21,64 @@ WITH win_slices AS (
     COALESCE(o.source_mode, 'UNSPECIFIED') AS source_mode,
     COALESCE(o.agent_name, 'primary-agent') AS agent_name,
     o.outcome_status,
-    o.is_verified AS det_verified,
+    o.is_verified AS deterministic_verified,
     o.activity_time,
     COALESCE(o.trace_count, 0) AS trace_count,
     COALESCE(o.span_count, 0) AS span_count,
     COALESCE(o.input_tokens, 0) AS input_tokens,
     COALESCE(o.output_tokens, 0) AS output_tokens,
     COALESCE(o.thinking_tokens, 0) AS thinking_tokens,
-    COALESCE(o.unpriced_spans, 0) AS slice_unp,
+    COALESCE(o.unpriced_spans, 0) AS slice_unpriced_spans,
     IF(
       COALESCE(o.unpriced_spans, 0) > 0 OR o.ai_cost_usd IS NULL,
       CAST(NULL AS FLOAT64),
       COALESCE(o.model_cost_usd, GREATEST(0.0, o.ai_cost_usd - COALESCE(o.span_judge_cost_usd, 0.0)))
-    ) AS slice_model_u,
+    ) AS slice_model_cost_usd,
     IF(
       COALESCE(o.unpriced_spans, 0) > 0 OR o.ai_cost_usd IS NULL,
       CAST(NULL AS FLOAT64),
       COALESCE(o.span_judge_cost_usd, 0.0)
-    ) AS slice_sj_u,
-    COALESCE(o.infra_cost_usd, 0.0) AS slice_inf_u
+    ) AS slice_span_judge_cost_usd,
+    COALESCE(o.infra_cost_usd, 0.0) AS slice_infra_cost_usd
   FROM `${OUTCOME_SLICES_RELATION}` AS o
   WHERE o.activity_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
     AND o.activity_time <= CURRENT_TIMESTAMP()
 ),
-jo AS (
+outcome_verdicts AS (
   SELECT
     v.source_region,
     v.outcome_id,
-    LOGICAL_AND(IF(v.s2, v.binary_pass, NULL)) AS s2_ok,
-    COUNTIF(v.jc IS NULL) AS uj_c,
-    SUM(v.jc) AS ej_u
-  FROM `${OUTCOME_VERDICTS_RELATION}` AS v
-  WHERE v.outcome_id IS NOT NULL
+    LOGICAL_AND(IF(v.is_latest_valid_verdict, v.binary_pass, NULL)) AS outcome_verdicts_pass,
+    COUNTIF(v.judge_cost_usd IS NULL) AS unpriced_verdict_count,
+    SUM(v.judge_cost_usd) AS verdict_cost_usd
+  FROM (
+    SELECT
+      source_region,
+      outcome_id,
+      binary_pass,
+      s2 AS is_latest_valid_verdict,
+      jc AS judge_cost_usd
+    FROM `${OUTCOME_VERDICTS_RELATION}`
+    WHERE outcome_id IS NOT NULL
+  ) AS v
   GROUP BY 1, 2
 ),
-toj AS (
+trace_verdicts AS (
   SELECT
     source_region,
     outcome_id,
-    COUNT(DISTINCT trace_id) AS tr_cnt,
-    SUM(IF(is_trace_verdict AND jc IS NULL, 1, 0)) AS tuj_c,
-    SUM(IF(is_trace_verdict, COALESCE(jc, 0.0) * verdict_cost_share, 0.0)) AS tej_u,
-    LOGICAL_AND(IF(is_trace_verdict AND s2, COALESCE(binary_pass, TRUE), TRUE)) AS ts2_ok
+    COUNT(DISTINCT trace_id) AS linked_trace_count,
+    SUM(IF(is_trace_verdict AND judge_cost_usd IS NULL, 1, 0)) AS unpriced_trace_verdict_count,
+    SUM(IF(is_trace_verdict, COALESCE(judge_cost_usd, 0.0) * verdict_cost_share, 0.0)) AS trace_verdict_cost_usd,
+    LOGICAL_AND(IF(is_trace_verdict AND is_latest_valid_verdict, COALESCE(binary_pass, TRUE), TRUE)) AS trace_verdicts_pass
   FROM (
     SELECT
       ot.source_region,
       ot.outcome_id,
       ot.trace_id,
       ot.verdict_cost_share,
-      v.jc,
-      v.s2,
+      v.jc AS judge_cost_usd,
+      v.s2 AS is_latest_valid_verdict,
       v.binary_pass,
       (
         v.eval_id IS NOT NULL
@@ -77,26 +94,46 @@ toj AS (
   )
   GROUP BY 1, 2
 ),
-joined AS (
+slices_with_verdicts AS (
   SELECT
     s.*,
-    ROW_NUMBER() OVER (PARTITION BY s.source_region, s.outcome_id ORDER BY s.apphub_application_id, s.source_mode, s.agent_name) AS out_rn,
-    SUM(s.span_count) OVER (PARTITION BY s.source_region, s.outcome_id) AS out_sp,
-    COUNT(*) OVER (PARTITION BY s.source_region, s.outcome_id) AS out_cnt,
-    SUM(COALESCE(s.slice_sj_u, 0.0)) OVER (PARTITION BY s.source_region, s.outcome_id) AS out_sj,
-    (
-      MIN(IF(s.det_verified AND COALESCE(jo.s2_ok, TRUE) AND COALESCE(toj.ts2_ok, TRUE), 1, 0))
+    ROW_NUMBER() OVER (
+      PARTITION BY s.source_region, s.outcome_id
+      ORDER BY s.apphub_application_id, s.source_mode, s.agent_name
+    ) AS slice_rank_in_outcome,
+    SUM(s.span_count) OVER (PARTITION BY s.source_region, s.outcome_id) AS outcome_span_count,
+    COUNT(*) OVER (PARTITION BY s.source_region, s.outcome_id) AS outcome_slice_count,
+    SUM(COALESCE(s.slice_span_judge_cost_usd, 0.0)) OVER (PARTITION BY s.source_region, s.outcome_id) AS outcome_span_judge_cost_usd,
+    -- A failed rule is known whatever the judge says, so only rule-passing outcomes go unknown.
+    IF(
+      uncalibrated_apps.apphub_application_id IS NOT NULL
+        AND MIN(IF(s.deterministic_verified, 1, 0)) OVER (PARTITION BY s.source_region, s.outcome_id) = 1,
+      CAST(NULL AS BOOL),
+      MIN(
+        IF(
+          s.deterministic_verified
+          AND COALESCE(outcome_verdicts.outcome_verdicts_pass, TRUE)
+          AND COALESCE(trace_verdicts.trace_verdicts_pass, TRUE),
+          1,
+          0
+        )
+      )
         OVER (PARTITION BY s.source_region, s.outcome_id) = 1
     ) AS is_verified,
-    COALESCE(jo.uj_c, 0) + COALESCE(toj.tuj_c, 0) AS out_j_unp,
-    COALESCE(jo.ej_u, 0.0) + COALESCE(toj.tej_u, 0.0) AS out_j_u,
-    COALESCE(toj.tr_cnt, 0) AS out_tr_cnt,
-    SUM(s.span_count) OVER (PARTITION BY s.source_region, s.apphub_application_id) AS app_sp,
-    COUNT(*) OVER (PARTITION BY s.source_region, s.apphub_application_id) AS app_cnt,
-    COALESCE(qc.bq_query_cost_usd, 0.0) AS app_bq_u
-  FROM win_slices AS s
-  LEFT JOIN jo ON s.source_region = jo.source_region AND s.outcome_id = jo.outcome_id
-  LEFT JOIN toj ON s.source_region = toj.source_region AND s.outcome_id = toj.outcome_id
+    COALESCE(outcome_verdicts.unpriced_verdict_count, 0)
+      + COALESCE(trace_verdicts.unpriced_trace_verdict_count, 0) AS outcome_unpriced_verdict_count,
+    COALESCE(outcome_verdicts.verdict_cost_usd, 0.0)
+      + COALESCE(trace_verdicts.trace_verdict_cost_usd, 0.0) AS outcome_verdict_cost_usd,
+    COALESCE(trace_verdicts.linked_trace_count, 0) AS outcome_linked_trace_count,
+    SUM(s.span_count) OVER (PARTITION BY s.source_region, s.apphub_application_id) AS app_span_count,
+    COUNT(*) OVER (PARTITION BY s.source_region, s.apphub_application_id) AS app_slice_count,
+    COALESCE(qc.bq_query_cost_usd, 0.0) AS app_bq_query_cost_usd
+  FROM window_slices AS s
+  LEFT JOIN outcome_verdicts ON s.source_region = outcome_verdicts.source_region AND s.outcome_id = outcome_verdicts.outcome_id
+  LEFT JOIN trace_verdicts ON s.source_region = trace_verdicts.source_region AND s.outcome_id = trace_verdicts.outcome_id
+  LEFT JOIN uncalibrated_apps
+    ON s.source_region = uncalibrated_apps.source_region
+    AND s.apphub_application_id = uncalibrated_apps.apphub_application_id
   LEFT JOIN `agent_eval.v_bq_query_cost_attribution` AS qc
     ON s.source_region = qc.source_region AND s.apphub_application_id = qc.apphub_application_id
 )
@@ -110,50 +147,68 @@ SELECT
   j.is_verified,
   j.activity_time,
   j.trace_count,
-  IF(j.out_rn = 1, IF(j.out_tr_cnt > 0, j.out_tr_cnt, j.trace_count), 0) AS outcome_trace_count,
+  IF(
+    j.slice_rank_in_outcome = 1,
+    IF(j.outcome_linked_trace_count > 0, j.outcome_linked_trace_count, j.trace_count),
+    0
+  ) AS outcome_trace_count,
   j.span_count,
   j.input_tokens,
   j.output_tokens,
   j.thinking_tokens,
-  j.slice_unp + IF(j.out_rn = 1, j.out_j_unp, 0) AS unpriced_spans,
-  (j.slice_unp > 0 OR j.out_j_unp > 0 OR j.slice_model_u IS NULL) AS has_unpriced,
+  j.slice_unpriced_spans + IF(j.slice_rank_in_outcome = 1, j.outcome_unpriced_verdict_count, 0) AS unpriced_spans,
+  (j.slice_unpriced_spans > 0 OR j.outcome_unpriced_verdict_count > 0 OR j.slice_model_cost_usd IS NULL) AS has_unpriced,
   IF(
-    j.slice_unp > 0 OR j.out_j_unp > 0 OR j.slice_model_u IS NULL,
+    j.slice_unpriced_spans > 0 OR j.outcome_unpriced_verdict_count > 0 OR j.slice_model_cost_usd IS NULL,
     CAST(NULL AS FLOAT64),
-    j.slice_model_u
+    j.slice_model_cost_usd
   ) AS measured_model_cost_usd,
   IF(
-    j.slice_unp > 0 OR j.out_j_unp > 0 OR j.slice_model_u IS NULL,
+    j.slice_unpriced_spans > 0 OR j.outcome_unpriced_verdict_count > 0 OR j.slice_model_cost_usd IS NULL,
     CAST(NULL AS FLOAT64),
-    j.slice_sj_u
-      + GREATEST(0.0, j.out_j_u - j.out_sj)
-        * IF(j.out_sp > 0, SAFE_DIVIDE(j.span_count, j.out_sp), SAFE_DIVIDE(1.0, j.out_cnt))
+    j.slice_span_judge_cost_usd
+      + GREATEST(0.0, j.outcome_verdict_cost_usd - j.outcome_span_judge_cost_usd)
+        * IF(j.outcome_span_count > 0, SAFE_DIVIDE(j.span_count, j.outcome_span_count), SAFE_DIVIDE(1.0, j.outcome_slice_count))
   ) AS measured_judge_cost_usd,
-  j.slice_inf_u AS estimated_infra_cost_usd,
-  j.app_bq_u * IF(j.app_sp > 0, SAFE_DIVIDE(j.span_count, j.app_sp), SAFE_DIVIDE(1.0, j.app_cnt)) AS bq_query_cost_usd
-FROM joined AS j;
+  j.slice_infra_cost_usd AS estimated_infra_cost_usd,
+  j.app_bq_query_cost_usd
+    * IF(j.app_span_count > 0, SAFE_DIVIDE(j.span_count, j.app_span_count), SAFE_DIVIDE(1.0, j.app_slice_count))
+    AS bq_query_cost_usd
+FROM slices_with_verdicts AS j;
 
--- Thin per-(source_region, app) outcome roll-up adapter feeding `gold_calibrated_summary.sql`.
+-- Thin per-(source_region, app) outcome roll-up adapter feeding `calibrated_summary.sql`.
 CREATE OR REPLACE VIEW `agent_eval.v_hub_app_outcomes` AS
 SELECT
-  source_region,
-  apphub_application_id AS app_id,
-  COUNT(DISTINCT outcome_id) AS otc,
-  COUNT(DISTINCT IF(is_verified, outcome_id, NULL)) AS ovc,
-  SUM(outcome_trace_count) AS total_traces,
-  SUM(unpriced_spans) AS unp,
-  IF(LOGICAL_OR(has_unpriced), CAST(NULL AS FLOAT64), SUM(measured_model_cost_usd)) AS model_u,
-  IF(LOGICAL_OR(has_unpriced), CAST(NULL AS FLOAT64), SUM(measured_judge_cost_usd)) AS judge_u,
-  SUM(estimated_infra_cost_usd) AS infra_u,
+  outcome_slice.source_region,
+  outcome_slice.apphub_application_id AS app_id,
+  COUNT(DISTINCT outcome_slice.outcome_id) AS outcome_total_count,
   IF(
-    LOGICAL_OR(has_unpriced),
-    CAST(NULL AS FLOAT64),
-    SUM(measured_model_cost_usd + measured_judge_cost_usd)
-  ) AS ai_u,
+    LOGICAL_OR(outcome_slice.is_verified IS NULL),
+    CAST(NULL AS INT64),
+    COUNT(DISTINCT IF(outcome_slice.is_verified, outcome_slice.outcome_id, NULL))
+  ) AS outcome_verified_count,
+  SUM(outcome_slice.outcome_trace_count) AS total_traces,
+  SUM(outcome_slice.unpriced_spans) AS unpriced_spans,
   IF(
-    LOGICAL_OR(has_unpriced),
+    LOGICAL_OR(outcome_slice.has_unpriced),
     CAST(NULL AS FLOAT64),
-    SUM(measured_model_cost_usd + measured_judge_cost_usd + estimated_infra_cost_usd)
-  ) AS ai_inf_u
-FROM `${OUTCOME_ROLLUP_RELATION}`
+    SUM(outcome_slice.measured_model_cost_usd)
+  ) AS measured_model_cost_usd,
+  IF(
+    LOGICAL_OR(outcome_slice.has_unpriced),
+    CAST(NULL AS FLOAT64),
+    SUM(outcome_slice.measured_judge_cost_usd)
+  ) AS measured_judge_cost_usd,
+  SUM(outcome_slice.estimated_infra_cost_usd) AS estimated_infra_cost_usd,
+  IF(
+    LOGICAL_OR(outcome_slice.has_unpriced),
+    CAST(NULL AS FLOAT64),
+    SUM(outcome_slice.measured_model_cost_usd + outcome_slice.measured_judge_cost_usd)
+  ) AS measured_ai_cost_usd,
+  IF(
+    LOGICAL_OR(outcome_slice.has_unpriced),
+    CAST(NULL AS FLOAT64),
+    SUM(outcome_slice.measured_model_cost_usd + outcome_slice.measured_judge_cost_usd + outcome_slice.estimated_infra_cost_usd)
+  ) AS measured_ai_and_infra_cost_usd
+FROM `${OUTCOME_ROLLUP_RELATION}` AS outcome_slice
 GROUP BY 1, 2;

@@ -118,6 +118,7 @@ def _assert_hub_resilience_and_orphan_guard(
     assert orphan_sum["calibrated_pass_rate"] is None
 
 
+@pytest.mark.unit
 def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
     """`gold-hub` has zero dangling refs, zero `tenant_id`, zero restricted refs, and positive controls."""
     report, stmts = validate_bootstrap_offline(mode="gold-hub", project_id="hub-proj")
@@ -190,19 +191,24 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
     assert any("v_eval_verdicts_text_free" in err for err in bad_verdict.errors), bad_verdict.errors
 
 
+@pytest.mark.sql_runner
 def test_single_summary_body_prevents_live_staged_hub_drift() -> None:
     """Only `calibrated_summary.sql` and `outcome_rollup.sql` define summary/outcome rollups."""
     summary_views_sql = (SQL_DIR / "gold" / "regional" / "outcome_adapters.sql").read_text(
         encoding="utf-8"
     )
-    staged_sql = (SQL_DIR / "gold" / "regional" / "staging_restricted.sql").read_text(
-        encoding="utf-8"
+    staged_sql = "".join(
+        (SQL_DIR / "gold" / "regional" / name).read_text(encoding="utf-8")
+        for name in ("staging_restricted_sources.sql", "staging_restricted.sql")
     )
     handoff_sql = (SQL_DIR / "gold" / "shared" / "calibration_views.sql").read_text(
         encoding="utf-8"
     ) + (SQL_DIR / "gold" / "hub" / "handoff_health.sql").read_text(encoding="utf-8")
     gates_sql = (SQL_DIR / "gold" / "regional" / "eval_gates.sql").read_text(encoding="utf-8")
-    cost_sql = (SQL_DIR / "gold" / "regional" / "cost_views.sql").read_text(encoding="utf-8")
+    cost_sql = "".join(
+        (SQL_DIR / "gold" / "regional" / name).read_text(encoding="utf-8")
+        for name in ("cost_views.sql", "trace_waterfall.sql", "request_reconciliation.sql")
+    )
     assert "v_agent_eval_and_finops_summary" not in summary_views_sql
     assert "v_staged_agent_eval_and_finops_summary" not in staged_sql
     assert "v_live_summary_app_outcomes" not in summary_views_sql
@@ -229,6 +235,7 @@ def test_single_summary_body_prevents_live_staged_hub_drift() -> None:
     assert len(live_cols) == 37
 
 
+@pytest.mark.slow
 def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
     """In-region staging publishes tenant-free hand-off rows that drive an isolated `gold-hub` to 1e-12 parity."""
     base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)

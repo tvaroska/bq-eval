@@ -130,6 +130,7 @@ def _walk_non_with_expr(
     return sum(_walk_non_with_expr(child, tvf_bodies, scope) for child in _iter_child_exprs(node))
 
 
+@pytest.mark.sql_runner
 def test_silver_base_scan_budget_under_ten() -> None:
     """Every Silver TVF executes strictly `< 10` `_AllSpans` scans even under BigQuery CTE inlining."""
     tvf_bodies = _load_silver_tvf_asts()
@@ -141,6 +142,7 @@ def test_silver_base_scan_budget_under_ten() -> None:
     assert counts["tool_calls_open"] == 2
     assert counts["tool_calls"] == 3
     assert counts["outcome_links"] == 0
+    assert counts["events_landed"] == 1
     assert counts["events_base"] <= 3
     assert counts["events_open"] <= 3
     assert counts["events"] <= 3
@@ -155,23 +157,33 @@ def test_silver_base_scan_budget_under_ten() -> None:
     assert all(c < 10 for c in counts.values()), f"Silver TVF scan budget exceeded: {counts}"
 
 
+@pytest.mark.sql_runner
 def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
     """Verify OOM fix, deduplicated pricing/events joins, workflow clustering, Shape-3 options & Gold TVFs."""
     summary_sql = (GOLD_DIR / "regional" / "outcome_adapters.sql").read_text(encoding="utf-8")
     assert not re.search(r"STRING_AGG\([^)]*\)\s*OVER\s*\(\s*\)", summary_sql, re.IGNORECASE)
 
     cost_sql = (GOLD_DIR / "regional" / "cost_views.sql").read_text(encoding="utf-8")
-    gcc_body = cost_sql.split("CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_waterfall`")[
-        0
-    ]
+    gcc_body = cost_sql.split("CREATE OR REPLACE VIEW `agent_eval.v_regional_bq_query_jobs`")[0]
     assert gcc_body.count("v_default_model_pricing") == 1
 
-    gates_sql = (GOLD_DIR / "regional" / "eval_gates.sql").read_text(encoding="utf-8")
-    tse_body = gates_sql.split(
-        "CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_sql_evaluation`"
+    chain_sql = "".join(
+        (GOLD_DIR / "regional" / name).read_text(encoding="utf-8")
+        for name in ("eval_gates.sql", "tail_classes.sql", "trace_cost.sql")
+    )
+    tse_body = chain_sql.split(
+        "CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_rule_gate`"
     )[1].split("CREATE OR REPLACE VIEW `agent_eval.v_trace_sql_evaluation`")[0]
-    assert tse_body.count("${SILVER_RESTRICTED_DATASET}.events`(") == 1
-    assert "CREATE OR REPLACE VIEW `agent_eval.v_outcomes`" not in gates_sql
+    for read_once in (
+        "${SILVER_RESTRICTED_DATASET}.events`(",
+        "${SILVER_RESTRICTED_DATASET}.traces`(",
+        "${SILVER_RESTRICTED_DATASET}.tool_calls`(",
+        "FROM `agent_eval.gold_call_costs`(",
+        "FROM `agent_eval.gold_trace_rule_gate`(",
+        "FROM `agent_eval.gold_trace_tail_classes`(",
+    ):
+        assert tse_body.count(read_once) == 1, read_once
+    assert "CREATE OR REPLACE VIEW `agent_eval.v_outcomes`" not in chain_sql
     cpvo_sql = (GOLD_DIR / "regional" / "cpvo_views.sql").read_text(encoding="utf-8")
     v_outcomes_body = cpvo_sql.split("CREATE OR REPLACE VIEW `agent_eval.v_outcomes`")[1].split(
         "CREATE OR REPLACE VIEW `agent_eval.v_skill_lineage_roi`"
@@ -185,14 +197,17 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
         if not line.lstrip().startswith("--")
     )
     assert rollup_sql.count("${OUTCOME_TRACES_RELATION}") == 1
-    summary_tpl_sql = "\n".join(
-        line
-        for line in (GOLD_DIR / "shared" / "calibrated_summary.sql")
-        .read_text(encoding="utf-8")
-        .splitlines()
-        if not line.lstrip().startswith("--")
+    status_tpl_sql, summary_tpl_sql = (
+        "\n".join(
+            line
+            for line in (GOLD_DIR / "shared" / name).read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("--")
+        )
+        for name in ("calibration_status.sql", "calibrated_summary.sql")
     )
-    assert summary_tpl_sql.count("${SUMMARY_TRACES_RELATION}") == 1
+    assert status_tpl_sql.count("${SUMMARY_TRACES_RELATION}") == 1
+    assert summary_tpl_sql.count("${SUMMARY_TRACES_RELATION}") == 0
+    assert summary_tpl_sql.count("${SUMMARY_CALIBRATION_STATUS_RELATION}") == 1
 
     wf_sql = (SILVER_DIR / "workflow_events.sql").read_text(encoding="utf-8")
     assert wf_sql.count("CLUSTER BY event_type, outcome_id, trace_id, action_id;") == 3
@@ -241,9 +256,10 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
         assert ev_view.rows == ev_tvf.rows and len(ev_tvf.rows) == 1
 
 
+@pytest.mark.sql_runner
 def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
     """Open staged tables carry zero JSON columns; restricted 2-hop staging prevents UC4 cross-tenant leaks."""
-    open_sql = (GOLD_DIR / "regional" / "staging_open.sql").read_text(encoding="utf-8")
+    open_sql = (GOLD_DIR / "regional" / "staging_open_sources.sql").read_text(encoding="utf-8")
     for table_name in ("gold_staged_open_waterfall", "gold_staged_open_kpi"):
         m = re.search(
             rf"CREATE TABLE IF NOT EXISTS `agent_eval\.{table_name}`\s*\((.*?)\)\s*PARTITION BY",
@@ -484,6 +500,7 @@ def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
         )
 
 
+@pytest.mark.unit
 def test_repo_root_reference_keeps_summary_under_cap() -> None:
     """Guard `sql/gold/regional/outcome_adapters.sql` and `eval_gates.sql` stay compact."""
     assert (
@@ -492,6 +509,7 @@ def test_repo_root_reference_keeps_summary_under_cap() -> None:
     assert (REPO_ROOT / "sql" / "gold" / "regional" / "eval_gates.sql").stat().st_size <= 35_000
 
 
+@pytest.mark.sql_runner
 def test_staged_matches_live() -> None:
     """`S-30`: `v_staged_agent_eval_and_finops_summary` matches live `v_agent_eval_and_finops_summary` & isolates multi-tenant outcomes."""
     base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)

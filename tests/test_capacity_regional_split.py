@@ -31,6 +31,7 @@ from bq_eval.finops.engine.regional_capacity_export import (
 
 pytestmark = pytest.mark.unit
 
+
 H0 = "2026-12-01T00:00:00Z"
 H1 = "2026-12-01T01:00:00Z"
 FLASH = "gemini-3.8-flash"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
 
@@ -24,6 +26,7 @@ _EXPECTED_MANIFEST_GOLD_EVAL: dict[str, tuple[str, str, int, str | None, int]] =
 }
 
 
+@pytest.mark.sql_runner
 def test_gold_views_match_silver_manifest_fixtures() -> None:
     """`T-24`: Pin Gold trace evaluation, Rule-0 diagnostics, unpriced propagation, and waterfall over Silver manifest."""
     cfg = RunnerConfig(
@@ -92,6 +95,7 @@ def test_gold_views_match_silver_manifest_fixtures() -> None:
         assert sum(1 for r in wf_rows if r["span_cost_usd"] is None) == 3
 
 
+@pytest.mark.slow
 def test_gold_summary_over_silver_manifest_enforces_entitlements() -> None:
     """`T-24`: Unentitled caller gets an empty Gold summary cleanly; BU principals see only their own apps."""
     base_cfg = {

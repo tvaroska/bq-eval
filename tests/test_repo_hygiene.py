@@ -16,6 +16,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from tests.conftest import tier_problem
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 EXCLUDED_DIRS = {
@@ -124,6 +128,7 @@ def _iter_tracked_text_files() -> list[Path]:
     return files
 
 
+@pytest.mark.unit
 def test_zero_github_workflows_and_cloudbuild_present() -> None:
     gh_workflows = REPO_ROOT / ".github" / "workflows"
     assert not gh_workflows.exists(), (
@@ -132,6 +137,7 @@ def test_zero_github_workflows_and_cloudbuild_present() -> None:
     assert (REPO_ROOT / "cloudbuild.yaml").is_file()
 
 
+@pytest.mark.unit
 def test_claude_md_symlink_and_spine_caps() -> None:
     agents_md = REPO_ROOT / "AGENTS.md"
     claude_md = REPO_ROOT / "CLAUDE.md"
@@ -162,6 +168,7 @@ def _find_forbidden_matches(text: str) -> list[tuple[str, str]]:
     return hits
 
 
+@pytest.mark.sql_runner
 def test_zero_internal_customer_or_machine_path_leaks() -> None:
     files = _iter_tracked_text_files()
     assert any(p.suffix == ".jsonl" for p in files), "Expected tracked .jsonl files to be scanned"
@@ -177,6 +184,7 @@ def test_zero_internal_customer_or_machine_path_leaks() -> None:
     assert not violations, "Repository hygiene violations found:\n" + "\n".join(violations)
 
 
+@pytest.mark.unit
 def test_forbidden_patterns_catch_adr005_positive_controls() -> None:
     samples = (
         ("Internal Buganizer ID", "see " + "b/12345"),
@@ -191,6 +199,7 @@ def test_forbidden_patterns_catch_adr005_positive_controls() -> None:
         assert any(label == expected_label for label, _ in hits), (expected_label, sample, hits)
 
 
+@pytest.mark.unit
 def test_all_relative_markdown_links_resolve_within_repo() -> None:
     md_link_re = re.compile(r"\[[^\]\n]+\]\(([^)\s]+)\)")
     broken: list[str] = []
@@ -214,6 +223,7 @@ def test_all_relative_markdown_links_resolve_within_repo() -> None:
     assert not broken, "Broken or escaping markdown links found:\n" + "\n".join(broken)
 
 
+@pytest.mark.sql_runner
 def test_declarative_ast_rules_and_positive_controls(tmp_path: Path) -> None:
     rules_path = REPO_ROOT / "specs" / "ast.rules.yaml"
     assert rules_path.is_file(), "Missing specs/ast.rules.yaml declarative AST contract"
@@ -266,3 +276,47 @@ def test_declarative_ast_rules_and_positive_controls(tmp_path: Path) -> None:
                     assert res.returncode == expected_rc, (
                         f"{rule_id} ({key}) failed on {snippet!r}:\n{res.stdout}"
                     )
+
+
+def _test_modules_imported(source: str) -> list[str]:
+    """Modules named `test_*` that `source` imports, in any import form."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = "." * node.level + (node.module or "")
+            joiner = "" if base.endswith(".") else "."
+            modules = [base, *(f"{base}{joiner}{alias.name}" for alias in node.names)]
+        else:
+            continue
+        found.extend(m for m in modules if m.rsplit(".", 1)[-1].startswith("test_"))
+    return found
+
+
+@pytest.mark.unit
+def test_no_test_file_imports_from_another_test_file() -> None:
+    offenders = {
+        path.name: found
+        for path in sorted((REPO_ROOT / "tests").rglob("*.py"))
+        if (found := _test_modules_imported(path.read_text(encoding="utf-8")))
+    }
+    assert offenders == {}
+
+    assert _test_modules_imported("from tests.test_a import helper\n") == ["tests.test_a"]
+    assert _test_modules_imported("import tests.test_a as a\n") == ["tests.test_a"]
+    assert _test_modules_imported("from tests import test_a\n") == ["tests.test_a"]
+    assert _test_modules_imported("from . import test_a\nfrom .test_b import x\n") == [
+        ".test_a",
+        ".test_b",
+    ]
+    shared = "from tests.conftest import make_span\nfrom tests.support import x\nimport unittest\n"
+    assert _test_modules_imported(shared) == []
+
+
+@pytest.mark.unit
+def test_tier_guard_names_a_test_with_no_tier_or_with_two() -> None:
+    test_id = "tests/test_a.py::test_b"
+    assert tier_problem(test_id, {"unit", "parametrize"}) is None
+    assert tier_problem(test_id, {"port"}) == f"{test_id}: no tier"
+    assert tier_problem(test_id, {"slow", "unit"}) == f"{test_id}: 2 tiers (slow, unit)"

@@ -10,10 +10,13 @@ import pytest
 from bq_eval.runner.engine.bronze_bridge import populate_runner_from_spans
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
-from tests.conftest import make_eval_result_row, make_span
-from tests.support import open_isolated_gold_hub_runner, open_regional_runner
-
-pytestmark = pytest.mark.sql_runner
+from tests.conftest import make_eval_result_row, make_span, seed_sme_confusion
+from tests.support import (
+    CALIBRATING_LABELS,
+    calibrating_traffic,
+    open_isolated_gold_hub_runner,
+    open_regional_runner,
+)
 
 
 def _close_ev(
@@ -41,6 +44,7 @@ def _close_ev(
     }
 
 
+@pytest.mark.sql_runner
 def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcomes_parity(
     silver_gold_runner: OfflineSqlRunner,
 ) -> None:
@@ -125,7 +129,13 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
             attributes={"gcp.apphub.business_unit": "retail"},
         ),
     ]
+    # Verdicts decide "verified" only from a calibrated judge, so `m-app` gets one.
+    calibrating_spans, calibrating_verdicts = calibrating_traffic(
+        "m-app", tag="m", base_time=t0, attributes={"gcp.apphub.business_unit": "retail"}
+    )
+    spans.extend(calibrating_spans)
     populate_runner_from_spans(silver_gold_runner, spans)
+    seed_sme_confusion(silver_gold_runner, "m-app", CALIBRATING_LABELS)
     silver_gold_runner.load_rows(
         "silver_internal.workflow_events_sor",
         [
@@ -197,6 +207,7 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
                 passed=True,
                 evaluated_at="2026-11-25T10:06:00+00:00",
             ),
+            *calibrating_verdicts,
         ],
         append=True,
     )
@@ -248,6 +259,7 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
         for r in silver_gold_runner.query("SELECT * FROM `agent_eval.v_outcomes`").rows
     }
     for oid in ("out-eff-fail", "out-split-a", "out-split-b", "out-id-spoof", "out-tool-err"):
+        assert rollup[oid]["is_verified"] is not None
         assert bool(v_outs[oid]["is_verified"]) == bool(rollup[oid]["is_verified"])
     assert v_outs["out-owner-prec"]["outcome_owner"] == "billing-owner-app"
 
@@ -259,6 +271,7 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
     assert int(str(roi_rows[0]["verified_outcomes"])) == 0  # out-eff-fail failed Step-2 judge!
 
 
+@pytest.mark.slow
 def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete() -> None:
     """Kills surviving `185b3aa` staging and offline hand-off adapter mutants."""
     with (

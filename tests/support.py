@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
 from bq_eval.runner.contract.spec import RunnerConfig
@@ -17,10 +19,11 @@ from bq_eval.runner.engine.bronze_bridge import (
     BRONZE_LOG_EXTRA_COLS,
     BRONZE_SPAN_EXTRA_COLS,
     SHAPE3_EXTRA_COLS,
+    copy_runner,
     populate_runner_from_spans,
 )
 from bq_eval.runner.engine.loader import OfflineSqlRunner
-from tests.conftest import SQL_DIR, make_span, seed_sme_confusion
+from tests.conftest import SQL_DIR, make_eval_result_row, make_span, seed_sme_confusion
 
 SILVER_SCHEMA_DIR = SQL_DIR / "silver" / "schema"
 BASE_TIME = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
@@ -36,24 +39,6 @@ def schema_columns(name: str) -> tuple[str, ...]:
     """Column names of the Silver schema file `sql/silver/schema/<name>.json`, in file order."""
     columns = json.loads((SILVER_SCHEMA_DIR / f"{name}.json").read_text(encoding="utf-8"))
     return tuple(str(column["name"]) for column in columns)
-
-
-def clone_runner(template: OfflineSqlRunner, config: RunnerConfig) -> OfflineSqlRunner:
-    """Return a copy of `template` (tables, views, functions, procedures) that runs under `config`.
-
-    Nothing written to the copy reaches `template`.
-    """
-    runner = OfflineSqlRunner(config)
-    template.conn.backup(runner.conn)
-    runner.registry._defs = dict(template.registry._defs)
-    runner.registry._views = dict(template.registry._views)
-    runner.registry._def_digests = dict(template.registry._def_digests)
-    runner.registry._view_digests = dict(template.registry._view_digests)
-    runner.registry._content_fp = template.registry.content_fingerprint
-    runner._procedures = dict(template._procedures)
-    runner._table_columns = dict(template._table_columns)
-    runner._ddl_table_columns = dict(template._ddl_table_columns)
-    return runner
 
 
 def open_regional_runner(
@@ -89,7 +74,7 @@ def open_regional_runner(
             template.register_sql(stmt)
         template.clear_temp_stages()
         _booted[key] = template
-    return clone_runner(_booted[key], config)
+    return copy_runner(_booted[key], config)
 
 
 def open_isolated_gold_hub_runner() -> OfflineSqlRunner:
@@ -111,7 +96,50 @@ def open_isolated_gold_hub_runner() -> OfflineSqlRunner:
             template.register_sql(stmt)
         template.clear_temp_stages()
         _booted[key] = template
-    return clone_runner(_booted[key], config)
+    return copy_runner(_booted[key], config)
+
+
+CALIBRATING_LABELS = ConfusionMatrix(tp=12, fn=1, tn=8, fp=1)
+
+
+def calibrating_traffic(
+    app_id: str,
+    *,
+    tag: str,
+    base_time: datetime = BASE_TIME,
+    attributes: Mapping[str, object] | None = None,
+) -> tuple[list[OTelGenAISpanRecord], list[dict[str, object]]]:
+    """Twelve rule-passing traces of `app_id` outside any outcome, and a passing verdict for each.
+
+    Returns the spans (ten minutes after `base_time`) and the `eval_results` rows (one minute
+    later). Loaded with a test's own rows and followed by
+    `seed_sme_confusion(runner, app_id, CALIBRATING_LABELS)`, they make the judge of `app_id`
+    calibrated, so its verdicts decide "verified" instead of leaving it unknown. No outcome count
+    changes.
+    """
+    spans = [
+        make_span(
+            f"tr-{tag}-cal-{i:02d}",
+            f"sp-{tag}-cal-{i:02d}",
+            app_id=app_id,
+            offset_s=600 + i,
+            base_time=base_time,
+            attributes=attributes,
+        )
+        for i in range(12)
+    ]
+    evaluated_at = (base_time + timedelta(minutes=11)).isoformat()
+    verdicts = [
+        make_eval_result_row(
+            f"ver-{tag}-cal-{i:02d}",
+            f"run-{tag}-cal",
+            span.trace_id,
+            app_id,
+            evaluated_at=evaluated_at,
+        )
+        for i, span in enumerate(spans)
+    ]
+    return spans, verdicts
 
 
 def seed_region_workload(

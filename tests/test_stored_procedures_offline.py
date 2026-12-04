@@ -97,6 +97,7 @@ def _seed_proc_warehouse(runner: OfflineSqlRunner, app_id: str) -> None:
     )
 
 
+@pytest.mark.unit
 def test_procedure_bodies_parse_with_sqlglot() -> None:
     """`T-21`: `parse_bigquery_sql` parses every inner SQL statement across all 3 stored-procedure files."""
     for rel in (
@@ -108,6 +109,7 @@ def test_procedure_bodies_parse_with_sqlglot() -> None:
         assert len(stmts) >= 5
 
 
+@pytest.mark.sql_runner
 def test_refresh_gold_open_staging_reentrant_and_window_bounded() -> None:
     """`T-21`/`S-35`: `refresh_gold_open_staging` runs twice in one session and preserves out-of-window rows."""
     with open_silver_gold_runner(
@@ -163,6 +165,7 @@ def test_refresh_gold_open_staging_reentrant_and_window_bounded() -> None:
         assert all(r["total_cost_usd"] is not None for r in kpi_rows)
 
 
+@pytest.mark.sql_runner
 def test_refresh_gold_restricted_staging_reentrant_and_outcome_rule0_gate() -> None:
     """`T-21`/`S-35`: `refresh_gold_restricted_staging` runs twice and requires `rule0_pass` for verified outcomes."""
     with open_silver_gold_runner(
@@ -338,6 +341,7 @@ def test_refresh_gold_restricted_staging_reentrant_and_outcome_rule0_gate() -> N
         assert int(str(staged_out["out-r0fail"]["is_verified"])) == 0
 
 
+@pytest.mark.sql_runner
 def test_run_daily_quota_guarded_judge_commits_blocks_and_records_errors() -> None:
     """`T-21`/`S-35`: `run_daily_quota_guarded_judge` executes offline across NO_CANDIDATES, COMMITTED, QUOTA_EXCEEDED, FAILED_BILLED."""
     with open_silver_gold_runner(
@@ -463,6 +467,7 @@ def test_run_daily_quota_guarded_judge_commits_blocks_and_records_errors() -> No
         _ = make_eval_result_row("ev-noop", "run-noop", "tr-noop", "quota-proc-app")
 
 
+@pytest.mark.sql_runner
 def test_run_daily_quota_guarded_judge_stamps_tail_and_canary_strata() -> None:
     """`S-36`: `run_daily_quota_guarded_judge` samples tails at 100% even at 0% canary and writes per-row `sampling_stratum`."""
     with open_silver_gold_runner(
@@ -568,6 +573,7 @@ def test_run_daily_quota_guarded_judge_stamps_tail_and_canary_strata() -> None:
         assert rows_100 == {"tr-fast-healthy": "CANARY_100PCT"}
 
 
+@pytest.mark.sql_runner
 def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
     """`S-38`: Pricing/rubric MERGEs update matched rows; restricted staging deletes stale window rows; traceless approvals resolve BU; RAP ships."""
     ref_sql = (SQL_DIR / "silver" / "reference.sql").read_text(encoding="utf-8")

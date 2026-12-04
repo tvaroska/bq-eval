@@ -38,6 +38,7 @@ def _runner_query_port(runner: OfflineSqlRunner) -> QueryRunner:
     return _run
 
 
+@pytest.mark.sql_runner
 @pytest.mark.port
 def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
     """`OfflineEvalBackend` and `BigQueryEvalBackend` match to `< 1e-12` across summaries and hourly exports."""
@@ -182,12 +183,14 @@ def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
         BigQueryEvalBackend(project_id="bad; DROP TABLE")
 
 
+@pytest.mark.sql_runner
 def test_pipeline_accepts_injected_eval_backend() -> None:
     """`run_showcase_pipeline` accepts an injected `EvalBackend` implementation."""
     artifacts = run_showcase_pipeline(corpus="retail-2app", backend=OfflineEvalBackend())
     assert "order-support-agent" in artifacts.summaries
 
 
+@pytest.mark.sql_runner
 def test_bigquery_adapter_maps_all_spend_buckets() -> None:
     """`BigQueryEvalBackend` maps all spend buckets, rejects NULL rates, and maps all 27 burndown fields (`A-7`, `A-8`)."""
     summary_row: dict[str, object] = {
@@ -306,6 +309,7 @@ def test_bigquery_adapter_maps_all_spend_buckets() -> None:
     assert sq_hourly[0].weighted_burndown_tokens == pytest.approx(255_000.0, abs=1e-12)
 
 
+@pytest.mark.unit
 def test_summary_contract_rejects_calibrated_without_rate() -> None:
     """`A-18`: `SQLTraceEvalSummary` enforces status/rate/`NULL` invariants across all 5 statuses."""
     base_kwargs: dict[str, object] = {
@@ -403,6 +407,7 @@ def test_summary_contract_rejects_calibrated_without_rate() -> None:
         )
 
 
+@pytest.mark.sql_runner
 def test_null_count_raises() -> None:
     """`A-29`: Null trace/judged counts raise, `CALIBRATED` rejects empty `gwet_ac2` & `RL-1 < 100`, and no cross-rubric fallback."""
     from bq_eval.runner.engine.eval_adapter import _select_summaries_for_rubric

@@ -46,6 +46,7 @@ from tests.conftest import (
 )
 
 
+@pytest.mark.sql_runner
 def test_bootstrap_offline_schema_all_modes_and_cli(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -147,6 +148,7 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
         DeploySettings(payload_prefix="../escape")
 
 
+@pytest.mark.sql_runner
 def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:
     """`S-25` ordered SELECT alias check catches renamed Silver columns and open-only Gold boundary leaks."""
     mutated_sql = tmp_path / "sql"
@@ -205,6 +207,7 @@ def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:
     assert any("latency_ms" in err for err in bad_silver_report.errors), bad_silver_report.errors
 
 
+@pytest.mark.unit
 def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
     """Verify Terraform WORM/RTBF + standalone/co-located layout, non-root Dockerfile & Trivy Cloud Build gate."""
     tf_dir = REPO_ROOT / "terraform"
@@ -369,6 +372,7 @@ def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
     assert run.stdout.strip() == "WHEEL_OK"
 
 
+@pytest.mark.sql_runner
 def test_bq_query_cost_folded_into_cpvo_runner_parity(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -503,6 +507,7 @@ def test_bq_query_cost_folded_into_cpvo_runner_parity(
     )
 
 
+@pytest.mark.unit
 def test_dual_human_validation_unconfounded_cliff_and_wage_sensitivity() -> None:
     """Validators reject synthetic raters/confounded arms, compute cut-point agreement, and model wage sensitivity."""
     valid_rows: list[BlindHumanLabelRow] = []
@@ -591,6 +596,7 @@ def test_dual_human_validation_unconfounded_cliff_and_wage_sensitivity() -> None
     assert curve[2].fully_loaded_cpvo_usd == pytest.approx(0.10 + 0.01 + 0.005 + 5.0, abs=1e-12)
 
 
+@pytest.mark.unit
 def test_bq_cli_query_runner_max_bytes_billed_and_lakehouse_params() -> None:
     """`bq_cli_query_runner` stamps `--maximum_bytes_billed` and bootstrap renders Lakehouse & Iceberg Shape-3 SQL."""
     seen_cmds: list[list[str]] = []

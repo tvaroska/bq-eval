@@ -17,8 +17,6 @@ from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig
 from bq_eval.runner.engine import bronze_bridge
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 
-pytestmark = pytest.mark.unit
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MODES = ("silver", "regional-eval", "gold-hub", "gold")
 
@@ -41,6 +39,7 @@ def _registered_while(
     return seen
 
 
+@pytest.mark.sql_runner
 @pytest.mark.parametrize("mode", MODES)
 def test_runner_registers_the_statements_deploy_renders(
     mode: str, monkeypatch: pytest.MonkeyPatch
@@ -55,6 +54,7 @@ def test_runner_registers_the_statements_deploy_renders(
     assert registered
 
 
+@pytest.mark.sql_runner
 @pytest.mark.parametrize("profile", ["full", "ci_only"])
 def test_cached_warehouse_boot_registers_the_shared_list(
     profile: str, monkeypatch: pytest.MonkeyPatch
@@ -75,6 +75,7 @@ def test_cached_warehouse_boot_registers_the_shared_list(
         assert len(registered) == len(shared)
 
 
+@pytest.mark.sql_runner
 def test_single_file_registration_uses_the_shared_renderer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -85,6 +86,7 @@ def test_single_file_registration_uses_the_shared_renderer(
     assert "${" not in registered[0]
 
 
+@pytest.mark.sql_runner
 def test_parity_check_sees_a_runner_that_renders_one_statement_differently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -106,6 +108,7 @@ def test_parity_check_sees_a_runner_that_renders_one_statement_differently(
     assert [i for i, (a, b) in enumerate(zip(registered, shared, strict=True)) if a != b] == [3]
 
 
+@pytest.mark.unit
 def test_offline_settings_differ_from_deploy_defaults_only_where_fixtures_land() -> None:
     explicit = {
         name
@@ -131,6 +134,7 @@ def _package_and_script_trees() -> dict[str, ast.Module]:
     }
 
 
+@pytest.mark.sql_runner
 def test_each_placeholder_name_is_defined_in_one_module() -> None:
     names = set(placeholder_values(OFFLINE_DEPLOY_SETTINGS))
     assert len(names) >= 50
@@ -151,6 +155,7 @@ def test_each_placeholder_name_is_defined_in_one_module() -> None:
     }
 
 
+@pytest.mark.sql_runner
 def test_each_sql_text_helper_is_defined_once() -> None:
     families = {
         "statement splitter": re.compile(r"^_?split_\w*(statements|script|sql)\w*$"),

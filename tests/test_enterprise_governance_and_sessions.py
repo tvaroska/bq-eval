@@ -117,6 +117,7 @@ def _find_zero_egress_ast_violations(sql_text: str, label: str) -> list[str]:
     return violations
 
 
+@pytest.mark.sql_runner
 def test_inference_reconciliation_and_rl1_rl5_governance_sql_views() -> None:
     """`v_inference_request_reconciliation`, `v_app_risk_governance` & `v_lob_model_lifecycle_export` enforce gates."""
     base = datetime(2026, 11, 22, 14, 15, 0, tzinfo=UTC)
@@ -281,10 +282,15 @@ def test_inference_reconciliation_and_rl1_rl5_governance_sql_views() -> None:
     assert sql_lob["gov-rl1-app"]["migration_target_model"] == "gemini-4-argon"
 
 
+@pytest.mark.unit
 def test_open_only_gold_cost_and_capacity_zero_raw_payload_ast_proof() -> None:
     """Open-only Gold cost & capacity views project zero raw prompts or unsafe `SELECT *`, with positive controls."""
     combined_sql = (
         (SQL_DIR / "gold" / "regional" / "cost_views.sql").read_text(encoding="utf-8")
+        + "\n"
+        + (SQL_DIR / "gold" / "regional" / "trace_waterfall.sql").read_text(encoding="utf-8")
+        + "\n"
+        + (SQL_DIR / "gold" / "regional" / "request_reconciliation.sql").read_text(encoding="utf-8")
         + "\n"
         + (SQL_DIR / "gold" / "shared" / "cost_views.sql").read_text(encoding="utf-8")
         + "\n"
@@ -310,6 +316,7 @@ def test_open_only_gold_cost_and_capacity_zero_raw_payload_ast_proof() -> None:
     assert any("user_prompt" in v for v in col_leak)
 
 
+@pytest.mark.sql_runner
 def test_sessions_5m_breaches_burst_metrics_and_optimize_lane_sql_views() -> None:
     """Session lineage, 5m SLO/429 breaches with `burst_metrics_1m`, and `optimize` spend lane execute cleanly."""
     base = datetime(2026, 11, 22, 16, 1, 0, tzinfo=UTC)
@@ -388,6 +395,7 @@ def test_sessions_5m_breaches_burst_metrics_and_optimize_lane_sql_views() -> Non
     assert float(str(bq_opt["unclassified_usd"])) == 0.0
 
 
+@pytest.mark.sql_runner
 def test_clause_scoped_nfr_gate_sql_view() -> None:
     """`v_step3_policy_nfr_gate` separates amended-clause flips from unamended negative flips."""
     with open_runner_for_spans() as runner:
@@ -484,6 +492,7 @@ def test_clause_scoped_nfr_gate_sql_view() -> None:
     assert bool(nfr_sql_row["passes_nfr_gate"]) is True
 
 
+@pytest.mark.sql_runner
 def test_breaches_exclude_tool_spans_and_reconciliation_normalizes_model_suffixes() -> None:
     """`v_live_slo_and_429_breaches` excludes tool/root spans; reconciliation & LOB strip version/`@region` suffixes."""
     base = datetime(2026, 11, 22, 17, 5, 0, tzinfo=UTC)
@@ -668,6 +677,7 @@ def test_breaches_exclude_tool_spans_and_reconciliation_normalizes_model_suffixe
     assert float(str(lob_row["total_cost_usd"])) > 0.0
 
 
+@pytest.mark.sql_runner
 def test_eval_results_is_synthetic_excluded_from_calibration_and_surfaced_in_runs() -> None:
     """`eval_results.is_synthetic = TRUE` is audited in `v_step3_eval_runs` and excluded from calibration."""
     base = datetime(2026, 11, 22, 18, 0, 0, tzinfo=UTC)

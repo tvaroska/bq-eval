@@ -65,6 +65,7 @@ def _referenced_views(stmt_sql: str, known_views: set[str]) -> set[str]:
     return found
 
 
+@pytest.mark.sql_runner
 def test_all_sql_files_parse_as_bigquery_ast_and_valid_googlesql_strings() -> None:
     """Every `sql/**/*.sql` file parses cleanly as BigQuery AST with valid GoogleSQL strings."""
     sql_files = sorted(SQL_DIR.rglob("*.sql"))
@@ -78,6 +79,7 @@ def test_all_sql_files_parse_as_bigquery_ast_and_valid_googlesql_strings() -> No
         parse_bigquery_sql(text, sql_file.name)
 
 
+@pytest.mark.unit
 def test_generated_judge_sql_valid_googlesql_and_contract() -> None:
     """`build_ai_generate_table_judge_sql` & `build_ai_evaluate_agent_sql` emit valid GoogleSQL on Silver."""
     for run_id in (None, "m2-live-20261113b"):
@@ -125,6 +127,7 @@ def test_generated_judge_sql_valid_googlesql_and_contract() -> None:
             build_ai_evaluate_agent_sql(project_id="demo-proj", eval_view=bad_ident)
 
 
+@pytest.mark.sql_runner
 def test_zero_duplicate_view_definitions_and_acyclic_silver_gold_dag() -> None:
     """No two `sql/**/*.sql` files redefine a view, Gold views are acyclic, and `bootstrap --mode gold` validates."""
     views = _extract_view_definitions()
@@ -190,6 +193,7 @@ def test_zero_duplicate_view_definitions_and_acyclic_silver_gold_dag() -> None:
     assert report.passed, f"Offline Gold bootstrap validation failed: {report.errors}"
 
 
+@pytest.mark.unit
 def test_demo_loadgen_sql_and_jsonl_emit_bronze_and_wire_columns(tmp_path: Path) -> None:
     """`demo_time_shift_loadgen.sql` & `export_time_shifted_jsonl` emit Bronze `_AllSpans`, `app_registry`, and wire JSONL."""
     loadgen_sql = (SQL_DIR / "demo" / "demo_time_shift_loadgen.sql").read_text(encoding="utf-8")
@@ -226,6 +230,7 @@ def test_demo_loadgen_sql_and_jsonl_emit_bronze_and_wire_columns(tmp_path: Path)
         assert required_col in first_bronze
 
 
+@pytest.mark.unit
 def test_step2_stateless_sql_safe_deploy_and_reachable_error_tail() -> None:
     """`gold/regional/local_judges.sql` has zero uncommented live-billing SELECTs and drops dead example views."""
     step2_text = (SQL_DIR / "gold" / "regional" / "local_judges.sql").read_text(encoding="utf-8")
@@ -249,10 +254,13 @@ def test_step2_stateless_sql_safe_deploy_and_reachable_error_tail() -> None:
     assert not re.search(r"WHERE\s+.*step1_pass\s*=\s*TRUE", all_prompts_sql, re.IGNORECASE)
 
 
+@pytest.mark.unit
 def test_gold_cost_views_strict_open_isolation_and_splitter() -> None:
     """Open-only Gold cost & capacity views never touch restricted/Bronze tables; splitter handles comments."""
     for rel in (
         "gold/regional/cost_views.sql",
+        "gold/regional/trace_waterfall.sql",
+        "gold/regional/request_reconciliation.sql",
         "gold/shared/cost_views.sql",
         "gold/hub/finops_monitoring.sql",
         "gold/outward/hub_capacity_and_governance.sql",

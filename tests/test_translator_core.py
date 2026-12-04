@@ -12,7 +12,6 @@ from sqlglot import exp
 
 from bq_eval.core.engine.sql_render import render_sql
 from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS
-from bq_eval.runner.engine import sqlite_udfs
 from bq_eval.runner.engine.aggregates import (
     SQLiteArrayAtAgg,
     SQLiteJsonArrayAgg,
@@ -54,20 +53,18 @@ def _exec_bq(conn: sqlite3.Connection, bq_sql: str) -> list[dict[str, object]]:
     return [dict(r) for r in rows]
 
 
-def _functions_the_runner_registers() -> set[str]:
-    """Names `new_sqlite_bq_conn` adds to, or replaces on, a plain SQLite connection."""
+def _functions_registered_on(runner_conn: sqlite3.Connection) -> set[str]:
+    """Names `runner_conn` adds to, or replaces on, a plain SQLite connection."""
 
     def application_defined(conn: sqlite3.Connection) -> set[tuple[str, int]]:
         rows = conn.execute("SELECT name, narg FROM pragma_function_list WHERE builtin = 0")
         return {(str(name).upper(), int(narg)) for name, narg in rows}
 
     plain = sqlite3.connect(":memory:")
-    runner_conn = new_sqlite_bq_conn()
     try:
         return {name for name, _ in application_defined(runner_conn) - application_defined(plain)}
     finally:
         plain.close()
-        runner_conn.close()
 
 
 def _classification_problems(
@@ -90,9 +87,9 @@ def _classification_problems(
 
 
 def test_every_registered_function_is_exact_or_a_listed_approximation(
-    monkeypatch: pytest.MonkeyPatch,
+    clean_sqlite_conn: sqlite3.Connection,
 ) -> None:
-    registered = _functions_the_runner_registers()
+    registered = _functions_registered_on(clean_sqlite_conn)
     assert (
         _classification_problems(registered, EXACT_SQLITE_FUNCTIONS, OFFLINE_APPROXIMATIONS) == []
     )
@@ -111,13 +108,9 @@ def test_every_registered_function_is_exact_or_a_listed_approximation(
     }
     assert len(_KNOWN_JSON_IDENTIFIERS) == 36
 
-    monkeypatch.setattr(
-        sqlite_udfs,
-        "_STATIC_SCALAR_UDFS",
-        (*sqlite_udfs._STATIC_SCALAR_UDFS, ("BQ_UNCLASSIFIED_PROBE", 1, str)),
-    )
+    clean_sqlite_conn.create_function("BQ_UNCLASSIFIED_PROBE", 1, str)
     assert _classification_problems(
-        _functions_the_runner_registers(), EXACT_SQLITE_FUNCTIONS, OFFLINE_APPROXIMATIONS
+        _functions_registered_on(clean_sqlite_conn), EXACT_SQLITE_FUNCTIONS, OFFLINE_APPROXIMATIONS
     ) == ["registered but neither exact nor listed: BQ_UNCLASSIFIED_PROBE"]
     never_registered = ("GHOST", "Names a function that nothing registers.", ("BQ_GHOST",))
     assert _classification_problems(

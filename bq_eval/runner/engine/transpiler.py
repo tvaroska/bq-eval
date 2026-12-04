@@ -98,7 +98,8 @@ OFFLINE_APPROXIMATIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (
         "DIV_AND_MOD_BY_ZERO",
-        "Return NULL for a zero divisor; BigQuery raises a division-by-zero error.",
+        "`DIV`, `MOD` and the `/` operator return NULL for a zero divisor; BigQuery raises a "
+        "division-by-zero error.",
         ("BQ_INT_DIV", "BQ_MOD"),
     ),
     (
@@ -141,6 +142,24 @@ OFFLINE_APPROXIMATIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "A fractional second is cut toward zero; BigQuery rounds down, so a timestamp before 1970 "
         "can differ by one.",
         ("BQ_UNIX_SECONDS",),
+    ),
+    (
+        "CEIL",
+        "Returns an integer and raises for an infinite or NaN argument; BigQuery returns FLOAT64 "
+        "and passes both through.",
+        ("CEIL",),
+    ),
+    (
+        "JSON_QUERY",
+        "Returns SQL NULL for a JSON null and writes object keys sorted, whatever the input; "
+        "BigQuery returns JSON null when the input is JSON-typed.",
+        ("JSON_QUERY", "BQ_JSON_QUERY"),
+    ),
+    (
+        "TIMESTAMP_DIFF_MS",
+        "Returns milliseconds as a float with its fraction, where `TIMESTAMP_DIFF(.., MILLISECOND)` "
+        "returns a whole INT64; no statement the translator writes calls it.",
+        ("TIMESTAMP_DIFF_MS",),
     ),
 )
 

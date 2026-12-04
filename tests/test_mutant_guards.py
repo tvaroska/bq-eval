@@ -110,6 +110,7 @@ def test_python_guard_mutants_killed() -> None:
         assert any("restricted/Shape-3" in e for e in rep_leak.errors)
 
 
+@pytest.mark.sql_runner
 def test_gold_summary_and_staged_mutants_killed() -> None:
     """`T-20`: Kills surviving Gold calibration status, RL-1 floor, cut-point, NULL IRR, staged BU, and synthetic judge mutants."""
     base = datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
@@ -289,6 +290,7 @@ def test_gold_summary_and_staged_mutants_killed() -> None:
         assert int(str(st_sum["judged_samples"])) == 0
 
 
+@pytest.mark.sql_runner
 def test_silver_spans_dedup_and_unattested_traffic_type_mutants_killed() -> None:
     """`T-20`: Kills `spans.sql:358` registry-match dedup mutant and `model_calls.sql:143` app-declared traffic_type mutant."""
     silver_sql = REPO_ROOT / "sql" / "silver"
@@ -380,6 +382,7 @@ def test_silver_spans_dedup_and_unattested_traffic_type_mutants_killed() -> None
         assert int(str(mc["traffic_type_attested"])) == 0
 
 
+@pytest.mark.sql_runner
 def test_unjudged_tail_and_bq_client_error_mutants_killed() -> None:
     """`T-20`: Kills unjudged-tail stratum mutant (`sql/gold/hub/calibrated_summary.sql`) and `bq_client.py` non-zero exit mutant."""
     import subprocess

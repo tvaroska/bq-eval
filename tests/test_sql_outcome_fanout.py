@@ -12,6 +12,8 @@ from bq_eval.core.contract.otel import FinOpsTrafficType, GenAISpanKind
 from bq_eval.core.engine.cost import compute_span_cost_usd
 from tests.conftest import SQL_DIR, make_span, open_runner_for_spans
 
+pytestmark = pytest.mark.sql_runner
+
 
 def test_multi_key_outcome_fanout_exact_1x_infra_and_judge_cost() -> None:
     """Multi-agent, multi-source_mode, multi-app & multi-skill slices sum to exact 1.0x outcome cost."""

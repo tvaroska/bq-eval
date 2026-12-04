@@ -19,12 +19,13 @@ from bq_eval.runner.engine.bronze_bridge import (
     BRONZE_LOG_EXTRA_COLS,
     BRONZE_SPAN_EXTRA_COLS,
     SHAPE3_EXTRA_COLS,
+    copy_runner,
     populate_runner_from_spans,
 )
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import make_eval_result_row, make_span, seed_sme_confusion
-from tests.support import open_isolated_gold_hub_runner
+from tests.support import CALIBRATING_LABELS, calibrating_traffic, open_isolated_gold_hub_runner
 
 _SUMMARY_VIEWS: tuple[str, ...] = (
     "agent_eval.v_agent_eval_and_finops_summary",
@@ -80,24 +81,14 @@ def _open_720h_gold_runner(
     current_timestamp_utc: str = "2026-11-25T12:00:00+00:00",
 ) -> OfflineSqlRunner:
     """Clone full `bootstrap --mode gold` with deployment-default 720-hour look-back."""
-    tmpl = _get_720h_template()
-    runner = OfflineSqlRunner(
+    return copy_runner(
+        _get_720h_template(),
         RunnerConfig(
             current_date_utc=current_date_utc,
             current_timestamp_utc=current_timestamp_utc,
             default_dataset="agent_eval",
-        )
+        ),
     )
-    tmpl.conn.backup(runner.conn)
-    runner.registry._defs = dict(tmpl.registry._defs)
-    runner.registry._views = dict(tmpl.registry._views)
-    runner.registry._def_digests = dict(tmpl.registry._def_digests)
-    runner.registry._view_digests = dict(tmpl.registry._view_digests)
-    runner.registry._content_fp = tmpl.registry.content_fingerprint
-    runner._procedures = dict(tmpl._procedures)
-    runner._table_columns = dict(tmpl._table_columns)
-    runner._ddl_table_columns = dict(tmpl._ddl_table_columns)
-    return runner
 
 
 def _assert_row_equal(
@@ -141,12 +132,16 @@ def _query_slice_cpvo(
 
 
 def _aggregate_rollup_by_app(runner: OfflineSqlRunner, view_name: str) -> dict[str, dict[str, Any]]:
+    # Same reading as the cost-per-outcome views: one outcome of unknown verification makes the count unknown.
+    verified = (
+        "IF(LOGICAL_OR(is_verified IS NULL), NULL, "
+        "COUNT(DISTINCT IF(is_verified, outcome_id, NULL)))"
+    )
     res = runner.query(
         f"SELECT apphub_application_id, "  # noqa: S608
         "COUNT(DISTINCT outcome_id) AS total_outcomes, "
-        "COUNT(DISTINCT IF(is_verified, outcome_id, NULL)) AS verified_outcomes, "
-        "COUNT(DISTINCT outcome_id) - COUNT(DISTINCT IF(is_verified, outcome_id, NULL)) "
-        "  AS unverified_or_failed_outcomes, "
+        f"{verified} AS verified_outcomes, "
+        f"COUNT(DISTINCT outcome_id) - {verified} AS unverified_or_failed_outcomes, "
         "SUM(unpriced_spans) AS unpriced_spans, "
         "IF(LOGICAL_OR(has_unpriced), NULL, SUM(measured_model_cost_usd)) AS measured_model_cost_usd, "
         "IF(LOGICAL_OR(has_unpriced), NULL, SUM(measured_judge_cost_usd)) AS measured_judge_cost_usd, "
@@ -158,11 +153,11 @@ def _aggregate_rollup_by_app(runner: OfflineSqlRunner, view_name: str) -> dict[s
         "  AS total_cost_with_infra_usd, "
         "IF(LOGICAL_OR(has_unpriced), NULL, "
         "  SAFE_DIVIDE(SUM(measured_model_cost_usd + measured_judge_cost_usd), "
-        "    NULLIF(COUNT(DISTINCT IF(is_verified, outcome_id, NULL)), 0))) "
+        f"    NULLIF({verified}, 0))) "
         "  AS cost_per_verified_outcome_ai_usd, "
         "IF(LOGICAL_OR(has_unpriced), NULL, "
         "  SAFE_DIVIDE(SUM(measured_model_cost_usd + measured_judge_cost_usd + estimated_infra_cost_usd + bq_query_cost_usd), "
-        "    NULLIF(COUNT(DISTINCT IF(is_verified, outcome_id, NULL)), 0))) "
+        f"    NULLIF({verified}, 0))) "
         "  AS cost_per_verified_outcome_usd "
         f"FROM `{view_name}` GROUP BY 1 ORDER BY 1"
     )
@@ -213,6 +208,7 @@ def _link_event(
     }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("corpus", ("m2-live", "golden-4app", "retail-2app"))
 def test_all_bundled_corpora_36_column_parity_with_720h_lookback(
     corpus: Literal["m2-live", "golden-4app", "retail-2app"],
@@ -378,6 +374,13 @@ def _build_links_multi_outcome_fixture() -> tuple[
             evaluated_at="2026-11-25T10:20:00+00:00",
         ),
     ]
+    # A failing verdict counts only from a calibrated judge: without this traffic and the review labels
+    # seeded by the test, the outcomes of `multi-out-app` would be unknown instead of failed.
+    calibrating_spans, calibrating_verdicts = calibrating_traffic(
+        "multi-out-app", tag="mo", base_time=base
+    )
+    spans.extend(calibrating_spans)
+    late_verdicts.extend(calibrating_verdicts)
     spans_by_id = {s.span_id: s for s in spans}
     return (
         spans,
@@ -408,6 +411,7 @@ def _assert_all_modes_equal(
             )
 
 
+@pytest.mark.sql_runner
 def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() -> None:
     """Closed/unclosed outcome links, multi-outcome trace verdicts, and hub span-level judge cost match across all modes."""
     spans, events, bq_jobs, late_verdicts, expected_sj_model_usd, expected_sj_judge_usd = (
@@ -423,6 +427,7 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
             "2026-11-25T11:00:00+00:00",
         )
         region.load_rows("agent_eval.eval_results", late_verdicts, append=True)
+        seed_sme_confusion(region, "multi-out-app", CALIBRATING_LABELS)
 
         cols_live, live_rows = _query_by_app(region, _SUMMARY_VIEWS[0])
         _, staged_rows = _query_by_app(region, _SUMMARY_VIEWS[1])
@@ -445,6 +450,7 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
         assert int(str(live_rows["links-unclosed"]["outcome_verified_count"])) == 0
         assert live_rows["links-unclosed"]["outcome_cost_per_verified_usd"] is None
         assert int(str(live_rows["multi-out-app"]["outcome_total_count"])) == 2
+        assert live_rows["multi-out-app"]["calibration_status"] == "CALIBRATED"
         assert int(str(live_rows["multi-out-app"]["outcome_verified_count"])) == 0
         assert live_rows["multi-out-app"]["outcome_cost_per_verified_usd"] is None
 
@@ -494,6 +500,7 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
             )
 
 
+@pytest.mark.sql_runner
 def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() -> None:
     """With 720h look-back, staged/hub summaries and CPVO drop >30d rows and keep in-window apps CALIBRATED."""
     old_base = datetime(2026, 10, 1, 10, 0, 0, tzinfo=UTC)
@@ -660,6 +667,7 @@ def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() 
         )
 
 
+@pytest.mark.sql_runner
 def test_linked_primary_verdict_and_incremental_multi_window_and_cross_bu_fail_closed() -> None:
     """Verdicts stamped with linked primary `outcome_id`, multi-window outcomes, and cross-BU staging fail closed."""
     w1_base = datetime(2026, 11, 25, 10, 15, 0, tzinfo=UTC)
@@ -677,6 +685,11 @@ def test_linked_primary_verdict_and_incremental_multi_window_and_cross_bu_fail_c
         make_span(tr, sp, app_id=app, outcome_id=oid, offset_s=off, base_time=bt)
         for tr, sp, app, oid, off, bt in span_specs
     ]
+    # The failing verdict must come from a calibrated judge to fail the linked outcomes.
+    calibrating_spans, calibrating_verdicts = calibrating_traffic(
+        "linked-verdict-app", tag="pv", base_time=w1_base
+    )
+    spans.extend(calibrating_spans)
     events = [
         _close_event("ev-pv-P", "out-pv-P", "tr-pv-p", event_time="2026-11-25T10:20:00+00:00"),
         _close_event("ev-pv-A", "out-pv-A", "tr-pv-a", event_time="2026-11-25T10:20:00+00:00"),
@@ -700,10 +713,12 @@ def test_linked_primary_verdict_and_incremental_multi_window_and_cross_bu_fail_c
             output_tokens=60,
             evaluated_at="2026-11-25T10:25:00+00:00",
         ),
+        *calibrating_verdicts,
     ]
 
     with _open_720h_gold_runner() as runner:
         populate_runner_from_spans(runner, spans)
+        seed_sme_confusion(runner, "linked-verdict-app", CALIBRATING_LABELS)
         runner.conn.execute(
             "UPDATE silver_ref__app_registry SET business_unit = 'bu_alpha' WHERE app_id IN ('bu-alpha-app', 'long-run-app')"
         )
@@ -740,6 +755,7 @@ def test_linked_primary_verdict_and_incremental_multi_window_and_cross_bu_fail_c
 
         # Linked primary verdict with populated `outcome_id='out-pv-P'` must fail BOTH linked targets + count 1x judge cost.
         assert int(str(live_rows["linked-verdict-app"]["outcome_total_count"])) == 2
+        assert live_rows["linked-verdict-app"]["calibration_status"] == "CALIBRATED"
         assert int(str(live_rows["linked-verdict-app"]["outcome_verified_count"])) == 0
         assert float(str(hub_cpvo["linked-verdict-app"]["measured_judge_cost_usd"])) > 0.0
         _assert_row_equal(

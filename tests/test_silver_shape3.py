@@ -51,7 +51,9 @@ def _assert_shape3_sql_rows() -> None:
             "spans.sql",
             "model_calls.sql",
             "tool_calls.sql",
+            "events_landed.sql",
             "events.sql",
+            "outcome_links.sql",
             "trace_aux.sql",
             "traces.sql",
             "trace_payloads.sql",
@@ -227,6 +229,7 @@ def _assert_shape3_upload_hook_and_jcs(tmp_path: Path) -> None:
     block.set()
 
 
+@pytest.mark.sql_runner
 def test_shape3_rows(tmp_path: Path) -> None:
     """Shape-3 BigLake dereferencing, missing-ref `*_read_whole=false`, tool fallback, and upload hook."""
     _assert_shape3_sql_rows()
@@ -246,6 +249,7 @@ def test_shape3_rows(tmp_path: Path) -> None:
     assert compute_execution_args_sha256("surr", r'{"a":"\ud800"}') is None
 
 
+@pytest.mark.unit
 def test_regulated_write_error_surfaces(tmp_path: Path) -> None:
     """`A-27`: Regulated WORM retries writes, invokes error callback, runs non-daemon, fails `flush`/`close`, and allows identical retry."""
     seen_errors: list[tuple[str, str]] = []

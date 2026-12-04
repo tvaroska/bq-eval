@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 BootstrapMode = Literal["silver", "regional-eval", "gold-hub", "gold"]
 SqlLayer = Literal["silver", "gold"]
 SqlSide = Literal["shared", "regional", "hub"]
-SqlVariantKind = Literal["none", "outcome_rollup", "calibrated_summary"]
+SqlVariantKind = Literal["none", "outcome_rollup", "calibration_status", "calibrated_summary"]
 BootstrapStage = Literal[
     "silver_base",
     "silver_shape3",
@@ -92,7 +92,23 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         ci_only=True,
     ),
     SqlManifestEntry(
+        path="silver/events_landed.sql",
+        layer="silver",
+        side="regional",
+        stage="silver_routines",
+        modes=("silver", "regional-eval", "gold"),
+        ci_only=True,
+    ),
+    SqlManifestEntry(
         path="silver/events.sql",
+        layer="silver",
+        side="regional",
+        stage="silver_routines",
+        modes=("silver", "regional-eval", "gold"),
+        ci_only=True,
+    ),
+    SqlManifestEntry(
+        path="silver/outcome_links.sql",
         layer="silver",
         side="regional",
         stage="silver_routines",
@@ -207,6 +223,24 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
+        path="gold/regional/trace_waterfall.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_core",
+        modes=("regional-eval", "gold"),
+        ci_only=True,
+        open_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/request_reconciliation.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_core",
+        modes=("regional-eval", "gold"),
+        ci_only=True,
+        open_only=True,
+    ),
+    SqlManifestEntry(
         path="gold/shared/cost_views.sql",
         layer="gold",
         side="shared",
@@ -217,6 +251,30 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
     ),
     SqlManifestEntry(
         path="gold/regional/eval_gates.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_core",
+        modes=("regional-eval", "gold"),
+        ci_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/tail_classes.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_core",
+        modes=("regional-eval", "gold"),
+        ci_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/trace_cost.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_core",
+        modes=("regional-eval", "gold"),
+        ci_only=True,
+    ),
+    SqlManifestEntry(
+        path="gold/regional/judge_turn_views.sql",
         layer="gold",
         side="regional",
         stage="gold_core",
@@ -277,6 +335,14 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         modes=("regional-eval", "gold"),
     ),
     SqlManifestEntry(
+        path="gold/regional/staging_open_sources.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
         path="gold/regional/staging_open.sql",
         layer="gold",
         side="regional",
@@ -285,11 +351,27 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
+        path="gold/regional/staging_restricted_sources.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold"),
+    ),
+    SqlManifestEntry(
         path="gold/regional/staging_restricted.sql",
         layer="gold",
         side="regional",
         stage="gold_summary_and_finops",
         modes=("regional-eval", "gold"),
+    ),
+    SqlManifestEntry(
+        path="gold/shared/calibration_status.sql",
+        layer="gold",
+        side="shared",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold-hub", "gold"),
+        open_only=True,
+        variant_kind="calibration_status",
     ),
     SqlManifestEntry(
         path="gold/shared/outcome_rollup.sql",

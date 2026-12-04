@@ -423,6 +423,19 @@ class TableFunctionRegistry:
         self._precomputed_fp = fp
         self._content_fp = fp
 
+    def copy(self, *, default_dataset: str | None) -> TableFunctionRegistry:
+        """Return a registry for `default_dataset` with the same table functions and views.
+
+        Registering on the copy leaves this registry unchanged.
+        """
+        clone = TableFunctionRegistry(default_dataset=default_dataset)
+        clone._defs = dict(self._defs)
+        clone._views = dict(self._views)
+        clone._def_digests = dict(self._def_digests)
+        clone._view_digests = dict(self._view_digests)
+        clone._content_fp = self.content_fingerprint
+        return clone
+
     def register_view_ast(self, stmt: exp.Create) -> str:
         """Register a parsed `CREATE [OR REPLACE] VIEW` statement for staged AST inlining."""
         if not isinstance(stmt.this, exp.Table) or stmt.expression is None:

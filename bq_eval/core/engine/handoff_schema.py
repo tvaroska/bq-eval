@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
+from typing import get_args
 
 from bq_eval.core.contract.handoff import (
     FORBIDDEN_HANDOFF_COLUMNS,
@@ -13,7 +15,12 @@ from bq_eval.core.contract.handoff import (
     HANDOFF_WATERMARK_COLUMN,
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
+    HandoffStringClass,
+    HandoffStringKind,
+    HandoffStringOrigin,
 )
+
+STRING_CLASSES_FILE = "string_classes.json"
 
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ALLOWED_BQ_TYPES: frozenset[str] = frozenset(
@@ -98,6 +105,97 @@ def _validate_schema_rows(
     return tuple(specs), errs
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"{key!r} is declared more than once")
+        out[key] = value
+    return out
+
+
+def _declaration_problem(declaration: object) -> str | None:
+    if not isinstance(declaration, dict) or set(declaration) != {"class", "origin"}:
+        return "needs exactly the keys class and origin"
+    if declaration["class"] not in get_args(HandoffStringKind):
+        return f"unknown class {declaration['class']!r}"
+    if declaration["origin"] not in get_args(HandoffStringOrigin):
+        return f"unknown origin {declaration['origin']!r}"
+    return None
+
+
+def _parse_string_classes(
+    raw: Mapping[str, object], where: str
+) -> tuple[dict[str, dict[str, HandoffStringClass]], list[str]]:
+    errs: list[str] = []
+    declared: dict[str, dict[str, HandoffStringClass]] = {}
+    for table, columns in raw.items():
+        if not isinstance(columns, dict):
+            errs.append(f"{where}: {table} must be a JSON object of columns")
+            continue
+        declared[table] = {}
+        for column, declaration in columns.items():
+            problem = _declaration_problem(declaration)
+            if problem is None:
+                declared[table][column] = HandoffStringClass.model_validate(declaration)
+            else:
+                errs.append(f"{where}: {table}.{column} has an invalid declaration ({problem})")
+    return declared, errs
+
+
+def _string_class_mismatches(
+    raw: Mapping[str, object],
+    schemas: Mapping[str, tuple[HandoffColumnSpec, ...]],
+    where: str,
+) -> list[str]:
+    errs = [
+        f"{where}: {table} is declared but has no hand-off schema"
+        for table in sorted(set(raw) - set(schemas))
+    ]
+    for table, specs in schemas.items():
+        strings = [spec.name for spec in specs if spec.type == "STRING"]
+        columns = raw.get(table)
+        known = columns if isinstance(columns, dict) else {}
+        errs.extend(
+            f"{table}.{name}: STRING column has no class and origin in {where}"
+            for name in strings
+            if name not in known
+        )
+        errs.extend(
+            f"{where}: {table}.{name} is declared but is not a STRING column of the schema"
+            for name in known
+            if name not in strings
+        )
+    return errs
+
+
+def load_handoff_string_classes(
+    sql_dir: Path,
+    schemas: Mapping[str, tuple[HandoffColumnSpec, ...]],
+) -> tuple[dict[str, dict[str, HandoffStringClass]], list[str]]:
+    """Load `sql/gold/schema/string_classes.json` and check it against the hand-off schemas.
+
+    Takes the SQL root and the loaded hand-off schemas. Returns the class and origin per table
+    and column, plus one message per broken rule: a missing or unreadable registry, a table or
+    column declared twice, an unknown class or origin, a `STRING` column of a schema without a
+    declaration, a declared column that is not a `STRING` column of its schema, a declared table
+    that has no schema. Raises only what reading the file raises (`OSError`).
+    """
+    where = f"sql/gold/schema/{STRING_CLASSES_FILE}"
+    path = sql_dir / "gold" / "schema" / STRING_CLASSES_FILE
+    if not path.is_file():
+        return {}, [f"Missing hand-off string registry: {where}"]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except ValueError as exc:
+        return {}, [f"{where}: {exc}"]
+    if not isinstance(raw, dict):
+        return {}, [f"{where} must be a JSON object of tables"]
+    declared, errs = _parse_string_classes(raw, where)
+    errs.extend(_string_class_mismatches(raw, schemas, where))
+    return declared, errs
+
+
 def load_handoff_schemas(
     sql_dir: Path,
 ) -> tuple[dict[str, tuple[HandoffColumnSpec, ...]], list[str]]:
@@ -105,13 +203,14 @@ def load_handoff_schemas(
 
     Returns the ordered column specs per hand-off table and the list of rule violations (an
     empty list means the schemas are sound): the set of files, each column, the leading
-    provenance columns and the closing watermark column. A missing folder gives no schemas and
+    provenance columns, the closing watermark column, and a class and origin for every `STRING`
+    column in the string registry beside the schemas. A missing folder gives no schemas and
     one message. Raises only what reading a file raises (`OSError`, `json.JSONDecodeError`).
     """
     schema_dir = sql_dir / "gold" / "schema"
     if not schema_dir.is_dir():
         return {}, [f"Missing Gold hand-off schema directory: {schema_dir}"]
-    actual = {p.stem for p in schema_dir.glob("*.json")}
+    actual = {p.stem for p in schema_dir.glob("*.json") if p.name != STRING_CLASSES_FILE}
     expected = set(HANDOFF_SCHEMA_TABLES)
     errs: list[str] = []
     if actual != expected:
@@ -127,4 +226,5 @@ def load_handoff_schemas(
         specs, table_errs = _validate_schema_rows(table_name, raw)
         errs.extend(table_errs)
         schemas[table_name] = specs
+    errs.extend(load_handoff_string_classes(sql_dir, schemas)[1])
     return schemas, errs

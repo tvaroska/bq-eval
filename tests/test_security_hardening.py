@@ -28,6 +28,7 @@ from bq_eval.demo.render.renderer import (
 from bq_eval.demo.render.view import TabView, build_showcase_page_view
 
 
+@pytest.mark.sql_runner
 def test_single_pass_template_blocks_placeholder_and_inline_handler_injection() -> None:
     """Untrusted `__SCRIPT_BLOCK__` / `__STYLESHEET__` never re-expand and inline handlers are gone."""
     base = run_showcase_pipeline(corpus="retail-2app")
@@ -68,6 +69,7 @@ def test_single_pass_template_blocks_placeholder_and_inline_handler_injection() 
     assert "&quot; autofocus onfocus=&quot;alert(2)" in evil_html
 
 
+@pytest.mark.unit
 def test_sql_and_xml_input_guards_reject_bool_and_injection() -> None:
     """Reject `bool` canary pct and unsafe `column_expr` identifiers."""
     with pytest.raises(ValueError, match="not bool"):
@@ -81,6 +83,7 @@ def test_sql_and_xml_input_guards_reject_bool_and_injection() -> None:
             escape_sql_xml_expr(bad_col)
 
 
+@pytest.mark.unit
 def test_non_loopback_host_guard(capsys: pytest.CaptureFixture[str]) -> None:
     """Non-loopback host bind fails closed unless explicitly opted in."""
     all_ifaces = ".".join(("0", "0", "0", "0"))
@@ -112,6 +115,7 @@ def _server_base_url(server: cli_server.WorkbenchHTTPServer) -> str:
     return f"http://{host}:{port}"
 
 
+@pytest.mark.sql_runner
 @pytest.mark.port
 def test_workbench_http_port_routes_headers_and_caching(
     monkeypatch: pytest.MonkeyPatch,
@@ -170,6 +174,7 @@ def test_workbench_http_port_routes_headers_and_caching(
         thread.join(timeout=3)
 
 
+@pytest.mark.sql_runner
 @pytest.mark.port
 def test_workbench_http_port_scenario_file_route(tmp_path: Path) -> None:
     """`@pytest.mark.port` verifies `--scenario-file` loopback routes and static-mode headers."""

@@ -6,6 +6,8 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from bq_eval.cli.app import main as cli_main
 from bq_eval.core.contract.otel import FinOpsTrafficType, TracePayloadRecord
 from bq_eval.core.contract.results import ConfusionMatrix
@@ -28,6 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DRY_RUN_RECEIPT_PATH = REPO_ROOT / "benchmarks" / "results" / "bq_dry_run_receipt.json"
 
 
+@pytest.mark.unit
 def test_bq_dry_run_backref_comment_stripping_and_receipt_manifest(tmp_path: Path) -> None:
     """`bq_dry_run.py` rejects invalid project IDs via `DeploySettings`, strips comments, and matches receipt."""
     import pytest
@@ -104,6 +107,7 @@ def test_bq_dry_run_backref_comment_stripping_and_receipt_manifest(tmp_path: Pat
     assert committed["skipped"] >= 15
 
 
+@pytest.mark.unit
 def test_generate_table_judge_sql_rule0_failure_mode() -> None:
     """`build_ai_generate_table_judge_sql` defaults to Rule-0-passing turns, pins snapshot/seed, and parses cleanly."""
     default_sql = build_ai_generate_table_judge_sql(project_id="test-proj", seed=77)
@@ -129,6 +133,7 @@ def test_generate_table_judge_sql_rule0_failure_mode() -> None:
     assert len(parsed) == 1
 
 
+@pytest.mark.sql_runner
 def test_judge_sql_requires_payload_and_status() -> None:
     """Judge SQL requires whole Silver payloads, enforces `allowed_models.zdr_allowed`, and ignores NULL verdicts."""
     sql = build_ai_generate_table_judge_sql(project_id="test-proj")
@@ -282,6 +287,7 @@ def test_judge_sql_requires_payload_and_status() -> None:
         assert int(str(nv_row["judged_samples"])) == 4
 
 
+@pytest.mark.sql_runner
 def test_step_outputs_canary_and_tail_drift_alignment() -> None:
     """`step_outputs` feeds Step-2 & `sql_eval` prompts, 5% slice uses completeness, and 429/escalation tails match `summary_views`."""
     default_sql = build_ai_generate_table_judge_sql(project_id="test-proj")

@@ -200,7 +200,15 @@ _SILVER_TVF_SCHEMAS: frozenset[str] = frozenset(
     }
 )
 _SILVER_INTERNAL_BASES: frozenset[str] = frozenset(
-    {"spans", "tool_calls_base", "events_base", "trace_aux_agg", "traces_base", "outcomes_base"}
+    {
+        "spans",
+        "tool_calls_base",
+        "events_landed",
+        "events_base",
+        "trace_aux_agg",
+        "traces_base",
+        "outcomes_base",
+    }
 )
 _FORBIDDEN_OPEN_COLS: frozenset[str] = frozenset(
     {
@@ -301,10 +309,11 @@ def build_silver_routine_authorizations(
     platform_traces_dataset_id = cfg.platform_traces_dataset_id
     logs_dataset_id = cfg.logs_dataset_id
     platform_logs_dataset_id = cfg.platform_logs_dataset_id
+    # `events_base` reads Bronze only through `spans` and `events_landed`, so it is listed for the registry alone.
     internal_bronze_tvfs = (
         (project_id, silver_internal_dataset, "spans"),
         (project_id, silver_internal_dataset, "tool_calls_base"),
-        (project_id, silver_internal_dataset, "events_base"),
+        (project_id, silver_internal_dataset, "events_landed"),
         (project_id, silver_internal_dataset, "trace_aux_agg"),
         (project_id, silver_internal_dataset, "traces_base"),
     )
@@ -355,7 +364,7 @@ def build_silver_routine_authorizations(
     _add(platform_traces_dataset_id, (*internal_bronze_tvfs, *restricted_bronze_tvfs))
     _add(
         logs_dataset_id,
-        ((project_id, silver_internal_dataset, "events_base"),),
+        ((project_id, silver_internal_dataset, "events_landed"),),
     )
     _add(
         platform_logs_dataset_id,
@@ -366,6 +375,7 @@ def build_silver_routine_authorizations(
             (project_id, gold_dataset_id, "gold_call_costs"),
             (project_id, gold_dataset_id, "gold_trace_waterfall"),
             (project_id, gold_dataset_id, "gold_inference_request_reconciliation"),
+            (project_id, gold_dataset_id, "gold_trace_rule_gate"),
             (project_id, gold_dataset_id, "gold_trace_sql_evaluation"),
             (project_id, gold_dataset_id, "gold_effective_outcome_slices"),
             (project_id, gold_dataset_id, "gold_effective_outcome_traces"),

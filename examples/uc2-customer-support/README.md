@@ -27,7 +27,7 @@ flowchart LR
 
 ## 3. Silver Tables Read
 
-- [`sql/silver/events.sql`](../../sql/silver/events.sql) & [`sql/silver/outcomes.sql`](../../sql/silver/outcomes.sql): projects full asynchronous ticket lifecycle transitions, human-wait windows, and `outcome_links`.
+- [`sql/silver/events.sql`](../../sql/silver/events.sql), [`sql/silver/outcomes.sql`](../../sql/silver/outcomes.sql) & [`sql/silver/outcome_links.sql`](../../sql/silver/outcome_links.sql): projects full asynchronous ticket lifecycle transitions, human-wait windows, and `outcome_links`.
 - [`sql/silver/tool_calls.sql`](../../sql/silver/tool_calls.sql): projects `sandbox_cpu_sec`, `sandbox_mem_gb_sec`, `sandbox_status`, and `data_source_id` joined against SCD-2 `tools` (`executes_code`, `creates_ticket`, `sends_external_reply`).
 - [`sql/silver/traces.sql`](../../sql/silver/traces.sql): binds multi-tenant `tenant_id` (`silver_restricted` only) and `guardrail_intervention_count`.
 

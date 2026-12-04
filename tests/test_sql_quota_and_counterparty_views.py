@@ -16,6 +16,8 @@ from tests.conftest import (
 )
 from tests.support_sql_guards import extract_selected_candidates_query
 
+pytestmark = pytest.mark.sql_runner
+
 
 def _extract_quota_exceeded_query(
     quota_sql: str,

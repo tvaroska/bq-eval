@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -38,6 +38,30 @@ from scripts.bq_dry_run import qualify_project_datasets
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = REPO_ROOT / "sql"
+TIER_MARKERS = ("unit", "sql_runner", "slow")
+
+
+def tier_problem(test_id: str, marker_names: Collection[str]) -> str | None:
+    """Return why the test `test_id` does not carry exactly one tier marker, or None when it does."""
+    tiers = sorted(set(marker_names) & set(TIER_MARKERS))
+    if len(tiers) == 1:
+        return None
+    return f"{test_id}: {len(tiers)} tiers ({', '.join(tiers)})" if tiers else f"{test_id}: no tier"
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Stop the run when a collected test has no tier marker or more than one."""
+    problems = [
+        problem
+        for item in items
+        if (problem := tier_problem(item.nodeid, {mark.name for mark in item.iter_markers()}))
+    ]
+    if problems:
+        raise pytest.UsageError(
+            f"every test carries exactly one tier marker ({', '.join(TIER_MARKERS)}; "
+            "rules in pyproject.toml):\n  " + "\n  ".join(problems)
+        )
 
 
 def make_span(  # noqa: PLR0913

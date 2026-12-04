@@ -24,6 +24,7 @@ from bq_eval.finops.engine.chargeback_three_pool import (
 from tests.conftest import eval_hourly_burndown, make_span, open_runner_for_spans
 
 
+@pytest.mark.sql_runner
 def test_3p_claude_cache_write_paygo_multipliers_sql_python_parity() -> None:
     """3P Claude cache-write (`1.25x` 5m / `2.0x` 1h), `5.0x` output & PayGo (`1.8x` / `0.5x`) match `< 1e-12`."""
     assert normalize_serving_traffic_type("PROVISIONED_THROUGHPUT") == (
@@ -110,6 +111,7 @@ def test_3p_claude_cache_write_paygo_multipliers_sql_python_parity() -> None:
         )
 
 
+@pytest.mark.sql_runner
 def test_three_pool_focus_chargeback_and_capacity_bq_g1_wire_contract() -> None:
     """3-Pool FOCUS (`prod|eval|optimize`, `< 1e-12` drift, Involuntary vs TenantBurst) & `capacity` payload."""
     summary = allocate_focus_three_pool_hourly_chargeback(
@@ -265,6 +267,7 @@ def test_three_pool_focus_chargeback_and_capacity_bq_g1_wire_contract() -> None:
     assert ("app-funded", "optimize") in by_app_lane
 
 
+@pytest.mark.sql_runner
 def test_three_pool_multi_lane() -> None:
     """Three-pool SQL & Python classify spillover at the app level across lanes and include idle funded apps (`S-2`)."""
     t0 = datetime(2026, 11, 22, 14, 0, 0, tzinfo=UTC)
@@ -410,6 +413,7 @@ def test_three_pool_multi_lane() -> None:
         assert float(str(r1["pool3_tenant_burst_spillover_usd"])) > 0.0
 
 
+@pytest.mark.sql_runner
 def test_clause_gate_exact_and_session_lineage_and_nudge_feedback() -> None:
     """Clause gate matches exact IDs (`S-11`), session turns rank by trace, and nudge feedback aggregates."""
     base = datetime(2026, 11, 22, 12, 0, 0, tzinfo=UTC)
@@ -530,6 +534,7 @@ def test_clause_gate_exact_and_session_lineage_and_nudge_feedback() -> None:
     assert float(str(nudge["positive_feedback_rate"])) == pytest.approx(1.0)
 
 
+@pytest.mark.slow
 def test_residual_schedule_preserves_zero_traffic_hours_and_capacity_export_cli(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

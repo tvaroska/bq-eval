@@ -30,6 +30,9 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.unit
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_DIR = REPO_ROOT / "bq_eval"
 AST_RULES_PATH = REPO_ROOT / "specs" / "ast.rules.yaml"

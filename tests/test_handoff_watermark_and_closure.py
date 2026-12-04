@@ -29,8 +29,6 @@ from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import REPO_ROOT, SQL_DIR, make_eval_result_row, make_span
 from tests.support import open_isolated_gold_hub_runner, open_regional_runner, seed_region_workload
 
-pytestmark = pytest.mark.sql_runner
-
 
 def _close_ev(eid: str, oid: str, tid: str, ts: str) -> dict[str, object]:
     return {
@@ -44,6 +42,7 @@ def _close_ev(eid: str, oid: str, tid: str, ts: str) -> dict[str, object]:
     }
 
 
+@pytest.mark.sql_runner
 def test_watermark_catchup_late_trace_and_settle_boundary() -> None:
     """Watermark transfer catches up >2h late traces and back-dated staging preserves 5-min boundary traces."""
     with (
@@ -165,6 +164,7 @@ def test_watermark_catchup_late_trace_and_settle_boundary() -> None:
         assert r2.watermark_to_time.startswith("2026-11-25T11:10:00")
 
 
+@pytest.mark.sql_runner
 def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> None:
     """Merged-outcome tombstones, deleted verdicts, edited BQ jobs, and refused staging runs sync to Hub."""
     with (
@@ -348,6 +348,7 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
         assert "zero unit_entitlements" in str(reg_health["last_refusal_reason"])
 
 
+@pytest.mark.slow
 def test_cross_region_colliding_ids_and_per_region_calibration() -> None:
     """Identical trace/outcome/app/eval IDs across two regions never collide and calibrate per region."""
     with (
@@ -415,6 +416,7 @@ def test_cross_region_colliding_ids_and_per_region_calibration() -> None:
         assert int(str(by_region["europe-west1"]["outcome_total_count"])) == 4
 
 
+@pytest.mark.slow
 def test_rendered_same_location_sql_executes_directly_on_offline_runner() -> None:
     """Production `gold_hub_transfer.sql.tpl` rendered by Python executes directly via `execute_script`."""
     runner = OfflineSqlRunner(
@@ -489,6 +491,7 @@ def test_rendered_same_location_sql_executes_directly_on_offline_runner() -> Non
         assert float(str(hub_sum[0]["bq_query_cost_usd"])) == pytest.approx(0.09, abs=1e-12)
 
 
+@pytest.mark.unit
 def test_python_and_terraform_share_single_transfer_template_and_closure_rejects_dangling(
     tmp_path: Path,
 ) -> None:

@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
+import pytest
+
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
 from bq_eval.runner.engine.loader import OfflineSqlRunner
+
+pytestmark = pytest.mark.sql_runner
 
 
 def _bronze_span(  # noqa: PLR0913

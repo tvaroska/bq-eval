@@ -28,9 +28,8 @@ from bq_eval.deploy.engine.handoff_transfer import (
 )
 from tests.conftest import SQL_DIR
 
-pytestmark = pytest.mark.unit
 
-
+@pytest.mark.unit
 def test_handoff_schema_files_valid_and_free_of_restricted_columns() -> None:
     """All 7 Gold hand-off schemas parse cleanly, carry provenance keys, and omit PII/text."""
     schemas, errs = load_handoff_schemas(SQL_DIR)
@@ -42,6 +41,7 @@ def test_handoff_schema_files_valid_and_free_of_restricted_columns() -> None:
         assert not (set(names) & FORBIDDEN_HANDOFF_COLUMNS)
 
 
+@pytest.mark.sql_runner
 def test_handoff_contracts_match_ddl_staging_views_and_transfer_sql() -> None:
     """Exact column parity holds across JSON schemas, DDL, staging INSERTs, views, and transfer SQL."""
     spec = HandoffTransferSpec(
@@ -138,6 +138,7 @@ def _assert_ddl_insert_and_hub_guard_negatives(tmp_path: Path) -> None:
     assert any("eval_results" in err for err in r_unq.errors), r_unq.errors
 
 
+@pytest.mark.slow
 def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> None:
     """Adding or altering one column on schema, DDL, staging INSERT, view, or transfer fails loudly."""
 
@@ -181,9 +182,15 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
     mut_ins = _copy_sql("mut_ins")
     stg_p = mut_ins / "gold" / "regional" / "staging_restricted.sql"
     stg_p.write_text(
-        stg_p.read_text(encoding="utf-8").replace(
-            "      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at\n    )\n    SELECT\n      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,\n      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at",
-            "      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at, extra_ins_col\n    )\n    SELECT\n      '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,\n      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at, 'x' AS extra_ins_col",
+        stg_p.read_text(encoding="utf-8")
+        .replace(
+            "      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at\n    )\n    SELECT\n",
+            "      outcome_id, trace_id, business_unit, verdict_cost_share, activity_time, staged_at, extra_ins_col\n    )\n    SELECT\n",
+            1,
+        )
+        .replace(
+            "      business_unit, verdict_cost_share, activity_time, staged_at\n    FROM _tmp_outcome_traces;",
+            "      business_unit, verdict_cost_share, activity_time, staged_at, 'x' AS extra_ins_col\n    FROM _tmp_outcome_traces;",
             1,
         ),
         encoding="utf-8",

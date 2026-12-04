@@ -2,6 +2,32 @@
 -- Deployed only in `regional-eval` and colocated `gold` modes; excluded from standalone `gold-hub`,
 -- which consumes text-free equivalents exclusively through `${GOLD_HANDOFF_DATASET}`.
 
+CREATE TABLE IF NOT EXISTS `agent_eval.workload_thresholds` (
+  apphub_application_id STRING NOT NULL OPTIONS (description = 'Registered application ID joining to app_registry.'),
+  display_name STRING OPTIONS (description = 'Optional human-readable workload title.'),
+  cost_center STRING OPTIONS (description = 'FinOps chargeback cost center override when capacity_allocations is absent.'),
+  sla_latency_ms FLOAT64 NOT NULL OPTIONS (description = 'Gold SLA turn latency threshold in milliseconds.'),
+  max_tool_calls INT64 OPTIONS (description = 'Gold per-turn tool-loop cap (defaults to 8 when NULL).'),
+  max_repeated_tool_calls INT64 OPTIONS (description = 'Gold per-turn identical (tool_name, args_sha256) repeat cap (defaults to 0 when NULL).'),
+  monthly_budget_usd FLOAT64 OPTIONS (description = 'Monthly AI & evaluation budget cap in USD.'),
+  is_external_counterparty BOOL OPTIONS (description = 'TRUE when the workload represents an external counterparty excluded from internal CPVO.'),
+  storage_usd_per_outcome FLOAT64 OPTIONS (description = 'Optional per-outcome WORM/storage cost override in USD (defaults to 0.000020 when NULL).'),
+  autonomy_tier STRING OPTIONS (description = 'Operational autonomy tier (ASSISTIVE, HUMAN_IN_LOOP, HUMAN_ON_LOOP, BOUNDED_AUTONOMOUS, FULLY_AUTONOMOUS).'),
+  lifecycle_track_policy STRING OPTIONS (description = 'Allowed model lifecycle policy for PT commitments (long_term_ga_only, short_term_ga_allowed, preview_allowed).'),
+  funded_gsus FLOAT64 OPTIONS (description = 'Fallback contracted GSU entitlement when capacity_allocations has no active row.'),
+  spillover_tier STRING OPTIONS (description = 'Configured PayGo spillover tier (priority, standard, flex).'),
+  pt_commitment_months INT64 OPTIONS (description = 'Provisioned Throughput commitment term in months.'),
+  owner_email STRING OPTIONS (description = 'Technical owner contact email.'),
+  updated_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC last threshold update timestamp.')
+)
+CLUSTER BY apphub_application_id
+OPTIONS (
+  description = 'Gold-owned SLA, loop-cap, budget, and PT lifecycle governance thresholds keyed by application.'
+);
+
+ALTER TABLE `agent_eval.workload_thresholds`
+  ADD COLUMN IF NOT EXISTS max_repeated_tool_calls INT64 OPTIONS (description = 'Gold per-turn identical (tool_name, args_sha256) repeat cap (defaults to 0 when NULL).');
+
 CREATE TABLE IF NOT EXISTS `agent_eval.sme_labels` (
   label_id STRING NOT NULL OPTIONS (description = 'Unique SME calibration label identifier.'),
   trace_id STRING NOT NULL OPTIONS (description = 'Audited trace identifier.'),

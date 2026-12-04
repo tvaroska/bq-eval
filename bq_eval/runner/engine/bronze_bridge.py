@@ -249,6 +249,23 @@ def _open_runner_from_template(
     return runner
 
 
+def copy_runner(template: OfflineSqlRunner, config: RunnerConfig) -> OfflineSqlRunner:
+    """Return a new runner under `config` with `template`'s tables, rows, views and routines.
+
+    Nothing run on the copy reaches `template`. Cached query stages are not copied; the copy
+    builds its own. Raises what `OfflineSqlRunner` raises for an invalid `config`.
+    """
+    template._ensure_registry_hydrated()
+    runner = OfflineSqlRunner(config)
+    with _TEMPLATE_LOCK:
+        template.conn.backup(runner.conn)
+    runner.registry = template.registry.copy(default_dataset=config.default_dataset)
+    runner._procedures = dict(template._procedures)
+    runner._table_columns = dict(template._table_columns)
+    runner._ddl_table_columns = dict(template._ddl_table_columns)
+    return runner
+
+
 def open_silver_gold_runner(config: RunnerConfig | None = None) -> OfflineSqlRunner:
     """Create an in-memory `OfflineSqlRunner` pre-populated with all Silver + Gold schemas & views."""
     tmpl, _ = _get_warehouse_template("full")

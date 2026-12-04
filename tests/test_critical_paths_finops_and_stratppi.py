@@ -31,6 +31,7 @@ from bq_eval.finops.engine.spend import (
 from tests.conftest import REPO_ROOT, eval_traces, make_span, open_runner_for_spans
 
 
+@pytest.mark.unit
 def test_engine_b_and_cli_managed_metrics_and_judge_model_override(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -86,6 +87,7 @@ def test_engine_b_and_cli_managed_metrics_and_judge_model_override(
         build_ai_generate_table_judge_sql(project_id="demo-proj", judge_model="unknown-model")
 
 
+@pytest.mark.unit
 def test_weighted_burndown_and_cost_200k_cliff_boundary() -> None:
     """Exact 200,000 total context stays standard; 200,001 crosses into >200K cliff and dilution."""
     bd_200k = compute_weighted_burndown_tokens(
@@ -154,6 +156,7 @@ def test_weighted_burndown_and_cost_200k_cliff_boundary() -> None:
     assert dil.recoverable_window_usd == pytest.approx((550_000 / 1e6) * (0.30 - 0.03))
 
 
+@pytest.mark.unit
 def test_focus_chargeback_payg_overflow_and_removed_legacy_kwarg() -> None:
     """`allocate_focus_two_pool_chargeback` allocates PAYG overflow and rejects removed `reserved_pt_Fixed`."""
     overflow_rows = allocate_focus_two_pool_chargeback(
@@ -176,6 +179,7 @@ def test_focus_chargeback_payg_overflow_and_removed_legacy_kwarg() -> None:
         )
 
 
+@pytest.mark.sql_runner
 def test_step3_paired_run_comparison_temporal_order_and_dedup() -> None:
     """`v_step3_paired_run_comparison` orders `run_9` -> `run_10` temporally and pairs `shadow_of_trace_id`."""
     with open_runner_for_spans() as runner:
@@ -263,6 +267,7 @@ def test_step3_paired_run_comparison_temporal_order_and_dedup() -> None:
     ) == ("run_9", "run_10", True, False, True, "c_02")
 
 
+@pytest.mark.slow
 def test_stratppi_20_to_1_tail_sampling_sql_python_parity() -> None:
     """`20:1` tail-skewed fixture proves `< 1e-12` Silver+Gold SQL vs Python parity and unbiased `calibrated_pass_rate`."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -341,6 +346,7 @@ def test_stratppi_20_to_1_tail_sampling_sql_python_parity() -> None:
     assert default_res.ci_95_upper == pytest.approx(wilson_hi, abs=1e-12)
 
 
+@pytest.mark.sql_runner
 def test_multi_app_w3c_trace_per_app_sme_and_outcome_cpvo() -> None:
     """Cross-app W3C trace stays 1 trace under root `outcome_owner`, SME keys isolate per app, and CPVO computes."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -413,20 +419,29 @@ def test_multi_app_w3c_trace_per_app_sme_and_outcome_cpvo() -> None:
     assert alpha.gwet_ac2 is not None
     assert alpha.passes_irr_gate is True
     assert alpha.outcome_total_count == 1
-    assert alpha.outcome_verified_count == 1
+    # One judged trace is far below the calibration minimum: verified outcomes are unknown.
+    assert alpha.outcome_verified_count is None
+    assert alpha.outcome_cost_per_verified_ai_usd is None
+    assert alpha.outcome_cost_per_verified_usd is None
+    # With no verdict on the cross-app trace the rules alone decide, and the spans of both
+    # applications are charged to the outcome of its owner.
+    unjudged_alpha = eval_traces(spans=spans, judge_outcomes={"trace-beta-001": True})["app-alpha"]
+    assert unjudged_alpha.calibration_status == "UNJUDGED"
+    assert unjudged_alpha.outcome_verified_count == 1
     expected_span_cost = 2 * ((100_000 / 1e6) * 0.15 + (10_000 / 1e6) * 0.60)
     expected_infra_cost = (0.6 + 0.3) * (2.0 * 0.00002400 + 2.0 * 0.00000250) + 0.000020
-    assert alpha.outcome_cost_per_verified_ai_usd == pytest.approx(
-        expected_span_cost + 0.0025, abs=1e-12
+    assert unjudged_alpha.outcome_cost_per_verified_ai_usd == pytest.approx(
+        expected_span_cost, abs=1e-12
     )
-    assert alpha.outcome_cost_per_verified_usd == pytest.approx(
-        expected_span_cost + 0.0025 + expected_infra_cost, abs=1e-12
+    assert unjudged_alpha.outcome_cost_per_verified_usd == pytest.approx(
+        expected_span_cost + expected_infra_cost, abs=1e-12
     )
     assert beta.calibration_status == "UNCALIBRATED"
     assert beta.gwet_ac2 is None
     assert beta.calibrated_pass_rate is None
 
 
+@pytest.mark.unit
 def test_rfp_quote_accuracy_migration_hint() -> None:
     """Removed legacy rubric name raises an explicit migration hint."""
     with pytest.raises(ValueError, match="rfp_quote_completeness_4pt_v1"):
@@ -436,6 +451,7 @@ def test_rfp_quote_accuracy_migration_hint() -> None:
         )
 
 
+@pytest.mark.unit
 def test_policy_sha256_and_amended_clause_ids_in_judge_sql_and_ddl() -> None:
     """Policy digest and amended clause IDs wire through DDL, Step-3, and judge SQL."""
     digest = "a" * 64
@@ -457,6 +473,7 @@ def test_policy_sha256_and_amended_clause_ids_in_judge_sql_and_ddl() -> None:
     assert "policy_changed" in step3
 
 
+@pytest.mark.unit
 def test_public_doc_hygiene_marks_evaluate_agent_preview() -> None:
     """All files citing `AI.EVALUATE_AGENT` explicitly note preview/non-public status."""
     for md_path in sorted(REPO_ROOT.rglob("*.md")):

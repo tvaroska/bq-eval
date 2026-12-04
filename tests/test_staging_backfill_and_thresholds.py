@@ -13,8 +13,6 @@ from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import make_span
 from tests.support import open_isolated_gold_hub_runner, open_regional_runner
 
-pytestmark = pytest.mark.sql_runner
-
 _W1 = ("2026-11-25T09:00:00+00:00", "2026-11-25T11:00:00+00:00")
 _W2 = ("2026-11-25T11:00:00+00:00", "2026-11-25T12:00:00+00:00")
 _W3 = ("2026-11-25T12:00:00+00:00", "2026-11-25T13:00:00+00:00")
@@ -88,6 +86,7 @@ def _seed_four_outcomes(reg: OfflineSqlRunner, app_id: str) -> None:
     )
 
 
+@pytest.mark.slow
 def test_restaging_older_window_preserves_later_merges_and_late_links() -> None:
     """Manual backfill of an earlier window never rewinds later outcome merges or late trace links."""
     app_id = "shared-app"
@@ -196,6 +195,7 @@ def test_restaging_older_window_preserves_later_merges_and_late_links() -> None:
         assert eu_hub_outcomes == ["out-0", "out-1", "out-2", "out-3"]
 
 
+@pytest.mark.sql_runner
 def test_duplicate_workload_thresholds_rows_do_not_fan_out_traces_or_cpvo() -> None:
     """Appending a newer `workload_thresholds` row keeps trace counts and CPVO strictly 1:1."""
     app_id = "thr-app"
@@ -207,14 +207,16 @@ def test_duplicate_workload_thresholds_rows_do_not_fan_out_traces_or_cpvo() -> N
             "SELECT COUNT(*) AS n, COUNT(DISTINCT trace_id) AS d FROM `agent_eval.v_trace_sql_evaluation`"
         ).rows[0]
         assert int(str(base_gate["n"])) == 4 and int(str(base_gate["d"])) == 4
-        base_cpvo = float(
-            str(
-                reg.query(
-                    f"SELECT cost_per_verified_outcome_usd FROM `agent_eval.v_cost_per_verified_outcome` "  # noqa: S608
-                    f"WHERE apphub_application_id = '{app_id}'"
-                ).rows[0]["cost_per_verified_outcome_usd"]
-            )
+        # The judge of this seed scored without review labels, so the cost per verified outcome is
+        # blank; the total cost would show a fan-out just as well.
+        cpvo_query = (
+            "SELECT total_cost_with_infra_usd, cost_per_verified_outcome_usd "  # noqa: S608
+            "FROM `agent_eval.v_cost_per_verified_outcome` "
+            f"WHERE apphub_application_id = '{app_id}'"
         )
+        base_cpvo = dict(reg.query(cpvo_query).rows[0])
+        assert base_cpvo["cost_per_verified_outcome_usd"] is None
+        assert float(str(base_cpvo["total_cost_with_infra_usd"])) > 0.0
         base_thr = dict(
             reg.query(
                 f"SELECT * FROM `agent_eval.workload_thresholds` WHERE apphub_application_id = '{app_id}'"  # noqa: S608
@@ -241,15 +243,11 @@ def test_duplicate_workload_thresholds_rows_do_not_fan_out_traces_or_cpvo() -> N
             f"WHERE apphub_application_id = '{app_id}'"
         ).rows[0]
         assert int(str(summary_row["total_traces"])) == 4
-        after_cpvo = float(
-            str(
-                reg.query(
-                    f"SELECT cost_per_verified_outcome_usd FROM `agent_eval.v_cost_per_verified_outcome` "  # noqa: S608
-                    f"WHERE apphub_application_id = '{app_id}'"
-                ).rows[0]["cost_per_verified_outcome_usd"]
-            )
+        after_cpvo = dict(reg.query(cpvo_query).rows[0])
+        assert after_cpvo["cost_per_verified_outcome_usd"] is None
+        assert float(str(after_cpvo["total_cost_with_infra_usd"])) == pytest.approx(
+            float(str(base_cpvo["total_cost_with_infra_usd"]))
         )
-        assert after_cpvo == pytest.approx(base_cpvo)
         latest_sla = float(
             str(
                 reg.query(

@@ -13,6 +13,10 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+pytestmark = pytest.mark.unit
+
 try:
     import tomllib
 except ImportError:

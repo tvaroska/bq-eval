@@ -30,7 +30,7 @@ flowchart LR
 
 ## 4. Gold Add-On Pipeline & Key Checks
 
-- **Gateway `1:N` reconciliation ([`cost_views.sql`](../../sql/gold/regional/cost_views.sql), [`finops_monitoring.sql`](../../sql/gold/hub/finops_monitoring.sql)):** `gold_call_costs` prices each upstream `requests` attempt before aggregating; `v_inference_request_reconciliation` separates gateway failovers from `caller_retry_count` and surfaces honest 3P `inferred_ambiguous` tiering.
+- **Gateway `1:N` reconciliation ([`cost_views.sql`](../../sql/gold/regional/cost_views.sql), [`request_reconciliation.sql`](../../sql/gold/regional/request_reconciliation.sql), [`finops_monitoring.sql`](../../sql/gold/hub/finops_monitoring.sql)):** `gold_call_costs` prices each upstream `requests` attempt before aggregating; `v_inference_request_reconciliation` separates gateway failovers from `caller_retry_count` and surfaces honest 3P `inferred_ambiguous` tiering.
 - **3-pool `FOCUS 1.2`, lifecycle & SLOs ([`finops_monitoring.sql`](../../sql/gold/hub/finops_monitoring.sql), [`hub_capacity_and_governance.sql`](../../sql/gold/outward/hub_capacity_and_governance.sql), [`chargeback_three_pool.py`](../../bq_eval/finops/engine/chargeback_three_pool.py)):** `v_app_risk_governance` enforces `allowed_models` & `short_term_ga` PT blocks; `v_focus_three_pool_hourly_chargeback` attributes pro-rata `FIXED_TERM`/`AUTO_RENEW` pool shares; `v_live_slo_and_429_breaches` and sanitized `v_lob_model_lifecycle_export` track throttles and model EOLs.
 
 ## 5. Current Implementation Status vs. Target Walkthrough

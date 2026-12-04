@@ -68,6 +68,7 @@ def _span_batch(
     ]
 
 
+@pytest.mark.sql_runner
 def test_silver_gold_rogan_gladen_and_gwet_ac2_exact_parity() -> None:
     """Silver + Gold SQL views match Python Rogan-Gladen + 95% CI + Gwet's AC2 within 1e-12."""
     spans = [make_span(f"trace-cal-{i:03d}", f"span-cal-{i:03d}", offset_s=i) for i in range(25)]
@@ -129,6 +130,7 @@ def test_silver_gold_rogan_gladen_and_gwet_ac2_exact_parity() -> None:
     )
 
 
+@pytest.mark.sql_runner
 def test_uncalibrated_youden_j_guard_in_python_and_sql() -> None:
     """When Youden's J <= 1e-6, Python raises ValueError and Gold SQL fails closed to UNCALIBRATED."""
     uncalibrated_cm = ConfusionMatrix(tp=5, fn=5, tn=5, fp=5)
@@ -154,6 +156,7 @@ def test_uncalibrated_youden_j_guard_in_python_and_sql() -> None:
     assert summary.cost_per_verified_outcome_usd is None
 
 
+@pytest.mark.sql_runner
 def test_rule0_tool_loop_and_template16_real_9_tool_spans() -> None:
     """Template 16 emits 9 OK execute_tool spans and fails Step 1 strictly via tool_call_count <= 8."""
     templates = build_golden_seed_templates()
@@ -180,6 +183,7 @@ def test_rule0_tool_loop_and_template16_real_9_tool_spans() -> None:
     assert audit_row.step1_pass_rate == pytest.approx(0.75)
 
 
+@pytest.mark.unit
 def test_numeric_gates_fail_closed_on_nan_negative_and_out_of_range() -> None:
     """Numeric gates reject NaN/Inf/negative inputs, out-of-category AC2 scores, and propagate StratPPI variance."""
     with pytest.raises(ValidationError):
@@ -229,6 +233,7 @@ def test_numeric_gates_fail_closed_on_nan_negative_and_out_of_range() -> None:
         rogan_gladen_wilson_ci(0.8, 100, cm, stratified_var_p_obs=-0.01)
 
 
+@pytest.mark.sql_runner
 def test_unjudged_stratum_fails_closed() -> None:
     """Any unjudged population stratum fails closed to NULL / UNCALIBRATED (`A-1`, `A-15`)."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -277,6 +282,7 @@ def test_unjudged_stratum_fails_closed() -> None:
         build_ai_evaluate_agent_sql(project_id="demo-proj", canary_sample_pct=0)
 
 
+@pytest.mark.sql_runner
 def test_judged_exceeding_population_fails_closed() -> None:
     """`A-15`: Orphan `eval_results` trace IDs or `judged_n > pop_n` fail closed to UNCALIBRATED / NULL."""
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
@@ -306,6 +312,7 @@ def test_judged_exceeding_population_fails_closed() -> None:
     assert row["calibrated_pass_rate"] is None
 
 
+@pytest.mark.sql_runner
 def test_agreement_gate_minimum_pairs_and_status() -> None:
     """`A-13` / `A-18`: `passes_irr_gate = FALSE` blocks `CALIBRATED`, enforces `RL-1 >= 100`, and flags `STALE_CALIBRATION`."""
     spans = _span_batch("irr", "irr-app", 15)
@@ -379,6 +386,7 @@ def test_agreement_gate_minimum_pairs_and_status() -> None:
     assert stale_row["calibrated_pass_rate"] is None
 
 
+@pytest.mark.unit
 def test_python_calibration_enforces_minimum_samples() -> None:
     """`A-16` / `A-25`: `rogan_gladen_calibrate` enforces `MIN_CALIBRATED_*` and `RL-1 >= 100` fail-closed default."""
     cm_valid = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
@@ -396,6 +404,7 @@ def test_python_calibration_enforces_minimum_samples() -> None:
         )
 
 
+@pytest.mark.slow
 def test_boundary_interval_not_degenerate() -> None:
     """Lang & Reiczigel (2014) CI never collapses at 100%/0% boundaries and enforces min-n (`A-2`)."""
     cm_std = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
@@ -450,6 +459,7 @@ def test_boundary_interval_not_degenerate() -> None:
     )
 
 
+@pytest.mark.sql_runner
 def test_negative_youden_j_stays_null() -> None:
     """Negative Youden's J fails closed to NULL in SQL/Python, plus app-id fallback (`T-5`)."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -486,6 +496,7 @@ def test_negative_youden_j_stays_null() -> None:
     assert resolve_application_id(None, {"service.name": "self-reported-svc"}) == "unregistered_app"
 
 
+@pytest.mark.sql_runner
 def test_outcome_requires_step1() -> None:
     """Verified outcome requires trace Step-1 pass, explicit `succeeded`, fail-closed flag, and ANDed signals (`A-4`)."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -591,7 +602,10 @@ def test_outcome_requires_step1() -> None:
             append=True,
         )
         bq_outcomes = {
-            str(r["outcome_id"]): (str(r["outcome_status"]), bool(r["is_verified"]))
+            str(r["outcome_id"]): (
+                str(r["outcome_status"]),
+                None if r["is_verified"] is None else bool(r["is_verified"]),
+            )
             for r in runner.query(
                 "SELECT outcome_id, outcome_status, is_verified FROM `agent_eval.v_outcomes`"
             ).rows
@@ -612,9 +626,12 @@ def test_outcome_requires_step1() -> None:
     assert bq_outcomes["out-false-judged"] == ("succeeded", False)
     assert bq_outcomes["out-flag-zero"] == ("succeeded", False)
     assert bq_outcomes["out-flag-no"] == ("succeeded", False)
-    assert bq_outcomes["out-clean-pass"] == ("succeeded", True)
+    # The judge of `a4-app` scored without review labels, so the one outcome that passes every
+    # rule is unknown rather than verified; the five that fail a rule stay known failures.
+    assert bq_outcomes["out-clean-pass"] == ("succeeded", None)
     assert int(str(bq_cpvo["total_outcomes"])) == twin.outcome_total_count == 6
-    assert int(str(bq_cpvo["verified_outcomes"])) == twin.outcome_verified_count == 1
+    assert bq_cpvo["verified_outcomes"] is None
+    assert twin.outcome_verified_count is None
 
 
 def _assert_sampled_weights_and_eval_run_exclusion() -> None:
@@ -710,6 +727,7 @@ def _assert_sampled_weights_and_eval_run_exclusion() -> None:
         assert missing_p["calibrated_pass_rate"] is None
 
 
+@pytest.mark.slow
 def test_sampling_and_stratum_fail_closed() -> None:
     """`S-27`: Inverse-probability weights, required SME strata, per-stratum floors, and per-stratum Wilson CIs."""
     _assert_sampled_weights_and_eval_run_exclusion()
@@ -775,6 +793,7 @@ def test_sampling_and_stratum_fail_closed() -> None:
     assert bad_sme["calibrated_pass_rate"] is None
 
 
+@pytest.mark.sql_runner
 def test_calibration_stratum_floors() -> None:
     """`A-25`: Unknown/None/case-variant tiers default to `RL-1`, per-stratum floors hold, `eff_n <= n`, delta CI non-zero at 100%."""
     cm_ok = ConfusionMatrix(tp=45, fn=5, tn=45, fp=5)

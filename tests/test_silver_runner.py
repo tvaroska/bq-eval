@@ -9,11 +9,15 @@ from pathlib import Path
 import pytest
 
 from bq_eval.runner.contract.spec import RunnerConfig
+from bq_eval.runner.engine.bronze_bridge import copy_runner
 from bq_eval.runner.engine.loader import (
     EmptyQueryResultError,
     OfflineSqlRunner,
     smoke_silver_fixtures,
 )
+
+pytestmark = pytest.mark.sql_runner
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = REPO_ROOT / "tests" / "fixtures" / "silver" / "manifest.json"
@@ -792,3 +796,35 @@ def test_runner_supports_four_part_lakehouse_identifiers() -> None:
             "SELECT trace_owner_app_id, sum_tokens FROM `hub-proj.agent_eval.v_federated_tokens`"
         )
         assert res.rows == ({"trace_owner_app_id": "aws-agent", "sum_tokens": 200},)
+
+
+def test_copy_runner_carries_rows_views_and_functions_and_keeps_writes_apart() -> None:
+    config = RunnerConfig(current_date_utc="2026-11-26", default_dataset="lab")
+    with OfflineSqlRunner(config) as template:
+        template.load_rows("lab.items", [{"item_id": "a", "qty": 2}, {"item_id": "b", "qty": 5}])
+        template.register_sql(
+            """
+            CREATE OR REPLACE TABLE FUNCTION `lab.items_over`(min_qty INT64) AS (
+              SELECT item_id, SESSION_USER() AS caller FROM `lab.items` WHERE qty > min_qty
+            );
+
+            CREATE OR REPLACE VIEW `lab.v_big_items` AS
+            SELECT item_id FROM `lab.items_over`(3);
+            """
+        )
+        big_items = "SELECT item_id FROM `lab.v_big_items` ORDER BY item_id"
+        assert [r["item_id"] for r in template.query(big_items).rows] == ["b"]
+
+        copy_config = config.model_copy(update={"session_user": "copy@example.invalid"})
+        with copy_runner(template, copy_config) as copy:
+            assert [r["item_id"] for r in copy.query(big_items).rows] == ["b"]
+            copy.load_rows("lab.items", [{"item_id": "c", "qty": 9}], append=True)
+            assert [r["item_id"] for r in copy.query(big_items).rows] == ["b", "c"]
+            callers = copy.query("SELECT DISTINCT caller FROM `lab.items_over`(0)").rows
+            assert [r["caller"] for r in callers] == ["copy@example.invalid"]
+            copy.register_sql("CREATE OR REPLACE VIEW `lab.v_only_on_copy` AS SELECT 1 AS n;")
+            assert copy.query("SELECT n FROM `lab.v_only_on_copy`").rows[0]["n"] == 1
+
+        assert [r["item_id"] for r in template.query(big_items).rows] == ["b"]
+        with pytest.raises(sqlite3.OperationalError, match="v_only_on_copy"):
+            template.query("SELECT n FROM `lab.v_only_on_copy`")

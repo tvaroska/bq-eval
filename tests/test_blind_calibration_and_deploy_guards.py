@@ -40,6 +40,8 @@ from scripts.empirical_proof import validate_human_rater_id
 from scripts.run_m16_live_proof import redact_and_shuffle_traces
 from tests.conftest import REPO_ROOT, open_runner_for_spans
 
+pytestmark = pytest.mark.sql_runner
+
 
 def _write_judged_traces_jsonl(path: Path, count: int = 12) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []

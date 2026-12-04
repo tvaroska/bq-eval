@@ -33,8 +33,6 @@ from tests.support import (
     seed_region_workload,
 )
 
-pytestmark = pytest.mark.sql_runner
-
 
 def _assert_37_columns_equal(
     actual: Mapping[str, Any],
@@ -55,6 +53,7 @@ def _assert_37_columns_equal(
             assert av == ev, f"{label}.{col}: {av!r} != {ev!r}"
 
 
+@pytest.mark.slow
 def test_two_region_sequential_transfer_matches_all_37_hub_columns() -> None:
     """A 0-stand-in Hub fed solely by transfer matches all 37 columns for two regions loaded sequentially."""
     with (
@@ -248,6 +247,7 @@ def _assert_multi_bu_and_completeness_guards(
     assert len(ret_traces) == 6
 
 
+@pytest.mark.slow
 def test_one_unit_staging_preserves_peer_unit_and_blocks_partial_or_cross_bu() -> None:
     """One-unit staging leaves peer units intact (6/6 verified); partial-tenant, unentitled, and cross-BU runs refuse."""
     full_sa = "full-sa@example.invalid"
@@ -382,6 +382,7 @@ def test_one_unit_staging_preserves_peer_unit_and_blocks_partial_or_cross_bu() -
         _assert_multi_bu_and_completeness_guards(runner, full_sa=full_sa, retail_sa=retail_sa)
 
 
+@pytest.mark.unit
 def test_bigquery_transfer_adapters_and_cli_rendering(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -511,6 +512,7 @@ def test_bigquery_transfer_adapters_and_cli_rendering(
     capsys.readouterr()
 
 
+@pytest.mark.sql_runner
 def test_gcs_bridge_rendered_sql_executes_offline_and_blocks_tampering() -> None:
     """Rendered Mode-3 GCS bridge export/load scripts execute offline and refuse tampered row counts."""
     spec = HandoffTransferSpec(

@@ -45,6 +45,7 @@ from tests.conftest import eval_hourly_burndown, make_span, open_runner_for_span
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.mark.sql_runner
 def test_stitch_design_contract_and_gm3_light_tokens() -> None:
     """Rendered HTML scorecard enforces GM3 Light tokens, Pareto table, and reduced-motion."""
     artifacts = run_showcase_pipeline(corpus="m2-live")
@@ -62,6 +63,7 @@ def test_stitch_design_contract_and_gm3_light_tokens() -> None:
     assert run_showcase_pipeline(corpus="golden-4app").finops_model_source == "derived_from_corpus"
 
 
+@pytest.mark.sql_runner
 def test_html_renderer_escapes_hostile_xss_payloads() -> None:
     """Single-point `_esc()` neutralizes `<script>` and attribute breakouts in all dynamic strings."""
     base = run_showcase_pipeline(corpus="retail-2app")
@@ -103,6 +105,7 @@ def test_html_renderer_escapes_hostile_xss_payloads() -> None:
     assert "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;" in html_doc
 
 
+@pytest.mark.sql_runner
 def test_workbench_http_server_loopback_endpoints_via_proxy_bypass() -> None:
     """`bq-eval serve` HTTP server returns 200 on `/`, `/healthz`, and `/api/v1/demo` over loopback."""
     server = create_workbench_server(host="127.0.0.1", port=0, corpus="m2-live")
@@ -148,6 +151,7 @@ def test_workbench_http_server_loopback_endpoints_via_proxy_bypass() -> None:
         thread.join(timeout=3)
 
 
+@pytest.mark.sql_runner
 def test_m2_live_receipt_sha256_manifest_and_custom_scenario_replay(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -211,6 +215,7 @@ def test_m2_live_receipt_sha256_manifest_and_custom_scenario_replay(
     assert "illustrative reference" in md_report.lower()
 
 
+@pytest.mark.sql_runner
 def test_capacity_wire_contract_hourly_burndown_jsonl_and_hourly_focus_chargeback(
     tmp_path: Path,
 ) -> None:
@@ -304,6 +309,7 @@ def test_capacity_wire_contract_hourly_burndown_jsonl_and_hourly_focus_chargebac
     )
 
 
+@pytest.mark.sql_runner
 def test_docubridge_canonical_select_views_and_ci_only_optimizer_export() -> None:
     """Execute DocuBridge's 4 canonical `SELECT` queries and `< 5s` `CI_ONLY` Optimizer Gold export."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -397,6 +403,7 @@ def test_docubridge_canonical_select_views_and_ci_only_optimizer_export() -> Non
     assert cand["calibrated_holdout_pass_rate"] is None
 
 
+@pytest.mark.sql_runner
 def test_rubric_temperature_mixed_app_rejection_and_root_span_order() -> None:
     """`RubricSpec.temperature` feeds prompt, mixed-app dilution fails, and child-first spans find root."""
     base_rubric = CANONICAL_RUBRICS["groundedness_4pt_v1"]
@@ -441,6 +448,7 @@ def test_rubric_temperature_mixed_app_rejection_and_root_span_order() -> None:
     assert report.step1_rows[0].business_unit == "true_root_bu"
 
 
+@pytest.mark.unit
 def test_true_valley_water_filling_cli_version_and_clean_error_exit(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -470,6 +478,7 @@ def test_true_valley_water_filling_cli_version_and_clean_error_exit(
             assert tok not in text, f"{py_file} still contains {tok!r}"
 
 
+@pytest.mark.sql_runner
 def test_irr_line_fails_uncalibrated() -> None:
     """`A-22`: All-`UNCALIBRATED` demo prints IRR `FAIL` (never `PASS`), and `build_calibration_result` suppresses `rogan_gladen`."""
     from bq_eval.core.engine.calibration import build_calibration_result
@@ -510,6 +519,7 @@ def test_irr_line_fails_uncalibrated() -> None:
     assert failed_cal.rogan_gladen is None
 
 
+@pytest.mark.slow
 def test_ci_only_cold_subprocess_cpu_budget(tmp_path: Path) -> None:
     """`T-23`: Cold subprocess `run_ci_only_eval` stays `< 5.0s` CPU with disk cache and completes uncached."""
     import os
@@ -551,6 +561,7 @@ def test_ci_only_cold_subprocess_cpu_budget(tmp_path: Path) -> None:
     assert float(d2["cpu_sec"]) < 5.0
 
 
+@pytest.mark.sql_runner
 def test_workbench_three_pool_chargeback_provenance_and_unjudged_rubric_display() -> None:
     """Workbench renders 3-pool FOCUS 1.2 chargeback, calibration provenance badges, and unjudged rubric cells."""
     m2 = run_showcase_pipeline(corpus="m2-live")

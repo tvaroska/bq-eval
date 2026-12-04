@@ -356,7 +356,7 @@ def _assert_storage_bridge_brings_only_the_run_log(
     assert bridge_batch["watermark_to_time"] == bridge_batch["watermark_from_time"]
 
 
-@pytest.mark.sql_runner
+@pytest.mark.slow
 def test_refused_staging_run_stops_all_tables_until_the_next_successful_run() -> None:
     """After a refusal only the run log crosses; what the region staged meanwhile crosses after it recovers."""
     data_tables = [t for t in TRANSFERRED_HANDOFF_TABLES if t != _RUN_LOG]
@@ -517,7 +517,7 @@ def test_late_changes_to_the_nine_copied_tables_reach_the_hub_only_through_stagi
         assert len(_rows(hub, "agent_eval_handoff.gold_handoff_burst_metrics_1m")) == 2
 
 
-@pytest.mark.sql_runner
+@pytest.mark.slow
 def test_hub_rows_for_two_region_seed_equal_what_the_transfer_read_directly_before() -> None:
     """For the shared-application seed the Hub holds the same rows as when nine tables were read from Gold and Silver."""
     schemas, _ = load_handoff_schemas(SQL_DIR)

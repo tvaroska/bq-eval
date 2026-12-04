@@ -29,12 +29,12 @@ flowchart LR
 ## 3. Silver Tables Read
 
 - [`sql/silver/tool_calls.sql`](../../sql/silver/tool_calls.sql) (`tool_calls`, `tool_calls_open`): projects `job_id`, `bytes_scanned`, `bytes_billed`, `slot_ms`, and `repeat_number` / `args_sha256`.
-- [`sql/silver/events.sql`](../../sql/silver/events.sql) & [`sql/silver/outcomes.sql`](../../sql/silver/outcomes.sql): projects `outcome.linked` -> `outcome_links` and incident lifecycle rows.
+- [`sql/silver/events.sql`](../../sql/silver/events.sql), [`sql/silver/outcomes.sql`](../../sql/silver/outcomes.sql) & [`sql/silver/outcome_links.sql`](../../sql/silver/outcome_links.sql): projects `outcome.linked` -> `outcome_links` and incident lifecycle rows.
 
 ## 4. Gold Add-On Pipeline & Key Checks
 
 - **Warehouse compute & M:N `CPVO` ([`cost_views.sql`](../../sql/gold/shared/cost_views.sql), [`cpvo_views.sql`](../../sql/gold/regional/cpvo_views.sql)):** `v_bq_query_cost_attribution` reconciles `bq_query_jobs` against `tool_calls_open.job_id`; `v_enterprise_cost_per_verified_outcome` allocates multi-incident spend via `outcome_links` (`1 / N` shares) and folds BigQuery scan/slot USD + LLM + judge cost into `CPVO` (`m16_live_cloud_proof.json` verified live query-cost attribution rows).
-- **Repeated query bounds ([`ddl.sql`](../../sql/gold/shared/ddl.sql), [`eval_gates.sql`](../../sql/gold/regional/eval_gates.sql)):** `workload_thresholds.max_repeated_tool_calls` bounds identical repeated warehouse queries (`TOOL_LOOP`).
+- **Repeated query bounds ([`ddl.sql`](../../sql/gold/regional/ddl.sql), [`eval_gates.sql`](../../sql/gold/regional/eval_gates.sql)):** `workload_thresholds.max_repeated_tool_calls` bounds identical repeated warehouse queries (`TOOL_LOOP`).
 
 ## 5. Current Implementation Status vs. Target Walkthrough
 

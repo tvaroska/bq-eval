@@ -202,7 +202,7 @@ def bootstrap_statements(
             raw = (resolved_sql_dir / entry.path).read_text(encoding="utf-8")
         if entry.variant_kind == "outcome_rollup":
             variants = render_outcome_rollup_sql_variants(raw, cfg.mode)
-        elif entry.variant_kind == "calibrated_summary":
+        elif entry.variant_kind in ("calibration_status", "calibrated_summary"):
             variants = [
                 render_calibrated_summary_sql(raw, b) for b in summary_bindings_for_mode(cfg.mode)
             ]

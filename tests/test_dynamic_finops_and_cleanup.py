@@ -19,6 +19,8 @@ from bq_eval.finops.engine import spend as finops_spend
 from bq_eval.finops.engine.chargeback_three_pool import contiguous_utc_hours
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans
 
+pytestmark = pytest.mark.sql_runner
+
 
 def _build_custom_scenario_bundle(
     *,

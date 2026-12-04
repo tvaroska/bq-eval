@@ -2,50 +2,61 @@
 -- Deployed in `regional-eval` and colocated `gold` modes; all views consume `v_live_outcome_rollup` as the single verified-outcome source.
 
 CREATE OR REPLACE VIEW `agent_eval.v_enterprise_cost_per_verified_outcome` AS
+WITH per_slice AS (
+  SELECT
+    apphub_application_id,
+    source_mode,
+    agent_name,
+    COUNT(DISTINCT outcome_id) AS total_outcomes,
+    -- The roll-up leaves `is_verified` NULL where the judge scored without being calibrated: unknown, not 0.
+    IF(
+      LOGICAL_OR(is_verified IS NULL),
+      CAST(NULL AS INT64),
+      COUNT(DISTINCT IF(is_verified, outcome_id, NULL))
+    ) AS verified_outcomes,
+    SUM(trace_count) AS total_traces,
+    SUM(input_tokens) AS total_input_tokens,
+    SUM(output_tokens) AS total_output_tokens,
+    SUM(thinking_tokens) AS total_thinking_tokens,
+    SUM(unpriced_spans) AS unpriced_spans,
+    IF(LOGICAL_OR(has_unpriced), CAST(NULL AS FLOAT64), SUM(measured_model_cost_usd)) AS measured_model_cost_usd,
+    IF(LOGICAL_OR(has_unpriced), CAST(NULL AS FLOAT64), SUM(measured_judge_cost_usd)) AS measured_judge_cost_usd,
+    SUM(estimated_infra_cost_usd) AS estimated_infra_cost_usd,
+    SUM(bq_query_cost_usd) AS bq_query_cost_usd,
+    IF(
+      LOGICAL_OR(has_unpriced),
+      CAST(NULL AS FLOAT64),
+      SUM(measured_model_cost_usd + measured_judge_cost_usd)
+    ) AS total_ai_cost_usd,
+    IF(
+      LOGICAL_OR(has_unpriced),
+      CAST(NULL AS FLOAT64),
+      SUM(measured_model_cost_usd + measured_judge_cost_usd + estimated_infra_cost_usd + bq_query_cost_usd)
+    ) AS total_cost_with_infra_usd
+  FROM `agent_eval.v_live_outcome_rollup`
+  GROUP BY 1, 2, 3
+)
 SELECT
   apphub_application_id,
   source_mode,
   agent_name,
-  COUNT(DISTINCT outcome_id) AS total_outcomes,
-  COUNT(DISTINCT IF(is_verified, outcome_id, NULL)) AS verified_outcomes,
-  COUNT(DISTINCT IF(NOT is_verified, outcome_id, NULL)) AS unverified_or_failed_outcomes,
-  SUM(trace_count) AS total_traces,
-  SUM(input_tokens) AS total_input_tokens,
-  SUM(output_tokens) AS total_output_tokens,
-  SUM(thinking_tokens) AS total_thinking_tokens,
-  SUM(unpriced_spans) AS unpriced_spans,
-  IF(LOGICAL_OR(has_unpriced), CAST(NULL AS FLOAT64), SUM(measured_model_cost_usd)) AS measured_model_cost_usd,
-  IF(LOGICAL_OR(has_unpriced), CAST(NULL AS FLOAT64), SUM(measured_judge_cost_usd)) AS measured_judge_cost_usd,
-  SUM(estimated_infra_cost_usd) AS estimated_infra_cost_usd,
-  SUM(bq_query_cost_usd) AS bq_query_cost_usd,
-  IF(
-    LOGICAL_OR(has_unpriced),
-    CAST(NULL AS FLOAT64),
-    SUM(measured_model_cost_usd + measured_judge_cost_usd)
-  ) AS total_ai_cost_usd,
-  IF(
-    LOGICAL_OR(has_unpriced),
-    CAST(NULL AS FLOAT64),
-    SUM(measured_model_cost_usd + measured_judge_cost_usd + estimated_infra_cost_usd + bq_query_cost_usd)
-  ) AS total_cost_with_infra_usd,
-  IF(
-    LOGICAL_OR(has_unpriced),
-    CAST(NULL AS FLOAT64),
-    SAFE_DIVIDE(
-      SUM(measured_model_cost_usd + measured_judge_cost_usd),
-      NULLIF(COUNT(DISTINCT IF(is_verified, outcome_id, NULL)), 0)
-    )
-  ) AS cost_per_verified_outcome_ai_usd,
-  IF(
-    LOGICAL_OR(has_unpriced),
-    CAST(NULL AS FLOAT64),
-    SAFE_DIVIDE(
-      SUM(measured_model_cost_usd + measured_judge_cost_usd + estimated_infra_cost_usd + bq_query_cost_usd),
-      NULLIF(COUNT(DISTINCT IF(is_verified, outcome_id, NULL)), 0)
-    )
-  ) AS cost_per_verified_outcome_usd
-FROM `agent_eval.v_live_outcome_rollup`
-GROUP BY 1, 2, 3;
+  total_outcomes,
+  verified_outcomes,
+  total_outcomes - verified_outcomes AS unverified_or_failed_outcomes,
+  total_traces,
+  total_input_tokens,
+  total_output_tokens,
+  total_thinking_tokens,
+  unpriced_spans,
+  measured_model_cost_usd,
+  measured_judge_cost_usd,
+  estimated_infra_cost_usd,
+  bq_query_cost_usd,
+  total_ai_cost_usd,
+  total_cost_with_infra_usd,
+  SAFE_DIVIDE(total_ai_cost_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_ai_usd,
+  SAFE_DIVIDE(total_cost_with_infra_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd
+FROM per_slice;
 
 CREATE OR REPLACE VIEW `agent_eval.v_cost_per_verified_outcome` AS
 SELECT
@@ -83,7 +94,8 @@ rollup_out AS (
     outcome_id,
     MAX(apphub_application_id) AS rollup_owner,
     MAX(NULLIF(source_mode, 'UNSPECIFIED')) AS rollup_source_mode,
-    LOGICAL_AND(is_verified) AS is_verified
+    -- One slice of unknown makes the whole outcome unknown.
+    IF(LOGICAL_OR(is_verified IS NULL), CAST(NULL AS BOOL), LOGICAL_AND(is_verified)) AS is_verified
   FROM `agent_eval.v_live_outcome_rollup`
   GROUP BY outcome_id
 ),
@@ -131,7 +143,8 @@ SELECT
   COALESCE(tm.sm, r.rollup_source_mode) AS source_mode,
   tm.si AS skill_id,
   tm.sv AS skill_version,
-  COALESCE(r.is_verified, FALSE) AS is_verified
+  -- An outcome the roll-up does not hold is not verified; one it holds as unknown stays NULL.
+  IF(r.outcome_id IS NULL, FALSE, r.is_verified) AS is_verified
 FROM ro AS o
 LEFT JOIN rollup_out AS r ON o.outcome_id = r.outcome_id
 LEFT JOIN trace_meta AS tm ON o.outcome_id = tm.outcome_id;
@@ -149,7 +162,7 @@ rollup_out AS (
   SELECT
     outcome_id,
     MAX(apphub_application_id) AS rollup_owner,
-    LOGICAL_AND(is_verified) AS is_verified,
+    IF(LOGICAL_OR(is_verified IS NULL), CAST(NULL AS BOOL), LOGICAL_AND(is_verified)) AS is_verified,
     SUM(estimated_infra_cost_usd) AS estimated_infra_cost_usd
   FROM `agent_eval.v_live_outcome_rollup`
   GROUP BY outcome_id
@@ -161,7 +174,7 @@ do0 AS (
     COALESCE(o.outcome_owner, r.rollup_owner, w.outcome_owner, w.apphub_application_id) AS apphub_application_id,
     COALESCE(w.skill_id, 'default-skill') AS skill_id,
     COALESCE(w.skill_version, '1.0.0') AS skill_version,
-    COALESCE(r.is_verified, FALSE) AS is_verified,
+    IF(r.outcome_id IS NULL, FALSE, r.is_verified) AS is_verified,
     MAX(COALESCE(r.estimated_infra_cost_usd, 0.0)) AS out_inf_u,
     COUNT(*) AS sc,
     LOGICAL_OR(w.finops_traffic_type = 'conflict_escalation' OR w.model_name = 'gemini-4-argon') AS esc,
@@ -180,21 +193,41 @@ wd AS (
     d.*,
     d.out_inf_u * COALESCE(SAFE_DIVIDE(d.sc, SUM(d.sc) OVER (PARTITION BY d.outcome_id)), 0.0) AS inf_u
   FROM do0 AS d
+),
+per_skill AS (
+  SELECT
+    apphub_application_id,
+    skill_id,
+    skill_version,
+    COUNT(DISTINCT doid) AS total_deals,
+    COUNT(DISTINCT outcome_id) AS total_outcomes,
+    IF(
+      LOGICAL_OR(is_verified IS NULL),
+      CAST(NULL AS INT64),
+      COUNT(DISTINCT IF(is_verified, outcome_id, NULL))
+    ) AS verified_outcomes,
+    COUNTIF(esc) AS argon_escalated_outcomes,
+    SUM(IF(hrs > 0, 1, 0)) AS human_reviews,
+    IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(dm_u)) AS measured_model_cost_usd,
+    SUM(inf_u) AS estimated_infra_cost_usd,
+    IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(ag_u)) AS one_time_skill_compile_cost_usd,
+    IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(dm_u + inf_u)) AS model_and_infra_cost_usd
+  FROM wd
+  GROUP BY 1, 2, 3
 )
 SELECT
   apphub_application_id,
   skill_id,
   skill_version,
   IF(skill_version = '1.0.0', 'DAY_1_BASELINE', 'DAY_2_COMPILED_SKILL') AS skill_stage,
-  COUNT(DISTINCT doid) AS total_deals,
-  COUNT(DISTINCT outcome_id) AS total_outcomes,
-  COUNT(DISTINCT IF(is_verified, outcome_id, NULL)) AS verified_outcomes,
-  COUNTIF(esc) AS argon_escalated_outcomes,
-  SUM(IF(hrs > 0, 1, 0)) AS human_reviews,
-  SAFE_DIVIDE(SUM(IF(hrs > 0, 1, 0)), NULLIF(COUNT(DISTINCT IF(is_verified, outcome_id, NULL)), 0)) AS human_reviews_per_verified_outcome,
-  IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(dm_u)) AS measured_model_cost_usd,
-  SUM(inf_u) AS estimated_infra_cost_usd,
-  IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(ag_u)) AS one_time_skill_compile_cost_usd,
-  IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SAFE_DIVIDE(SUM(dm_u + inf_u), NULLIF(COUNT(DISTINCT IF(is_verified, outcome_id, NULL)), 0))) AS cost_per_verified_outcome_usd
-FROM wd
-GROUP BY 1, 2, 3;
+  total_deals,
+  total_outcomes,
+  verified_outcomes,
+  argon_escalated_outcomes,
+  human_reviews,
+  SAFE_DIVIDE(human_reviews, NULLIF(verified_outcomes, 0)) AS human_reviews_per_verified_outcome,
+  measured_model_cost_usd,
+  estimated_infra_cost_usd,
+  one_time_skill_compile_cost_usd,
+  SAFE_DIVIDE(model_and_infra_cost_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd
+FROM per_skill;

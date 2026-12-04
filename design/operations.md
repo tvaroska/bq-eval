@@ -6,11 +6,11 @@ tags: [bq-eval, operations]
 
 # Operations & Runbook
 
-> Day-1 deployment, scheduled pipelines, hand-off health triage, blind SME calibration, and BigQuery receipt verification across per-region perimeters and regional Gold Hubs (`ADR-048`–`ADR-062`).
+> Day-1 deployment, scheduled pipelines, hand-off health triage, blind SME calibration, and BigQuery receipt verification across per-region perimeters and regional Gold Hubs (`ADR-048`–`ADR-067`).
 
 ## 1. Deployment Topologies (`bq-eval bootstrap`)
 
-All four modes render from one authoritative `SQL_MANIFEST` (`15` Silver + `23` Gold `.sql` files under `sql/silver/` and `sql/gold/{shared,regional,hub,outward}/`) and one typed `DeploySettings` contract, through the renderer the offline runner also uses (`ADR-062`):
+All four modes render from one authoritative `SQL_MANIFEST` (`17` Silver + `31` Gold `.sql` files under `sql/silver/` and `sql/gold/{shared,regional,hub,outward}/`) and one typed `DeploySettings` contract, through the renderer the offline runner also uses (`ADR-062`):
 
 | Mode | Where It Deploys | What It Creates | Primary Callers |
 | :--- | :--- | :--- | :--- |
@@ -82,6 +82,15 @@ Nine hand-off tables gained the column `staged_at`: `gold_handoff_{eval_verdicts
 
 Verdicts, query jobs and burst minutes older than the staging look-back (`gold_lookback_hours`, default `720`) come back only if that staging run's window starts earlier. A script that passes `--source-gold-dataset`, `--source-silver-ref-dataset` or `--source-silver-open-dataset` to `transfer-handoff` fails: the three flags are gone. These steps were read from the SQL and the contract; they have not been run on BigQuery or Terraform.
 
+### Upgrading an Existing Deployment (`ADR-063`, `ADR-066`)
+
+Two steps, once per region. They were read from the SQL; they have not been run on BigQuery or Terraform.
+
+1. **Authorize the calibration status view.** The views `v_live_judge_calibration_status`, `v_staged_judge_calibration_status` and `v_hub_judge_calibration_status` now read the traces relation, the registry and the hand-off tables in the summary's place. A deployment that authorized the summary view on a dataset authorizes the status view of the same variant on that dataset too; the repository's authorization lists name neither view. Routine authorizations are applied again as after any SQL update: the function that reads the trace and log datasets for events is now `events_landed`, and `gold_trace_rule_gate` reads `silver_open` and `silver_ref`.
+2. **Empty the region's hand-off rows and stage again.** An id that fails the string rule and was staged before this change stays at the Hub under its old value and arrives again under its digest, so that outcome or trace exists twice. With the scheduled staging and transfer jobs paused, delete the region's rows from the transferred hand-off tables, in the regional hand-off dataset and in the Hub copy, then run `refresh_gold_open_staging` and `refresh_gold_restricted_staging` once and one `transfer-handoff`. Rows older than the staging look-back (`gold_lookback_hours`, default `720`) come back only if that staging run's window starts earlier. Whether the Hub's batch log needs a reset for this was not checked.
+
+After the upgrade a reader of `v_outcomes.is_verified` or of a verified count must accept `NULL` (`ADR-065`). An allow-list rule is closed by setting `effective_to`; a rule edited in place or deleted changes old windows when they are evaluated again (`ADR-067`).
+
 ## 3. Monitoring `v_hub_handoff_health` & Incident Triage
 
 Query `SELECT * FROM <hub_project>.agent_eval.v_hub_handoff_health ORDER BY source_region;` to audit every region feeding a Gold Hub (or `SELECT * FROM <region_project>.agent_eval.v_regional_handoff_staging_health;` inside `--mode regional-eval` when no Hub is deployed):
@@ -134,3 +143,13 @@ Scorecard calibration stays **fail-closed** (`NULL` calibrated pass rates and `C
     uv run python -m scripts.bq_dry_run --project-id <region-proj> --hub-project-id <hub-proj> --receipt-out benchmarks/results/bq_dry_run_receipt.json
     uv run python -m scripts.write_live_receipt --live-input <live_capture.json>
     ```
+
+## 6. Record of the Two-Project Region-to-Hub Live Run (measured 2026-12-01, `ADR-056`)
+
+Record of a past run, kept as measured.
+
+- **Live capture scope (`3a1f689`, pre-`ADR-057`):** The live measurements below were captured on commit `3a1f689` (`m20_silver_gold_live_receipt.json`, `"sql_changed_since_live_capture": true`). Subsequent `ADR-057` Gold SQL reorganization (`sql/gold/{shared,regional,hub,outward}/`), per-region Hub key expansion across all `26` non-pricing Hub views, unused-object removal, and readable `eval_gates.sql` rewrite are verified via the offline BigQuery-SQL runner and schema/AST/Terraform gates pending the next live BigQuery dry-run/apply.
+- **Split deploy modes & zero stand-ins (`3a1f689`):** Deployed `--mode regional-eval --apply` (`169` statements, `685` Silver schema columns) into a regional BigQuery project and `--mode gold-hub --apply` (`62` statements, `404` schema columns, `0` stand-in tables) into an empty Hub project (`US`), both passing with zero errors (`benchmarks/results/m20_silver_gold_live_receipt.json`, bound to `sql_file_sha256` alongside `benchmarks/results/bq_dry_run_receipt.json`).
+- **Watermark transfer parity (`bq_same_location` + `gcs_bridge`):** Executed regional single all-unit staging (`refresh_gold_open_staging` + `refresh_gold_restricted_staging`), then transferred all `18` scalar hand-off tables + `gold_handoff_batches` (`19` schemas) across the two projects via both `bq_same_location` and Mode-3 `gcs_bridge` Parquet transport. `v_staged_agent_eval_and_finops_summary` (region) and standalone Hub `v_agent_eval_and_finops_summary` (aliased as `v_hub_agent_eval_and_finops_summary` in co-located `--mode gold`) matched bit-exact across all `37` columns (`12` traces, `12` judged, `CALIBRATED`, `7` verified outcomes, `0.00433993 USD` CPVO), `v_enterprise_cost_per_verified_outcome` matched `v_hub_cost_per_verified_outcome`, `v_hub_handoff_health` reported `HEALTHY`, and all standalone Hub FinOps views populated without Silver dependencies.
+- **Unmaterialized live summary planner ceiling:** Live unmaterialized `v_live_summary_trace_eval` (`30.4 s`), `v_live_outcome_slices` (`55.5 s`), `v_live_outcome_traces` (`7.6 s`), `v_live_outcome_rollup` (`48.0 s`), `v_outcomes` (`68.6 s`), and `v_skill_lineage_roi` all execute cleanly on BigQuery. Combining both unmaterialized restricted trace-payload TVFs and multi-span outcome roll-up inside unmaterialized regional live `v_agent_eval_and_finops_summary` exceeds BigQuery's single-view query-planning ceiling (`Not enough resources for query planning - query is too complex`), confirming why production dashboards read staged `v_staged_agent_eval_and_finops_summary` (`~1.6 s`) or standalone Hub `v_agent_eval_and_finops_summary` (`~1.2 s`; `v_hub_agent_eval_and_finops_summary` in `--mode gold`).
+- **Since this run:** the live roll-up, the live outcome list and the live skill lineage view also read the calibration status view (`ADR-065`). Whether they still plan on BigQuery is not measured ([open questions](../specs/open-questions.md)).

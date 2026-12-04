@@ -234,6 +234,7 @@ def _assert_markdown_size_caps(spec_files: list[Path], design_files: list[Path])
     assert 'viewBox="0 0 1600 900"' in hero_svg.read_text(encoding="utf-8")
 
 
+@pytest.mark.unit
 def test_spec_and_design_front_matter_and_tree_contract() -> None:
     """`specs/` and `design/` carry valid bidirectional front-matter, stay status-free, and omit retired docs."""
     for retired in (
@@ -285,6 +286,7 @@ def test_spec_and_design_front_matter_and_tree_contract() -> None:
             )
 
 
+@pytest.mark.sql_runner
 def test_receipts_recompute_from_spans_and_dry_run_manifest() -> None:
     """`bq-eval demo --format json` & bundle spans reproduce committed fleet and dry-run receipts."""
     bundle = load_m2_live_bundle()
@@ -334,6 +336,7 @@ def test_receipts_recompute_from_spans_and_dry_run_manifest() -> None:
     assert "core/views.sql" not in manifest["per_file"]
 
 
+@pytest.mark.unit
 def test_rubric_count_and_names_match_docs_csv_and_code() -> None:
     """Canonical rubric count matches Python, CSV, and `AGENTS.md`."""
     expected_count = len(CANONICAL_RUBRICS)
@@ -353,6 +356,7 @@ def test_rubric_count_and_names_match_docs_csv_and_code() -> None:
     assert "rfp_quote_accuracy_4pt_v1" not in agents_md
 
 
+@pytest.mark.unit
 def test_license_present_and_apache_2() -> None:
     """Repo ships Apache-2.0 `LICENSE`."""
     license_path = REPO_ROOT / "LICENSE"
@@ -467,6 +471,7 @@ def _assert_live_receipt_and_proof(res_dir: Path, tmp_path: Path) -> None:
     assert proof["s15_views_and_job_costs"]["deployed_view_count"] >= 37
 
 
+@pytest.mark.slow
 def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) -> None:
     """`T-22`: Derive and pin published figures in `README.md`, `AGENTS.md`, and live receipts."""
     collected = _collect_pytest_count()

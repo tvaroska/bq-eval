@@ -134,6 +134,12 @@ def _optional_bool(val: object) -> bool | None:
     raise ValueError(f"Expected boolean value, got {val!r}.")
 
 
+def _optional_int(val: object) -> int | None:
+    if val is None or val == "":
+        return None
+    return parse_required_int(val)
+
+
 def parse_required_int(val: object, default: int = 0) -> int:
     """Parse an integer column with exact 64-bit string handling and explicit fallback."""
     if val is None or val == "":
@@ -212,7 +218,13 @@ def mapping_to_summary(row: Mapping[str, object]) -> SQLTraceEvalSummary:
                 row.get("cost_per_verified_outcome_usd")
             ),
             "outcome_total_count": parse_required_int(row.get("outcome_total_count"), 0),
-            "outcome_verified_count": parse_required_int(row.get("outcome_verified_count"), 0),
+            # A NULL count means "judge not calibrated" and must not turn into 0; a row that
+            # lacks the column altogether has no outcome figures.
+            "outcome_verified_count": (
+                _optional_int(row["outcome_verified_count"])
+                if "outcome_verified_count" in row
+                else 0
+            ),
             "outcome_cost_per_verified_ai_usd": _optional_float(
                 row.get("outcome_cost_per_verified_ai_usd")
             ),

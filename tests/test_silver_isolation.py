@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import sqlglot
 from sqlglot import exp
 
@@ -23,7 +24,9 @@ ALL_SILVER_SQL_FILES: tuple[str, ...] = (
     "spans.sql",
     "model_calls.sql",
     "tool_calls.sql",
+    "events_landed.sql",
     "events.sql",
+    "outcome_links.sql",
     "trace_aux.sql",
     "traces.sql",
     "trace_payloads.sql",
@@ -46,6 +49,7 @@ def _setup_caller_runner(session_user: str) -> OfflineSqlRunner:
     return runner
 
 
+@pytest.mark.slow
 def test_caller_filter_rows() -> None:
     """Every restricted TVF filters by `unit_entitlements` (BU, UC4 tenant, `__unowned__`, deny-default)."""
     # Unauthorized caller gets 0 rows on ALL 5 restricted TVFs, while open views still work.
@@ -244,6 +248,7 @@ def test_caller_filter_rows() -> None:
         assert all(r["business_unit"] is None for r in tr.rows)
 
 
+@pytest.mark.sql_runner
 def test_open_sql_reads_no_restricted_source() -> None:
     """Static AST + text check: zero `silver_open` TVFs or views ever reference `silver_restricted` or `shape3_payloads`."""
     open_objects_checked: list[str] = []
@@ -267,6 +272,7 @@ def test_open_sql_reads_no_restricted_source() -> None:
     internal_bases = (
         "spans",
         "tool_calls_base",
+        "events_landed",
         "events_base",
         "trace_aux_agg",
         "traces_base",

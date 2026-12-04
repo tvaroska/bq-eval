@@ -44,7 +44,8 @@ _REGIONAL_BODY_SIGNAL_RE = re.compile(
     r"gold_trace_|gold_call_costs|gold_effective_outcome_|gold_inference_request_reconciliation|"
     r"v_trace_sql_evaluation|v_live_|v_staged_|v_step1_|v_step2_|v_step3_|"
     r"v_regional_bq_query_jobs|v_regional_inference_request_reconciliation|"
-    r"v_regional_app_effective_risk_tier|v_outcomes|v_cost_per_verified_outcome)\b)"
+    r"v_regional_app_effective_risk_tier|v_outcomes|v_cost_per_verified_outcome|"
+    r"gold_source_handoff_[a-z0-9_]+|v_source_handoff_[a-z0-9_]+)\b)"
 )
 _CREATE_EXECUTABLE_RE = re.compile(
     r"(?im)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:VIEW|TABLE\s+FUNCTION|PROCEDURE|FUNCTION)\b"
@@ -191,7 +192,11 @@ def validate_manifest_invariants(
     """Enforce `side` SQL read-sets, mode membership, folder prefix, outward 1:1 pinning, and disk coverage."""
     errs: list[str] = []
     seen_paths: set[str] = set()
-    variant_counts: dict[str, int] = {"outcome_rollup": 0, "calibrated_summary": 0}
+    variant_counts: dict[str, int] = {
+        "outcome_rollup": 0,
+        "calibration_status": 0,
+        "calibrated_summary": 0,
+    }
     for entry in entries:
         errs.extend(_validate_manifest_entry(entry, sql_dir, seen_paths, variant_counts))
     for kind, count in sorted(variant_counts.items()):

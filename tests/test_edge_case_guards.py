@@ -17,6 +17,7 @@ from bq_eval.finops.engine.spend import allocate_focus_hourly_chargeback
 from tests.conftest import REPO_ROOT, eval_traces, make_span, open_runner_for_spans
 
 
+@pytest.mark.sql_runner
 def test_1p_long_context_cache_write_cliff_pricing_parity() -> None:
     """1P `>200K` cache-write tokens price at cliff tier and 3P stays flat across Python and Silver+Gold SQL."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -73,6 +74,7 @@ def test_1p_long_context_cache_write_cliff_pricing_parity() -> None:
     assert float(str(rows["tr-cw-3p"]["span_cost_usd"])) == pytest.approx(0.690, abs=1e-12)
 
 
+@pytest.mark.unit
 def test_model_none_with_tokens_and_negative_span_duration_fail_closed() -> None:
     """`A-10` / `A-20`: Token-bearing `none` raises `ValueError`; `end_time < start_time` raises `ValidationError`."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -116,6 +118,7 @@ def test_model_none_with_tokens_and_negative_span_duration_fail_closed() -> None
     assert by_app["app-a"].payg_overflow_cost_usd == pytest.approx(0.15, abs=1e-12)
 
 
+@pytest.mark.sql_runner
 def test_unjudged_rubric_id_preserved_and_negative_infra_attributes_guarded() -> None:
     """Unjudged summaries honor `rubric_id`, and negative sandbox/storage attributes fall back cleanly."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
@@ -182,6 +185,7 @@ def test_unjudged_rubric_id_preserved_and_negative_infra_attributes_guarded() ->
     )
 
 
+@pytest.mark.unit
 def test_verify_receipt_sha256_fails_closed_on_missing_manifest_or_entry(tmp_path: Path) -> None:
     """`verify_receipt_sha256` fails closed when `SHA256SUMS` is missing or omits the receipt."""
     receipt = tmp_path / "custom_receipt.json"
@@ -197,6 +201,7 @@ def test_verify_receipt_sha256_fails_closed_on_missing_manifest_or_entry(tmp_pat
         verify_receipt_sha256(receipt, manifest_without_entry)
 
 
+@pytest.mark.unit
 def test_zero_span_scenario_file_exits_2_not_stop_iteration(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -213,6 +218,7 @@ def test_zero_span_scenario_file_exits_2_not_stop_iteration(
     assert "zero spans" in captured.err
 
 
+@pytest.mark.unit
 def test_every_committed_receipt_has_manifest_entry() -> None:
     """Every `.json`/`.jsonl` receipt under `benchmarks/results/` matches `SHA256SUMS`."""
     res_dir = REPO_ROOT / "benchmarks" / "results"

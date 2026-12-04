@@ -518,13 +518,18 @@ FROM AI.EVALUATE_AGENT(
 
 @dataclass(frozen=True)
 class OutcomeRollupBinding:
-    """Target view names and relation bindings for `gold/shared/outcome_rollup.sql`."""
+    """Target view names and relation bindings for `gold/shared/outcome_rollup.sql`.
+
+    `calibration_status_relation` is the status view of the same variant: the roll-up reads it to
+    leave "verified" unknown where the application's judge scored without being calibrated.
+    """
 
     rollup_view_name: str
     app_outcomes_view_name: str
     slices_relation: str
     traces_relation: str
     verdicts_relation: str
+    calibration_status_relation: str
 
 
 OUTCOME_BINDING_HUB = OutcomeRollupBinding(
@@ -533,6 +538,7 @@ OUTCOME_BINDING_HUB = OutcomeRollupBinding(
     slices_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes",
     traces_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcome_traces",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
+    calibration_status_relation="agent_eval.v_hub_judge_calibration_status",
 )
 OUTCOME_BINDING_LIVE = OutcomeRollupBinding(
     rollup_view_name="agent_eval.v_live_outcome_rollup",
@@ -540,6 +546,7 @@ OUTCOME_BINDING_LIVE = OutcomeRollupBinding(
     slices_relation="agent_eval.v_live_outcome_slices",
     traces_relation="agent_eval.v_live_outcome_traces",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
+    calibration_status_relation="agent_eval.v_live_judge_calibration_status",
 )
 OUTCOME_BINDING_STAGED = OutcomeRollupBinding(
     rollup_view_name="agent_eval.v_staged_outcome_rollup",
@@ -547,6 +554,7 @@ OUTCOME_BINDING_STAGED = OutcomeRollupBinding(
     slices_relation="agent_eval.v_staged_outcomes",
     traces_relation="agent_eval.v_staged_outcome_traces",
     verdicts_relation="agent_eval.v_staged_eval_verdict_priced",
+    calibration_status_relation="agent_eval.v_staged_judge_calibration_status",
 )
 
 
@@ -583,6 +591,7 @@ def outcome_rollup_placeholders(binding: OutcomeRollupBinding) -> dict[str, str]
         "OUTCOME_SLICES_RELATION": binding.slices_relation,
         "OUTCOME_TRACES_RELATION": binding.traces_relation,
         "OUTCOME_VERDICTS_RELATION": binding.verdicts_relation,
+        "OUTCOME_CALIBRATION_STATUS_RELATION": binding.calibration_status_relation,
         "OUTCOME_ROLLUP_RELATION": binding.rollup_view_name,
     }
 
@@ -619,9 +628,13 @@ def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
 
 @dataclass(frozen=True)
 class SummaryViewBinding:
-    """Target view name and open-schema relation bindings for `gold/shared/calibrated_summary.sql`."""
+    """Target view names and open-schema relation bindings of one summary variant.
+
+    Binds `gold/shared/calibration_status.sql` and `gold/shared/calibrated_summary.sql`.
+    """
 
     view_name: str
+    calibration_status_view_name: str
     traces_relation: str
     outcomes_relation: str
     verdicts_relation: str
@@ -629,24 +642,28 @@ class SummaryViewBinding:
 
 SUMMARY_BINDING_HUB = SummaryViewBinding(
     view_name="agent_eval.v_agent_eval_and_finops_summary",
+    calibration_status_view_name="agent_eval.v_hub_judge_calibration_status",
     traces_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval",
     outcomes_relation="agent_eval.v_hub_app_outcomes",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
 )
 SUMMARY_BINDING_HUB_ALIAS = SummaryViewBinding(
     view_name="agent_eval.v_hub_agent_eval_and_finops_summary",
+    calibration_status_view_name="agent_eval.v_hub_judge_calibration_status",
     traces_relation="${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval",
     outcomes_relation="agent_eval.v_hub_app_outcomes",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
 )
 SUMMARY_BINDING_LIVE = SummaryViewBinding(
     view_name="agent_eval.v_agent_eval_and_finops_summary",
+    calibration_status_view_name="agent_eval.v_live_judge_calibration_status",
     traces_relation="agent_eval.v_live_summary_trace_eval",
     outcomes_relation="agent_eval.v_live_summary_app_outcomes",
     verdicts_relation="agent_eval.v_eval_verdict_priced",
 )
 SUMMARY_BINDING_STAGED = SummaryViewBinding(
     view_name="agent_eval.v_staged_agent_eval_and_finops_summary",
+    calibration_status_view_name="agent_eval.v_staged_judge_calibration_status",
     traces_relation="agent_eval.v_staged_trace_eval",
     outcomes_relation="agent_eval.v_staged_app_outcomes",
     verdicts_relation="agent_eval.v_staged_eval_verdict_priced",
@@ -654,7 +671,7 @@ SUMMARY_BINDING_STAGED = SummaryViewBinding(
 
 
 def summary_bindings_for_mode(mode: str) -> tuple[SummaryViewBinding, ...]:
-    """Return ordered summary bindings rendered from the single calibrated summary SQL file."""
+    """Return the ordered bindings of `mode`; each renders one status view and one summary."""
     if mode == "gold-hub":
         return (SUMMARY_BINDING_HUB,)
     if mode == "regional-eval":
@@ -665,17 +682,32 @@ def summary_bindings_for_mode(mode: str) -> tuple[SummaryViewBinding, ...]:
 
 
 def summary_placeholders(binding: SummaryViewBinding) -> dict[str, str]:
-    """Return the value of each `${NAME}` placeholder of `gold/shared/calibrated_summary.sql` under `binding`."""
+    """Return the value of each `${NAME}` placeholder of the summary templates under `binding`.
+
+    The templates are `gold/shared/calibration_status.sql` and
+    `gold/shared/calibrated_summary.sql`.
+    """
     return {
         "SUMMARY_TRACES_RELATION": binding.traces_relation,
+        "SUMMARY_CALIBRATION_STATUS_RELATION": binding.calibration_status_view_name,
         "SUMMARY_OUTCOMES_RELATION": binding.outcomes_relation,
         "SUMMARY_VERDICTS_RELATION": binding.verdicts_relation,
     }
 
 
 def render_calibrated_summary_sql(raw_sql: str, binding: SummaryViewBinding) -> str:
-    """Bind view name and input relations onto `gold/shared/calibrated_summary.sql`."""
+    """Bind view names and input relations onto one of the two summary templates.
+
+    Takes the text of `gold/shared/calibration_status.sql` or of
+    `gold/shared/calibrated_summary.sql`. Returns it with the created view named after
+    `binding` and every summary placeholder filled; text that carries neither comes back
+    unchanged. Never raises.
+    """
     rendered = raw_sql.replace(
+        "CREATE OR REPLACE VIEW `agent_eval.v_hub_judge_calibration_status`",
+        f"CREATE OR REPLACE VIEW `{binding.calibration_status_view_name}`",
+        1,
+    ).replace(
         "CREATE OR REPLACE VIEW `agent_eval.v_agent_eval_and_finops_summary`",
         f"CREATE OR REPLACE VIEW `{binding.view_name}`",
         1,

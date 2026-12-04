@@ -17,6 +17,9 @@ from bq_eval.runner.engine.silver_udfs import (
     jcs_tool_args_sha256_str,
 )
 
+pytestmark = pytest.mark.unit
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 JCS_SQL_PATH = REPO_ROOT / "sql" / "silver" / "jcs.sql"
 NODE_PARITY_SCRIPT = REPO_ROOT / "scripts" / "verify_jcs_js_parity.mjs"

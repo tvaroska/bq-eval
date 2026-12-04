@@ -77,7 +77,7 @@ def _assert_manifest_content_negative_controls(tmp_path: Path) -> None:
     assert any("missing from SQL_TEMPLATE_FILES" in e for e in errs_tpl), errs_tpl
 
 
-@pytest.mark.unit
+@pytest.mark.sql_runner
 def test_manifest_side_folder_and_orphan_enforcement_negative_controls(tmp_path: Path) -> None:
     """`validate_manifest_invariants` actively enforces `side`, folder prefix, `open_only`, and 1:1 disk coverage."""
     assert validate_manifest_invariants(SQL_DIR) == []
@@ -132,7 +132,7 @@ def test_manifest_side_folder_and_orphan_enforcement_negative_controls(tmp_path:
 
 @pytest.mark.unit
 def test_eval_gates_readable_multiline_and_under_routine_cap() -> None:
-    """`gold/regional/eval_gates.sql` is formatted cleanly, holds *why* comments, and stays under BQ's 32 KB body cap."""
+    """The rule gate and the two links after it are formatted cleanly, hold *why* comments, and stay under BQ's 32 KB body cap."""
     gates_path = SQL_DIR / "gold" / "regional" / "eval_gates.sql"
     gates_text = gates_path.read_text(encoding="utf-8")
     assert gates_path.stat().st_size <= 35_000
@@ -143,19 +143,28 @@ def test_eval_gates_readable_multiline_and_under_routine_cap() -> None:
     assert gates_text.count("core_rule0_pass AND") == 1
     max_line = max(len(line) for line in gates_text.splitlines())
     assert max_line <= 145, f"Compacted SQL line detected ({max_line} chars)"
+    later_links = (
+        ("tail_classes.sql", "gold_trace_tail_classes"),
+        ("trace_cost.sql", "gold_trace_sql_evaluation"),
+    )
+    for file_name, _ in later_links:
+        link_path = SQL_DIR / "gold" / "regional" / file_name
+        assert link_path.stat().st_size <= 35_000, file_name
+        link_max = max(len(line) for line in link_path.read_text(encoding="utf-8").splitlines())
+        assert link_max <= 145, f"Compacted SQL line detected in {file_name} ({link_max} chars)"
 
     report, stmts = validate_bootstrap_offline(
         mode="regional-eval",
         project_id="very-long-gcp-project-id-01234",
     )
     assert report.passed, report.errors
-    tf_stmt = next(
-        stmt
-        for _, stmt in stmts
-        if "TABLE FUNCTION `very-long-gcp-project-id-01234.agent_eval.gold_trace_sql_evaluation`"
-        in stmt
-    )
-    assert len(tf_stmt.encode("utf-8")) <= 32_768
+    for function_name in ("gold_trace_rule_gate", *(name for _, name in later_links)):
+        tf_stmt = next(
+            stmt
+            for _, stmt in stmts
+            if f"TABLE FUNCTION `very-long-gcp-project-id-01234.agent_eval.{function_name}`" in stmt
+        )
+        assert len(tf_stmt.encode("utf-8")) <= 32_768, function_name
 
 
 @pytest.mark.sql_runner
@@ -270,8 +279,8 @@ def _assert_multiregion_capacity_export_v12(hub: OfflineSqlRunner) -> None:
 
 
 @pytest.mark.sql_runner
-def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export() -> None:
-    """Two regions sharing identical `apphub_application_id` stay isolated across all 26 non-pricing Hub views."""
+def test_two_region_shared_app_id_isolates_all_27_hub_views_and_capacity_export() -> None:
+    """Two regions sharing identical `apphub_application_id` stay isolated across all 27 non-pricing Hub views."""
     hub_stmts = render_bootstrap_statements(mode="gold-hub", project_id="hub-proj")
     hub_views = sorted(
         m.group(1).rsplit(".", 1)[-1]
@@ -280,7 +289,7 @@ def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export(
     )
     assert "v_default_model_pricing" in hub_views
     non_pricing_views = [v for v in hub_views if v != "v_default_model_pricing"]
-    assert len(non_pricing_views) == 26, (len(non_pricing_views), non_pricing_views)
+    assert len(non_pricing_views) == 27, (len(non_pricing_views), non_pricing_views)
 
     with (
         open_regional_runner(source_region="us-central1") as us_reg,
@@ -331,7 +340,7 @@ def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export(
             ),
         )
 
-        # Every single one of the 26 non-pricing Hub views MUST expose `source_region`.
+        # Every single one of the 27 non-pricing Hub views MUST expose `source_region`.
         for vname in non_pricing_views:
             res = hub.query(f"SELECT * FROM `agent_eval.{vname}`")  # noqa: S608
             assert "source_region" in res.columns, f"{vname} missing source_region: {res.columns}"
@@ -354,16 +363,19 @@ def test_two_region_shared_app_id_isolates_all_26_hub_views_and_capacity_export(
             str(r["source_region"]): r
             for r in hub.query(
                 "SELECT source_region, total_outcomes, verified_outcomes, "
-                "cost_per_verified_outcome_usd "
+                "total_cost_with_infra_usd, cost_per_verified_outcome_usd "
                 "FROM `agent_eval.v_hub_cost_per_verified_outcome` "
                 "WHERE apphub_application_id = 'shared-global-app'"
             ).rows
         }
         assert set(cpvo_by_reg) == {"us-central1", "europe-west1"}
-        assert int(str(cpvo_by_reg["us-central1"]["verified_outcomes"])) == 2
-        assert int(str(cpvo_by_reg["europe-west1"]["verified_outcomes"])) == 2
-        assert float(str(cpvo_by_reg["europe-west1"]["cost_per_verified_outcome_usd"])) > float(
-            str(cpvo_by_reg["us-central1"]["cost_per_verified_outcome_usd"])
+        # The seed's judge scored without review labels: verified outcomes are unknown in both regions.
+        for region_cpvo in cpvo_by_reg.values():
+            assert int(str(region_cpvo["total_outcomes"])) == 2
+            assert region_cpvo["verified_outcomes"] is None
+            assert region_cpvo["cost_per_verified_outcome_usd"] is None
+        assert float(str(cpvo_by_reg["europe-west1"]["total_cost_with_infra_usd"])) > float(
+            str(cpvo_by_reg["us-central1"]["total_cost_with_infra_usd"])
         )
 
         # Assert all 12 newly region-keyed views keep us-central1 & europe-west1 strictly separate.

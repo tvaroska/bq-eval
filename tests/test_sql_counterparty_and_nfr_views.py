@@ -16,10 +16,15 @@ from tests.conftest import (
     open_runner_for_spans,
 )
 
+pytestmark = pytest.mark.sql_runner
+
 
 def test_deterministic_traffic_type_unjudged_rubric_and_multi_rubric_filter() -> None:
     """Explicit `finops_traffic_type` priority, `'groundedness_4pt_v1'` unjudged label, and multi-rubric parity."""
-    gates_text = (SQL_DIR / "gold" / "regional" / "eval_gates.sql").read_text(encoding="utf-8")
+    gates_text = "".join(
+        (SQL_DIR / "gold" / "regional" / name).read_text(encoding="utf-8")
+        for name in ("eval_gates.sql", "trace_cost.sql")
+    )
     assert "ANY_VALUE(w.finops_traffic_type)" not in gates_text
     assert "MAX(w.finops_traffic_type) AS primary_traffic_type" not in gates_text
     assert "WHEN 'production_inference' THEN 1" in gates_text

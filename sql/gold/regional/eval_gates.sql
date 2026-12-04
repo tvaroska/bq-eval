@@ -1,4 +1,8 @@
--- Regional Gold Evaluation Gates & `AI.EVALUATE_AGENT` Turns (`ADR-048`, `ADR-049`, `ADR-057`).
+-- Regional rule gate (`ADR-048`, `ADR-049`, `ADR-057`): the deterministic rules a settled turn must pass.
+-- `gold_trace_rule_gate` is the first of three chained table functions and the only one that reads Silver,
+-- the registries, the thresholds and the priced calls: each once, because two rule clauses need counts from
+-- the priced calls. `tail_classes.sql` adds the monitoring classes; `trace_cost.sql` adds the cost columns
+-- and carries the public name `gold_trace_sql_evaluation`.
 -- Outward audit & optimizer exports live in `sql/gold/outward/regional_audit_and_optimizer.sql`.
 
 CREATE OR REPLACE VIEW `agent_eval.v_orphan_committed_actions` AS
@@ -57,7 +61,7 @@ WHERE t.span_id IS NULL
     AND COALESCE(t.args_sha256, '') != c.committed_args_sha256
   );
 
-CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_sql_evaluation`(
+CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_rule_gate`(
   from_time TIMESTAMP,
   to_time TIMESTAMP
 ) AS (
@@ -229,9 +233,14 @@ outcome_owners AS (
 ),
 calls_with_allowlist AS (
   -- App-specific allowlist entries override wildcard '*' rules; latest active rule breaks ties.
+  -- Rules and end of life are read as of the call, so evaluating a window again later gives the same result.
   SELECT
     w.*,
-    allow_flag.has_rules,
+    COALESCE(
+      w.start_time >= rule_span.first_rule_from
+      AND (rule_span.has_open_rule OR w.start_time < rule_span.last_rule_to),
+      FALSE
+    ) AS has_rules,
     am.is_allowed,
     am.invokable_status,
     am.eol_date,
@@ -243,7 +252,7 @@ calls_with_allowlist AS (
           COALESCE(
             am.is_allowed
             AND am.invokable_status = 'active'
-            AND (am.eol_date IS NULL OR am.eol_date >= CURRENT_DATE('UTC')),
+            AND (am.eol_date IS NULL OR am.eol_date >= DATE(w.start_time)),
             FALSE
           ),
           0,
@@ -253,14 +262,18 @@ calls_with_allowlist AS (
     ) AS allowlist_rn
   FROM `agent_eval.gold_call_costs`(from_time, to_time) AS w
   CROSS JOIN (
-    SELECT COUNT(*) > 0 AS has_rules
+    -- A list exists for a call from the first rule's start to the last rule's end; a gap between rule periods counts too.
+    SELECT
+      MIN(effective_from) AS first_rule_from,
+      MAX(effective_to) AS last_rule_to,
+      COUNTIF(effective_to IS NULL) > 0 AS has_open_rule
     FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models`
-    WHERE effective_to IS NULL
-  ) AS allow_flag
+  ) AS rule_span
   LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models` AS am
     ON w.model_name IS NOT NULL
     AND w.model_name != 'none'
-    AND am.effective_to IS NULL
+    AND am.effective_from <= w.start_time
+    AND (am.effective_to IS NULL OR am.effective_to > w.start_time)
     AND IF(
       STARTS_WITH(REGEXP_REPLACE(w.model_name, r'^.*/', ''), 'text-embedding-'),
       REGEXP_REPLACE(w.model_name, r'^.*/', ''),
@@ -291,7 +304,7 @@ finops_rollup AS (
       AND NOT COALESCE(
         w.is_allowed
         AND w.invokable_status = 'active'
-        AND (w.eol_date IS NULL OR w.eol_date >= CURRENT_DATE('UTC')),
+        AND (w.eol_date IS NULL OR w.eol_date >= DATE(w.start_time)),
         FALSE
       )
     ) AS denied_model_cnt,
@@ -364,16 +377,6 @@ active_skills AS (
   WHERE effective_to IS NULL
   QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id, skill_name ORDER BY effective_from DESC) = 1
 ),
-active_allocations AS (
-  SELECT
-    app_id,
-    MAX(cost_center) AS cost_center,
-    SUM(funded_units) AS funded_gsus
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`
-  WHERE effective_to IS NULL
-    AND app_id IS NOT NULL
-  GROUP BY app_id
-),
 active_wt AS (
   -- Deduplicate threshold history to newest updated_at per app so multiple rows never double traces.
   SELECT *
@@ -410,9 +413,6 @@ base_eval AS (
     (t.platform_user_id IS NOT NULL OR COALESCE(t.identity_attested, FALSE)) AS has_attested_requester,
     t.identity_spoof_detected,
     COALESCE(t.business_unit, t.ar_business_unit, 'unassigned_bu') AS business_unit,
-    COALESCE(wt.sla_latency_ms, 5000.0) AS sla_latency_ms,
-    COALESCE(ca.cost_center, wt.cost_center, 'UNASSIGNED') AS cost_center,
-    COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0) AS funded_gsus,
     t.trace_start_time,
     t.trace_end_time,
     t.last_span_arrival_time AS trace_receive_time,
@@ -425,17 +425,6 @@ base_eval AS (
     t.tool_call_count,
     COALESCE(t.repeated_tool_call_count, 0) AS repeated_tool_call_count,
     COALESCE(tgr.tool_err_cnt, 0) AS tool_error_count,
-    (
-      COALESCE(wf.http_429_cnt, 0)
-      + COALESCE(tgr.tool_429_cnt, 0)
-      + IF(
-        COALESCE(t.throttle_count, 0) > 0
-        AND COALESCE(wf.http_429_cnt, 0) + COALESCE(tgr.tool_429_cnt, 0) = 0,
-        1,
-        0
-      )
-    ) AS http_429_count,
-    COALESCE(wf.spillover_cnt, 0) AS spillover_span_count,
     t.content_missing_call_count,
     COALESCE(tgr.guardrail_block_cnt, 0) AS platform_guardrail_blocks,
     COALESCE(tgr.empty_rag_cnt, 0) AS silent_empty_rag_count,
@@ -465,43 +454,26 @@ base_eval AS (
       AND t.protected_block_ok
       AND t.skill_pin_ok
     ) AS skill_gate_pass,
-    (
-      -- Turn completeness: non-turn traces, missing roots, or errored/app-failed roots fail Rule 0.
-      t.is_turn
-      AND t.has_root_span
-      AND COALESCE(t.root_status, 'OK') != 'ERROR'
-      AND NOT t.app_failed
-      -- Model & trace integrity: non-429 errors fail (retried 429s route to tail); orphan activity fails.
-      AND COALESCE(wf.non_429_err_cnt, 0) = 0
-      AND NOT t.orphaned_activity_alert
-      -- Tool hygiene: hard tool errors, per-app caps, repeated loops, empty ACL RAG, and sandbox errors fail.
-      AND COALESCE(tgr.tool_err_cnt, 0) = 0
-      AND t.tool_call_count <= COALESCE(wt.max_tool_calls, 8)
-      AND COALESCE(t.repeated_tool_call_count, 0) <= COALESCE(wt.max_repeated_tool_calls, 0)
-      AND COALESCE(tgr.empty_rag_cnt, 0) = 0
-      AND COALESCE(tgr.sandbox_err_cnt, 0) = 0
-      -- Regulated write & policy invariants: unapproved writes, orphan commits, denied models, skills/tools, block drift.
-      AND COALESCE(tgr.unauth_write_cnt, 0) = 0
-      AND COALESCE(tgr.orphan_commit_cnt, 0) = 0
-      AND COALESCE(wf.denied_model_cnt, 0) = 0
-      AND NOT t.unregistered_skill
-      AND t.reg_tools_ok
-      AND t.protected_block_ok
-    ) AS core_rule0_pass,
     t.missing_parent_count,
     t.orphaned_activity_alert,
+    -- The one list of core rules: the first clause a turn breaks gives its code, and `core_rule0_pass`
+    -- below is "no code". Non-turn traces never reach it: `settled_traces` skips them.
     CASE
+      -- Turn completeness: missing roots, or errored/app-failed roots fail Rule 0.
       WHEN NOT t.has_root_span THEN 'NO_ROOT'
       WHEN COALESCE(t.root_status, 'OK') = 'ERROR' THEN 'ROOT_ERR'
       WHEN t.app_failed THEN 'APP_FAIL'
+      -- Model & trace integrity: non-429 errors fail (retried 429s route to tail); orphan activity fails.
       WHEN COALESCE(wf.non_429_err_cnt, 0) > 0 THEN 'MODEL_ERR'
       WHEN t.orphaned_activity_alert THEN 'ORPHAN_ACT'
+      -- Tool hygiene: hard tool errors, per-app caps, repeated loops, empty ACL RAG, and sandbox errors fail.
       WHEN COALESCE(tgr.tool_err_cnt, 0) > 0 THEN 'TOOL_ERR'
       WHEN t.tool_call_count > COALESCE(wt.max_tool_calls, 8) THEN 'TOOL_CAP'
       WHEN COALESCE(t.repeated_tool_call_count, 0) > COALESCE(wt.max_repeated_tool_calls, 0)
         THEN 'TOOL_LOOP'
       WHEN COALESCE(tgr.empty_rag_cnt, 0) > 0 THEN 'EMPTY_RAG'
       WHEN COALESCE(tgr.sandbox_err_cnt, 0) > 0 THEN 'SANDBOX_ERR'
+      -- Regulated write & policy invariants: unapproved writes, orphan commits, denied models, skills/tools, block drift.
       WHEN COALESCE(tgr.unauth_write_cnt, 0) > 0 THEN 'UNAUTH_WRITE'
       WHEN COALESCE(tgr.orphan_commit_cnt, 0) > 0 THEN 'ORPHAN_COMMIT'
       WHEN COALESCE(wf.denied_model_cnt, 0) > 0 THEN 'MODEL_DENY'
@@ -510,110 +482,40 @@ base_eval AS (
       WHEN NOT t.protected_block_ok THEN 'BLOCK_DRIFT'
       ELSE CAST(NULL AS STRING)
     END AS core_rule0_fail_code,
-    (t.escalated OR COALESCE(wf.has_escalation, FALSE)) AS escalated_to_high_reasoning,
-    (
-      COALESCE(wf.http_429_cnt, 0)
-      + COALESCE(tgr.tool_429_cnt, 0)
-      + COALESCE(t.throttle_count, 0)
-    ) > 0 AS any_429,
-    (
-      COALESCE(tgr.tool_err_cnt, 0) > 0
-      OR (
-        COALESCE(wf.http_429_cnt, 0)
-        + COALESCE(tgr.tool_429_cnt, 0)
-        + COALESCE(t.throttle_count, 0)
-      ) > 0
-      OR t.escalated
-      OR COALESCE(wf.has_escalation, FALSE)
-      OR COALESCE(t.repeated_tool_call_count, 0) > 0
-      OR COALESCE(tgr.empty_rag_cnt, 0) > 0
-    ) AS is_loop_or_error_tail,
-    COALESCE(wf.hit_cliff, FALSE) AS hit_long_context_cliff,
-    COALESCE(wf.meets_cache_floor, TRUE) AS meets_min_cache_floor,
-    COALESCE(wf.min_cache_tokens, 0) AS min_cache_tokens,
-    IF(
-      t.eval_run_id IS NOT NULL
-      AND t.traffic_type IS NULL
-      AND NOT COALESCE(wf.has_attested_traffic_type, FALSE),
-      'agent_gym_eval',
-      CASE LEAST(
-        COALESCE(wf.min_traffic_prio, 99),
-        IF(
-          t.span_count > COALESCE(wf.weighted_span_cnt, 0)
-          OR COALESCE(wf.weighted_span_cnt, 0) = 0,
-          CASE COALESCE(t.traffic_type, 'production_inference')
-            WHEN 'production_inference' THEN 1
-            WHEN 'conflict_escalation' THEN 2
-            WHEN 'agent_gym_eval' THEN 3
-            WHEN 'autorater_judge' THEN 4
-            WHEN 'optimize' THEN 5
-            ELSE 6
-          END,
-          99
-        )
-      )
-        WHEN 1 THEN 'production_inference'
-        WHEN 2 THEN 'conflict_escalation'
-        WHEN 3 THEN 'agent_gym_eval'
-        WHEN 4 THEN 'autorater_judge'
-        WHEN 5 THEN 'optimize'
-        ELSE COALESCE(wf.max_traffic_type, t.traffic_type, 'production_inference')
-      END
-    ) AS primary_traffic_type,
-    COALESCE(wf.input_tokens, 0) AS total_input_tokens,
-    COALESCE(wf.cached_input_tokens, 0) AS total_cached_input_tokens,
-    COALESCE(wf.uncached_input_tokens, 0) AS total_uncached_input_tokens,
-    COALESCE(wf.output_tokens, 0) AS total_output_tokens,
-    COALESCE(wf.thinking_tokens, 0) AS total_thinking_tokens,
-    COALESCE(wf.weighted_burndown_tokens, 0.0) AS weighted_burndown_tokens,
-    IF(
-      COALESCE(wf.unpriced_cnt, 0) > 0,
-      NULL,
-      IF(
-        t.eval_run_id IS NOT NULL
-        AND t.traffic_type IS NULL
-        AND NOT COALESCE(wf.has_attested_traffic_type, FALSE),
-        0.0,
-        COALESCE(wf.prod_usd, 0.0)
-      )
-    ) AS production_inference_usd,
-    COALESCE(wf.esc_usd, IF(COALESCE(wf.unpriced_cnt, 0) > 0, NULL, 0.0)) AS conflict_escalation_usd,
-    IF(
-      COALESCE(wf.unpriced_cnt, 0) > 0,
-      NULL,
-      COALESCE(wf.gym_usd, 0.0)
-      + IF(
-        t.eval_run_id IS NOT NULL AND t.traffic_type IS NULL
-        AND NOT COALESCE(wf.has_attested_traffic_type, FALSE),
-        COALESCE(wf.prod_usd, 0.0),
-        0.0
-      )
-    ) AS agent_gym_eval_usd,
-    COALESCE(wf.judge_usd, IF(COALESCE(wf.unpriced_cnt, 0) > 0, NULL, 0.0)) AS span_autorater_judge_usd,
-    COALESCE(wf.opt_usd, IF(COALESCE(wf.unpriced_cnt, 0) > 0, NULL, 0.0)) AS optimize_usd,
-    COALESCE(wf.unclass_usd, IF(COALESCE(wf.unpriced_cnt, 0) > 0, NULL, 0.0)) AS unclassified_usd,
-    COALESCE(wf.unpriced_cnt, 0) AS unpriced_spans,
-    IF(COALESCE(wf.unpriced_cnt, 0) > 0, CAST(NULL AS FLOAT64), COALESCE(wf.total_cost_usd, 0.0)) AS trace_span_cost_usd,
-    COALESCE(t.ar_sampling_mode, 'full') AS sampling_mode,
     t.sampling_probability,
-    CASE
-      WHEN COALESCE(t.ar_sampling_mode, 'full') = 'full' THEN 1.0
-      WHEN t.sampling_probability IS NOT NULL AND t.sampling_probability > 0.0
-        THEN SAFE_DIVIDE(1.0, t.sampling_probability)
-      ELSE NULL
-    END AS scaled_trace_weight,
-    CASE
-      WHEN COALESCE(wf.unpriced_cnt, 0) > 0 THEN NULL
-      WHEN COALESCE(t.ar_sampling_mode, 'full') = 'full' THEN COALESCE(wf.total_cost_usd, 0.0)
-      WHEN t.sampling_probability IS NOT NULL AND t.sampling_probability > 0.0
-        THEN SAFE_DIVIDE(COALESCE(wf.total_cost_usd, 0.0), t.sampling_probability)
-      ELSE NULL
-    END AS scaled_trace_span_cost_usd,
-    SAFE_DIVIDE(COALESCE(wf.cached_input_tokens, 0), NULLIF(COALESCE(wf.input_tokens, 0), 0)) AS cache_hit_ratio,
-    SAFE_DIVIDE(
-      COALESCE(wf.thinking_tokens, 0),
-      NULLIF(COALESCE(wf.output_tokens, 0) + COALESCE(wf.thinking_tokens, 0), 0)
-    ) AS thinking_token_ratio
+    -- Read once above and handed on as read: `tail_classes.sql` and `trace_cost.sql` shape them.
+    wt.sla_latency_ms AS threshold_sla_latency_ms,
+    wt.cost_center AS threshold_cost_center,
+    wt.funded_gsus AS threshold_funded_gsus,
+    t.throttle_count AS trace_throttle_count,
+    t.escalated AS trace_escalated,
+    t.traffic_type AS trace_traffic_type,
+    t.ar_sampling_mode AS registry_sampling_mode,
+    tgr.tool_429_cnt AS tool_429_count,
+    wf.http_429_cnt AS calls_http_429_count,
+    wf.has_escalation AS calls_has_escalation,
+    wf.weighted_span_cnt AS calls_weighted_span_count,
+    wf.spillover_cnt AS calls_spillover_count,
+    wf.hit_cliff AS calls_hit_cliff,
+    wf.meets_cache_floor AS calls_meet_cache_floor,
+    wf.min_cache_tokens AS calls_min_cache_tokens,
+    wf.has_attested_traffic_type AS calls_have_attested_traffic_type,
+    wf.min_traffic_prio AS calls_min_traffic_priority,
+    wf.max_traffic_type AS calls_max_traffic_type,
+    wf.input_tokens AS calls_input_tokens,
+    wf.cached_input_tokens AS calls_cached_input_tokens,
+    wf.uncached_input_tokens AS calls_uncached_input_tokens,
+    wf.output_tokens AS calls_output_tokens,
+    wf.thinking_tokens AS calls_thinking_tokens,
+    wf.weighted_burndown_tokens AS calls_weighted_burndown_tokens,
+    wf.prod_usd AS calls_production_usd,
+    wf.esc_usd AS calls_escalation_usd,
+    wf.gym_usd AS calls_gym_usd,
+    wf.judge_usd AS calls_judge_usd,
+    wf.opt_usd AS calls_optimize_usd,
+    wf.unclass_usd AS calls_unclassified_usd,
+    wf.unpriced_cnt AS calls_unpriced_count,
+    wf.total_cost_usd AS calls_total_cost_usd
   FROM (
     -- Unregistered or unbound apps fail closed to the strictest RL-1 risk tier.
     SELECT
@@ -683,54 +585,21 @@ base_eval AS (
     ON t.trace_id = tgr.trace_id
   LEFT JOIN active_wt AS wt
     ON COALESCE(t.trace_owner_app_id, 'unregistered_app') = wt.apphub_application_id
-  LEFT JOIN active_allocations AS ca
-    ON COALESCE(t.trace_owner_app_id, 'unregistered_app') = ca.app_id
 ),
 scored_eval AS (
   SELECT
     b0.*,
     (b0.core_rule0_pass AND b0.identity_gate_pass) AS rule0_pass
-  FROM base_eval AS b0
+  FROM (
+    -- Read off the code, so a clause cannot be in the flag and missing from the code, or the reverse.
+    SELECT
+      b1.*,
+      (b1.core_rule0_fail_code IS NULL) AS core_rule0_pass
+    FROM base_eval AS b1
+  ) AS b0
 )
 SELECT
-  b.trace_id, b.apphub_application_id, b.app_identity_bound, b.unregistered_app,
-  b.effective_risk_tier, b.risk_tier, b.outcome_id, b.multiple_outcome_ids, b.outcome_owner,
-  b.source_mode, b.skill_id, b.skill_version, b.skill_sha256, b.protected_block_sha256,
-  b.mounted_skills, b.tool_definitions_sha256, b.conversation_id, b.previous_interaction_id,
-  b.case_id, b.eval_run_id, b.eval_split, b.shadow_of_trace_id, b.experiment_id, b.variant_id,
-  b.resolved_requester_id, b.has_attested_requester, b.identity_spoof_detected,
-  b.business_unit, b.sla_latency_ms, b.cost_center, b.funded_gsus,
-  b.trace_start_time, b.trace_end_time, b.trace_receive_time, b.trace_latency_ms, b.ingestion_lag_ms,
-  b.span_count, b.model_call_count, b.tool_call_count, b.repeated_tool_call_count,
-  b.tool_error_count, b.http_429_count, b.spillover_span_count, b.content_missing_call_count,
-  b.platform_guardrail_blocks, b.silent_empty_rag_count, b.unauthorized_write_count, b.orphan_commit_count,
-  b.sample_args_sha256, b.sample_approved_args_sha256, b.agent_version,
-  b.identity_gate_pass, b.skill_gate_pass,
-  b.rule0_pass,
-  b.escalated_to_high_reasoning, b.is_loop_or_error_tail,
-  (NOT b.is_loop_or_error_tail AND b.trace_latency_ms > b.sla_latency_ms) AS is_healthy_slow_tail,
-  CASE
-    WHEN b.tool_error_count > 0 THEN 'TOOL_ERROR'
-    WHEN b.any_429 THEN 'HTTP_429'
-    WHEN b.silent_empty_rag_count > 0 THEN 'SILENT_EMPTY_RAG'
-    WHEN b.repeated_tool_call_count > 0 THEN 'REPEATED_TOOL_LOOP'
-    WHEN b.escalated_to_high_reasoning THEN 'ESCALATED'
-    WHEN b.trace_latency_ms > b.sla_latency_ms THEN 'HEALTHY_SLOW'
-    ELSE 'NONE'
-  END AS tail_root_cause,
-  CASE
-    WHEN b.is_loop_or_error_tail THEN 'LOOP_OR_ERROR_TAIL'
-    WHEN b.trace_latency_ms > b.sla_latency_ms THEN 'HEALTHY_SLOW'
-    ELSE 'HEALTHY'
-  END AS tail_class,
-  b.hit_long_context_cliff, b.meets_min_cache_floor, b.min_cache_tokens, b.primary_traffic_type,
-  b.total_input_tokens, b.total_cached_input_tokens, b.total_uncached_input_tokens,
-  b.total_output_tokens, b.total_thinking_tokens, b.weighted_burndown_tokens,
-  b.production_inference_usd, b.conflict_escalation_usd, b.agent_gym_eval_usd,
-  b.span_autorater_judge_usd, b.optimize_usd, b.unclassified_usd,
-  b.unpriced_spans, b.trace_span_cost_usd,
-  b.sampling_mode, b.sampling_probability, b.scaled_trace_weight, b.scaled_trace_span_cost_usd,
-  b.cache_hit_ratio, b.thinking_token_ratio, b.missing_parent_count, b.orphaned_activity_alert,
+  b.*,
   IF(
     b.rule0_pass,
     CAST(NULL AS STRING),
@@ -738,51 +607,3 @@ SELECT
   ) AS rule0_fail_reason
 FROM scored_eval AS b
 );
-
-CREATE OR REPLACE VIEW `agent_eval.v_trace_sql_evaluation` AS
-SELECT *
-FROM `agent_eval.gold_trace_sql_evaluation`(
-  TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-  CURRENT_TIMESTAMP()
-);
-
-CREATE OR REPLACE VIEW `agent_eval.v_step1_trace_eval` AS
-SELECT
-  trace_id, apphub_application_id, outcome_id, outcome_owner, source_mode,
-  skill_id, skill_version, business_unit, cost_center,
-  trace_start_time, trace_end_time, trace_receive_time, trace_latency_ms, ingestion_lag_ms,
-  span_count, tool_call_count, tool_error_count, content_missing_call_count,
-  rule0_pass AS step1_pass, tail_class, hit_long_context_cliff,
-  total_input_tokens, total_cached_input_tokens, total_uncached_input_tokens,
-  total_output_tokens, total_thinking_tokens, cache_hit_ratio,
-  weighted_burndown_tokens, unpriced_spans, trace_span_cost_usd AS trace_cost_usd
-FROM `agent_eval.v_trace_sql_evaluation`;
-
-CREATE OR REPLACE VIEW `agent_eval.v_eval_agent_turns` AS
-SELECT
-  t.trace_id,
-  t.outcome_id,
-  t.apphub_application_id,
-  t.business_unit,
-  t.trace_start_time,
-  t.trace_latency_ms,
-  t.rule0_pass AS step1_pass,
-  t.trace_span_cost_usd AS trace_cost_usd,
-  JSON_OBJECT(
-    'trace_id', t.trace_id,
-    'turn_prompt', p.turn_prompt,
-    'turn_context', p.turn_context,
-    'turn_output', p.turn_output,
-    'step_outputs', p.step_outputs
-  ) AS trace
-FROM `agent_eval.v_trace_sql_evaluation` AS t
-INNER JOIN `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.trace_payloads`(
-  TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-  CURRENT_TIMESTAMP()
-) AS p
-  ON t.trace_id = p.trace_id
-WHERE t.content_missing_call_count = 0
-  AND COALESCE(p.turn_prompt_read_whole, TRUE)
-  AND COALESCE(p.turn_context_read_whole, TRUE)
-  AND COALESCE(p.turn_output_read_whole, TRUE)
-  AND COALESCE(p.step_outputs_read_whole, TRUE);

@@ -6,7 +6,7 @@ tags: [bq-eval, decisions]
 
 # Architectural Decisions Archive (`ADR-001`–`ADR-057`)
 
-> Archived decisions (`ADR-001`–`ADR-057`). Current active architecture decisions (`ADR-058`–`ADR-062`) live in [`DECISIONS.md`](../DECISIONS.md).
+> Archived decisions (`ADR-001`–`ADR-057`). `ADR-058`–`ADR-062` are in [`adr-archive-2.md`](adr-archive-2.md). The active decisions (`ADR-063`–`ADR-067`) live in [`DECISIONS.md`](../DECISIONS.md).
 
 ## ADR-001: Repository Separation & Cross-Repo Boundaries (`bq-eval` vs. `agent-evals` vs. `capacity`)
 - **Decision**: Decouple three repos behind versioned **Ports, Adapters and Contracts**: `bq-eval` owns Bronze/Silver SQL + Gold add-ons; `agent-evals` owns `EVAL-P01`–`EVAL-P11`, MRM playbooks, and `eval-audit`; `capacity` owns Newsvendor sizing, burst physics, shedding policies, and billing actuation over exported payloads (never naming `bq-eval` views).
@@ -167,7 +167,7 @@ tags: [bq-eval, decisions]
 ## ADR-053: Consolidate Target Use Cases (`UC1`–`UC11` -> `UC1`–`UC8`) Preserving 100% Feature Coverage
 - **Decision**: Consolidate [`specs/use-cases.md`](../specs/use-cases.md) to 8 UCs (`UC1`–`UC7` workloads + `UC8` platform) keeping 100% of `F01`–`F34` and existing fixture IDs unchanged.
 
-## ADR-054: Region-to-Hub Gold Hand-Off, Single Outcome Roll-Up & Summary Body *(Amended by `ADR-055`–`ADR-058`)*
+## ADR-054: Region-to-Hub Gold Hand-Off, Single Outcome Roll-Up & Summary Body *(Amended by `ADR-055`–`ADR-058`, `ADR-065`, `ADR-066`)*
 - **Context**: Live, staged, and Hub summary/CPVO queries previously duplicated SQL across three files and mixed restricted `tenant_id` / raw judge `reasoning_trace` fields with Hub-bound metrics.
 - **Decision**: Publish tenant-free `gold_handoff_*` tables + `v_eval_verdicts_text_free` beside 2-hop `v_staged_*` views; render live, staged, and Hub outcome roll-ups and calibrated summaries from single shared SQL templates (`outcome_rollup.sql`, `calibrated_summary.sql`); block restricted refs, `tenant_id`, and direct `eval_results` reads in `gold-hub`.
 - **Alternatives rejected**: Maintaining hand-synced regional/Hub SQL copies (caused verified-outcome and cost drift); reading `silver_restricted` from Hub views (violates residency).

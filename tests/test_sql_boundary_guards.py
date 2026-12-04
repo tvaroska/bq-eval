@@ -17,6 +17,9 @@ from tests.conftest import (
     open_runner_for_spans,
 )
 
+pytestmark = pytest.mark.sql_runner
+
+
 _GUARD_TS = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
 
 

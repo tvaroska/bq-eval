@@ -16,6 +16,8 @@ from scripts.convert_inspect_eval_traces import (
     summarize_snapshot_diff,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def _write_fake_eval_archive(
     archive_path: Path,

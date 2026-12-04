@@ -12,6 +12,8 @@ from bq_eval.core.contract.pricing import DEFAULT_MODEL_SKUS
 from bq_eval.core.engine.cost import compute_span_cost_usd
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans
 
+pytestmark = pytest.mark.sql_runner
+
 
 def test_pricing_empty_catalog_fallback_suffix_stripping_and_ddl_seed() -> None:
     """`v_trace_waterfall` with an empty catalog prices Argon/suffixed Argon at $0.175 and marks unknown NULL."""
