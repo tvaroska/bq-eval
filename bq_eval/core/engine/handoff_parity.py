@@ -70,7 +70,7 @@ def extract_view_names(stmts: Sequence[tuple[str, str]]) -> list[str]:
     return names
 
 
-def normalize_parity_value(value: object) -> str:
+def _normalize_parity_value(value: object) -> str:
     """Normalize a cell value across BigQuery JSON strings and SQLite scalars for multiset comparison."""
     if value is None:
         return "NULL"
@@ -87,13 +87,13 @@ def normalize_parity_value(value: object) -> str:
         return text
 
 
-def column_multisets(
+def _column_multisets(
     rows: Sequence[Mapping[str, object]],
     columns: Sequence[str],
 ) -> dict[str, collections.Counter[str]]:
     """Build per-column normalized value multisets over `rows`."""
     return {
-        col: collections.Counter(normalize_parity_value(dict(row).get(col)) for row in rows)
+        col: collections.Counter(_normalize_parity_value(dict(row).get(col)) for row in rows)
         for col in columns
     }
 
@@ -175,8 +175,8 @@ def compare_hub_and_region_view(
             only_region_columns=only_region,
             reason="no_common_comparable_columns",
         )
-    hub_ms = column_multisets(filtered_hub, common)
-    reg_ms = column_multisets(region.rows, common)
+    hub_ms = _column_multisets(filtered_hub, common)
+    reg_ms = _column_multisets(region.rows, common)
     diff_cols = tuple(col for col in common if hub_ms[col] != reg_ms[col])
     if not diff_cols and len(filtered_hub) == len(region.rows):
         return ViewParityRecord(

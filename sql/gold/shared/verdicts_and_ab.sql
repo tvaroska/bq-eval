@@ -35,56 +35,6 @@ SELECT
   evaluated_at
 FROM `${VERDICTS_SOURCE_RELATION}`;
 
-CREATE OR REPLACE VIEW `agent_eval.v_step3_eval_runs` AS
-WITH normalized_results AS (
-  SELECT
-    e.source_region,
-    e.eval_id,
-    COALESCE(e.eval_run_id, FORMAT_TIMESTAMP('%Y-%m-%d', e.evaluated_at)) AS eval_run_id,
-    e.trace_id,
-    e.apphub_application_id,
-    e.rubric_id,
-    e.judge_model,
-    e.sampling_stratum,
-    e.rule0_pass,
-    e.binary_pass,
-    COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) AS judge_status,
-    COALESCE(e.is_synthetic, FALSE) AS is_synthetic,
-    e.evaluated_at
-  FROM `agent_eval.v_eval_verdicts_text_free` AS e
-),
-deduped_results AS (
-  SELECT *
-  FROM normalized_results
-  QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY source_region, eval_run_id, trace_id, rubric_id
-    ORDER BY IF(judge_status = 'SCORED', 0, 1) ASC, evaluated_at DESC, eval_id DESC
-  ) = 1
-)
-SELECT
-  e.source_region,
-  e.eval_run_id,
-  e.apphub_application_id,
-  e.rubric_id,
-  e.judge_model,
-  e.sampling_stratum,
-  COUNTIF(e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL) AS evaluated_traces,
-  COUNTIF(e.judge_status != 'SCORED' OR e.binary_pass IS NULL) AS rejected_traces,
-  COUNTIF(e.is_synthetic) AS synthetic_traces,
-  AVG(CASE WHEN e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass, 1.0, 0.0) END) AS step1_pass_rate,
-  AVG(CASE WHEN e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.binary_pass, 1.0, 0.0) END) AS rubric_pass_rate,
-  AVG(CASE WHEN e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass AND e.binary_pass, 1.0, 0.0) END) AS verified_outcome_rate,
-  MIN(e.evaluated_at) AS started_at,
-  MAX(e.evaluated_at) AS completed_at
-FROM deduped_results AS e
-GROUP BY
-  e.source_region,
-  e.eval_run_id,
-  e.apphub_application_id,
-  e.rubric_id,
-  e.judge_model,
-  e.sampling_stratum;
-
 CREATE OR REPLACE VIEW `agent_eval.v_step3_paired_run_comparison` AS
 WITH normalized_results AS (
   SELECT

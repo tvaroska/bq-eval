@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
 
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.engine.ports import QueryRunner, WarehouseEvalBackend
@@ -21,10 +19,6 @@ from bq_eval.finops.contract.capacity_export import (
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
 from bq_eval.finops.engine.regional_capacity_export import build_capacity_export
 
-if TYPE_CHECKING:
-    from bq_eval.demo.contract.results import ScenarioCorpusBundle
-    from bq_eval.demo.pipeline import CorpusChoice
-
 _BURST_SELECT_COLS = (
     "minute_utc, runtime_pool_id, trace_owner_app_id, risk_tier, window_sec, "
     "weighted_burndown_units, committed_capacity_units, peak_burst_ratio, "
@@ -33,6 +27,10 @@ _BURST_SELECT_COLS = (
 )
 
 _Rows = Sequence[Mapping[str, object]]
+OfflineCapacityLoader = Callable[
+    [str, Path | None, int, float | None, float | None],
+    dict[str, object],
+]
 
 
 def register_capacity_export_subparser(
@@ -126,27 +124,6 @@ def register_capacity_export_subparser(
     )
 
 
-def _load_corpus_bundle(corpus: CorpusChoice, scenario_file: Path | None) -> ScenarioCorpusBundle:
-    from bq_eval.demo.pipeline import (
-        build_golden_4app_bundle,
-        build_retail_2app_bundle,
-        load_m2_live_bundle,
-        load_scenario_bundle,
-    )
-
-    if scenario_file is not None:
-        return load_scenario_bundle(scenario_file)
-    if corpus == "retail-2app":
-        return build_retail_2app_bundle()
-    if corpus == "golden-4app":
-        return build_golden_4app_bundle()
-    if corpus == "m2-live":
-        return load_m2_live_bundle()
-    raise ValueError(
-        f"Unsupported corpus '{corpus}'. Expected m2-live, golden-4app, or retail-2app."
-    )
-
-
 def _as_dicts(rows: _Rows) -> list[dict[str, object]]:
     return [dict(r) for r in rows]
 
@@ -154,36 +131,6 @@ def _as_dicts(rows: _Rows) -> list[dict[str, object]]:
 def _optional_float(args: argparse.Namespace, name: str) -> float | None:
     raw = getattr(args, name, None)
     return None if raw is None else float(raw)
-
-
-def _query_offline_sections(bundle: ScenarioCorpusBundle) -> tuple[_Rows, _Rows, _Rows]:
-    from bq_eval.runner.contract.spec import RunnerConfig
-    from bq_eval.runner.engine.eval_adapter import (
-        open_silver_gold_runner,
-        populate_runner_from_spans,
-    )
-
-    max_end = max(s.end_time.astimezone(UTC) for s in bundle.spans)
-    now_dt = max_end + timedelta(minutes=10)
-    cfg = RunnerConfig(
-        current_date_utc=now_dt.strftime("%Y-%m-%d"),
-        current_timestamp_utc=now_dt.isoformat(),
-        default_dataset="agent_eval",
-    )
-    with open_silver_gold_runner(cfg) as runner:
-        populate_runner_from_spans(runner, bundle.spans)
-        burst = runner.query(
-            f"SELECT {_BURST_SELECT_COLS} FROM `silver_open.burst_metrics_1m` "  # noqa: S608
-            "ORDER BY minute_utc, runtime_pool_id"
-        ).rows
-        gov = runner.query(
-            "SELECT * FROM `agent_eval.v_app_risk_governance` ORDER BY source_region, apphub_application_id"
-        ).rows
-        lob = runner.query(
-            "SELECT * FROM `agent_eval.v_lob_model_lifecycle_export` "
-            "ORDER BY source_region, business_unit, apphub_application_id, model_name"
-        ).rows
-    return burst, gov, lob
 
 
 @dataclass(frozen=True)
@@ -231,46 +178,22 @@ def _capacity_request_from_args(args: argparse.Namespace) -> _CapacityExportRequ
     )
 
 
-def _load_offline_rows(req: _CapacityExportRequest) -> dict[str, object]:
-    try:
-        from bq_eval.runner.engine.eval_adapter import OfflineEvalBackend
-
-        bundle = _load_corpus_bundle(cast("CorpusChoice", req.corpus), req.scenario_file)
-        hourly_rows = hourly_burndown_rows(OfflineEvalBackend(), bundle.spans)
-        burst, gov, lob = _query_offline_sections(bundle)
-    except ModuleNotFoundError as exc:
-        if exc.name and exc.name.split(".", 1)[0] == "sqlglot":
-            raise ValueError(
-                f"'capacity-export' offline corpus mode requires the optional 'demo' extra "
-                f"(missing '{exc.name}'); pass --project-id to query BigQuery or install "
-                "`pip install 'bq-eval[demo]'`."
-            ) from exc
-        raise
-    return {
-        "corpus_id": bundle.corpus_id,
-        "hourly_rows": hourly_rows,
-        "burst_rows": _as_dicts(burst),
-        "governance_rows": _as_dicts(gov),
-        "lifecycle_rows": _as_dicts(lob),
-        "cost_centers": [
-            {"apphub_application_id": app_id, "cost_center": cost_center}
-            for app_id, cost_center in bundle.app_cost_centers.items()
-            if app_id and cost_center
-        ],
-        "reservation": {
-            "provisioned_gsus": req.provisioned_gsus,
-            "reserved_pt_fixed_cost_usd": (
-                bundle.reserved_pt_fixed_cost_usd
-                if req.reserved_fixed_cost_usd is None
-                else req.reserved_fixed_cost_usd
-            ),
-            "reserved_pt_capacity_tokens": (
-                bundle.reserved_pt_capacity_tokens
-                if req.reserved_pt_capacity_tokens is None
-                else req.reserved_pt_capacity_tokens
-            ),
-        },
-    }
+def _load_offline_rows(
+    req: _CapacityExportRequest,
+    offline_loader: OfflineCapacityLoader | None,
+) -> dict[str, object]:
+    if offline_loader is None:
+        raise ValueError(
+            "'capacity-export' offline corpus mode requires the optional 'demo' extra; "
+            "pass --project-id to query BigQuery or install `pip install 'bq-eval[demo]'`."
+        )
+    return offline_loader(
+        req.corpus,
+        req.scenario_file,
+        req.provisioned_gsus,
+        req.reserved_fixed_cost_usd,
+        req.reserved_pt_capacity_tokens,
+    )
 
 
 def _query_warehouse_sections(
@@ -364,18 +287,20 @@ def build_capacity_export_envelope(
     args: argparse.Namespace,
     *,
     query_runner: QueryRunner | None = None,
+    offline_loader: OfflineCapacityLoader | None = None,
 ) -> CapacityExportEnvelope:
-    """Load rows from BigQuery (`--project-id`) or an offline corpus and build the v1.3 export.
+    """Load rows from BigQuery (`--project-id`) or an injected offline loader and build the v1.3 export.
 
-    In: parsed `capacity-export` arguments and, for tests, a query runner to use in place of
-    the `bq` command. Out: the typed envelope from `build_capacity_export`. Fails with
-    `ValueError` when rows do not fit their contract or the engine refuses the inputs.
+    In: parsed `capacity-export` arguments, an optional BigQuery query runner for tests, and an
+    optional offline demo loader injected by the CLI entrypoint when `--project-id` is omitted.
+    Out: the typed envelope from `build_capacity_export`. Fails with `ValueError` when rows do not
+    fit their contract or the engine refuses the inputs.
     """
     req = _capacity_request_from_args(args)
     loaded = (
         _load_warehouse_rows(req, req.deploy_settings, query_runner)
         if req.deploy_settings is not None
-        else _load_offline_rows(req)
+        else _load_offline_rows(req, offline_loader)
     )
     return build_capacity_export(
         CapacityExportInputs.model_validate(
@@ -389,8 +314,12 @@ def build_capacity_export_envelope(
     )
 
 
-def run_capacity_export_command(args: argparse.Namespace) -> int:
+def run_capacity_export_command(
+    args: argparse.Namespace,
+    *,
+    offline_loader: OfflineCapacityLoader | None = None,
+) -> int:
     """Run `bq-eval capacity-export` and print deterministic schema v1.3 JSON."""
-    envelope = build_capacity_export_envelope(args)
+    envelope = build_capacity_export_envelope(args, offline_loader=offline_loader)
     print(json.dumps(envelope.model_dump(mode="json"), indent=2, sort_keys=True))
     return 0

@@ -31,6 +31,7 @@ latest_run AS (
     run_id AS last_staging_run_id,
     run_status AS last_staging_status,
     refusal_reason AS last_refusal_reason,
+    COALESCE(sanitized_value_count, 0) AS last_sanitized_value_count,
     staged_at AS last_staging_at
   FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
   QUALIFY ROW_NUMBER() OVER (PARTITION BY source_region ORDER BY staged_at DESC, run_id DESC) = 1
@@ -40,7 +41,8 @@ run_counts AS (
     source_region,
     COUNT(*) AS total_staging_runs,
     COUNTIF(run_status = 'SUCCEEDED') AS succeeded_staging_runs,
-    COUNTIF(run_status = 'REFUSED') AS refused_staging_runs
+    COUNTIF(run_status = 'REFUSED') AS refused_staging_runs,
+    SUM(COALESCE(sanitized_value_count, 0)) AS total_sanitized_values
   FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
   WHERE staged_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
   GROUP BY 1
@@ -75,6 +77,8 @@ SELECT
   COALESCE(rc.succeeded_staging_runs, 0) AS succeeded_staging_runs,
   COALESCE(rc.refused_staging_runs, 0) AS refused_staging_runs,
   COALESCE(tc.tombstone_count, 0) AS tombstone_count,
+  COALESCE(lr.last_sanitized_value_count, 0) AS last_sanitized_value_count,
+  COALESCE(rc.total_sanitized_values, 0) AS total_sanitized_values,
   TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), COALESCE(b.last_transferred_at, lr.last_staging_at), MINUTE) AS staleness_minutes,
   CASE
     -- Refusal names what to fix so it beats stalled; stalled must never hide behind degraded or healthy.

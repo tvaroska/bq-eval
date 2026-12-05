@@ -68,7 +68,7 @@ def coerce_nested(value: object, *, path: tuple[str, ...] = ()) -> object:
     return value
 
 
-def coerce_cell(col: str, value: object) -> SqliteValue:
+def _coerce_cell(col: str, value: object) -> SqliteValue:
     """Coerce a single fixture row cell value into a SQLite-compatible scalar."""
     result: SqliteValue
     if value is None:
@@ -91,7 +91,7 @@ def coerce_cell(col: str, value: object) -> SqliteValue:
     return result
 
 
-def infer_column_type(col: str, values: Sequence[SqliteValue]) -> str:
+def _infer_column_type(col: str, values: Sequence[SqliteValue]) -> str:
     """Infer SQLite column affinity (`INTEGER`, `REAL`, `TEXT`, or `BLOB`) from coerced values."""
     if col in TRACE_INTEGER_COLUMNS:
         return "INTEGER"
@@ -108,7 +108,7 @@ def infer_column_type(col: str, values: Sequence[SqliteValue]) -> str:
     return "TEXT"
 
 
-def build_create_table_sql(table_name: str, col_types: Sequence[tuple[str, str]]) -> str:
+def _build_create_table_sql(table_name: str, col_types: Sequence[tuple[str, str]]) -> str:
     """Build a SQLite `CREATE TABLE IF NOT EXISTS` DDL statement from `(col, type)` pairs."""
     col_defs = [
         exp.ColumnDef(
@@ -128,7 +128,7 @@ def build_create_table_sql(table_name: str, col_types: Sequence[tuple[str, str]]
     return stmt.sql(dialect="sqlite")
 
 
-def build_insert_sql(table_name: str, columns: Sequence[str]) -> str:
+def _build_insert_sql(table_name: str, columns: Sequence[str]) -> str:
     """Build a parameterized SQLite `INSERT INTO ... VALUES (?, ...)` statement."""
     stmt = exp.Insert(
         this=exp.Schema(
@@ -142,14 +142,14 @@ def build_insert_sql(table_name: str, columns: Sequence[str]) -> str:
     return stmt.sql(dialect="sqlite")
 
 
-def build_drop_sql(kind: str, name: str) -> str:
+def _build_drop_sql(kind: str, name: str) -> str:
     """Build a validated SQLite `DROP TABLE|VIEW IF EXISTS <name>` statement."""
     if kind not in {"TABLE", "VIEW"} or not SAFE_COL_RE.fullmatch(name):
         raise ValueError(f"Invalid DROP target: {kind!r} {name!r}")
     return sqlglot.parse_one(f"DROP {kind} IF EXISTS {name}", read="sqlite").sql(dialect="sqlite")
 
 
-def build_delete_sql(table_name: str) -> str:
+def _build_delete_sql(table_name: str) -> str:
     """Build a validated SQLite `DELETE FROM <table_name>` statement."""
     if not SAFE_COL_RE.fullmatch(table_name):
         raise ValueError(f"Invalid DELETE target: {table_name!r}")
@@ -214,17 +214,17 @@ def _prepare_sqlite_table(
 ) -> None:
     sqlite_name = target.sqlite_name
     if not target.append or sqlite_name not in table_columns:
-        conn.execute(build_drop_sql("TABLE", sqlite_name))
+        conn.execute(_build_drop_sql("TABLE", sqlite_name))
         col_types = [
-            (col, infer_column_type(col, [r[idx] for r in coerced_rows]))
+            (col, _infer_column_type(col, [r[idx] for r in coerced_rows]))
             for idx, col in enumerate(ordered_cols)
         ]
-        conn.execute(build_create_table_sql(sqlite_name, col_types))
+        conn.execute(_build_create_table_sql(sqlite_name, col_types))
     else:
         existing = set(table_columns[sqlite_name])
         for idx, col in enumerate(ordered_cols):
             if col not in existing:
-                col_type = infer_column_type(col, [r[idx] for r in coerced_rows])
+                col_type = _infer_column_type(col, [r[idx] for r in coerced_rows])
                 alter_sql = exp.Alter(
                     this=exp.Table(this=exp.to_identifier(sqlite_name, quoted=False)),
                     kind="TABLE",
@@ -255,16 +255,16 @@ def load_rows_into_sqlite(
     if not rows:
         if not target.append and sqlite_name in table_columns:
             if sqlite_name in ddl_table_columns:
-                conn.execute(build_delete_sql(sqlite_name))
+                conn.execute(_build_delete_sql(sqlite_name))
                 conn.commit()
             else:
-                conn.execute(build_drop_sql("TABLE", sqlite_name))
+                conn.execute(_build_drop_sql("TABLE", sqlite_name))
                 conn.commit()
                 table_columns.pop(sqlite_name, None)
         if target.extra_columns and sqlite_name not in table_columns:
             valid_cols = [c for c in target.extra_columns if SAFE_COL_RE.fullmatch(c)]
-            col_types = [(col, infer_column_type(col, ())) for col in valid_cols]
-            conn.execute(build_create_table_sql(sqlite_name, col_types))
+            col_types = [(col, _infer_column_type(col, ())) for col in valid_cols]
+            conn.execute(_build_create_table_sql(sqlite_name, col_types))
             conn.commit()
             table_columns[sqlite_name] = tuple(valid_cols)
         return FixtureTableLoadResult(
@@ -276,10 +276,10 @@ def load_rows_into_sqlite(
 
     ordered_cols = _collect_load_columns(table_columns, ddl_table_columns, target, rows)
     coerced_rows: list[tuple[SqliteValue, ...]] = [
-        tuple(coerce_cell(col, row.get(col)) for col in ordered_cols) for row in rows
+        tuple(_coerce_cell(col, row.get(col)) for col in ordered_cols) for row in rows
     ]
     _prepare_sqlite_table(conn, table_columns, target, ordered_cols, coerced_rows)
-    insert_sql = build_insert_sql(sqlite_name, ordered_cols)
+    insert_sql = _build_insert_sql(sqlite_name, ordered_cols)
     conn.executemany(insert_sql, coerced_rows)
     for idx_col in INDEXED_JOIN_COLS:
         if idx_col in ordered_cols:

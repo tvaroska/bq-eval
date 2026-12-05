@@ -142,6 +142,7 @@ class _FakeCloudCli:
                 "gold_handoff_staging_runs" in sql,
                 [{"source_region": "us-central1", "run_status": "SUCCEEDED"}],
             ),
+            ("COUNTIF(" in sql and "AS row_count" in sql, [{"row_count": "0"}]),
             ("COUNT(" in sql and "AS row_count" in sql, [{"row_count": "3"}]),
             (
                 "workflow_events_app" in sql,
@@ -408,6 +409,26 @@ def test_fake_cli_happy_path_deploy_grants_impersonation_negative_checks_and_tea
     health_rec = next(r for r in parity if r["view_name"] == "v_hub_handoff_health")
     assert health_rec["status"] == "plan_error"
     assert health_rec["error_class"] == "PlanError"
+
+    staged_parity = receipt["staged_summary_parity"]
+    assert isinstance(staged_parity, Mapping)
+    assert (
+        staged_parity["view_name"]
+        == "v_agent_eval_and_finops_summary__vs__v_staged_agent_eval_and_finops_summary"
+    )
+    assert staged_parity["status"] == "equal"
+
+    probes = receipt["probes"]
+    assert isinstance(probes, Mapping)
+    for key in (
+        "regional_live_outcome_rollup",
+        "regional_live_outcomes",
+        "regional_live_skill_lineage_roi",
+        "step3_uncalibrated_null_check",
+        "hub_health_sanitization_check",
+    ):
+        assert probes[key]["ok"] is True
+    assert probes["step3_uncalibrated_null_check"]["row_count"] == 0
 
 
 @pytest.mark.unit
@@ -676,6 +697,13 @@ def test_offline_rehearsal_steps_2_to_9_end_to_end(tmp_path: Path) -> None:
     assert receipt["probes"]["events_open_3level"]["ok"] is True  # type: ignore[index]
     assert receipt["probes"]["rule_gate_chain"]["ok"] is True  # type: ignore[index]
     assert receipt["probes"]["timestamp_tvf_column"]["ok"] is True  # type: ignore[index]
+    assert receipt["probes"]["regional_live_outcome_rollup"]["ok"] is True  # type: ignore[index]
+    assert receipt["probes"]["regional_live_outcomes"]["ok"] is True  # type: ignore[index]
+    assert receipt["probes"]["regional_live_skill_lineage_roi"]["ok"] is True  # type: ignore[index]
+    assert receipt["probes"]["step3_uncalibrated_null_check"]["ok"] is True  # type: ignore[index]
+    assert receipt["probes"]["step3_uncalibrated_null_check"]["row_count"] == 0  # type: ignore[index]
+    assert receipt["probes"]["hub_health_sanitization_check"]["ok"] is True  # type: ignore[index]
+    assert receipt["staged_summary_parity"]["status"] == "equal"  # type: ignore[index]
     assert receipt["staging"]["run_log_count"] >= 1  # type: ignore[index]
     assert receipt["free_text_audit"]["region_restricted_present"] is True  # type: ignore[index]
     assert receipt["free_text_audit"]["any_hub_leak"] is False  # type: ignore[index]

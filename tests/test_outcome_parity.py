@@ -9,11 +9,11 @@ from typing import Any, Literal
 
 import pytest
 
-from bq_eval.cli.capacity_cmd import _load_corpus_bundle
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import FinOpsTrafficType, GenAISpanKind, OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.core.engine.cost import compute_span_cost_usd
+from bq_eval.demo.capacity_offline import load_corpus_bundle as _load_corpus_bundle
 from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import (

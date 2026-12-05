@@ -32,6 +32,9 @@ BEGIN
   CREATE OR REPLACE TEMP TABLE _tmp_open_bq_jobs AS
   SELECT * FROM `agent_eval.gold_source_handoff_bq_query_jobs`(v_active_from, p_to_time);
 
+  CREATE OR REPLACE TEMP TABLE _tmp_open_burst AS
+  SELECT * FROM `agent_eval.gold_source_handoff_burst_metrics_1m`(v_active_from, p_to_time);
+
   BEGIN TRANSACTION;
     DELETE FROM `agent_eval.gold_staged_open_waterfall`
     WHERE start_time >= p_from_time
@@ -244,7 +247,7 @@ BEGIN
       committed_capacity_units, peak_burst_ratio, pt_requests, priority_spillover_requests,
       standard_spillover_requests, involuntary_spillover_requests, http_429_count,
       gateway_failover_count, caller_retry_count, v_now AS staged_at
-    FROM `agent_eval.gold_source_handoff_burst_metrics_1m`(v_active_from, p_to_time);
+    FROM _tmp_open_burst;
 
     DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_sme_labels`
     WHERE source_region = '${SOURCE_REGION}';
@@ -345,6 +348,41 @@ BEGIN
       invokable_status, zdr_allowed, lifecycle_tier, eol_date, deprecation_notice_days,
       migration_target_model, min_cache_tokens, effective_from, effective_to, v_now AS staged_at
     FROM `agent_eval.v_source_handoff_allowed_models`;
+
+    DELETE FROM `agent_eval.gold_open_staging_sanitization`
+    WHERE window_from_time = p_from_time AND window_to_time = p_to_time;
+
+    INSERT INTO `agent_eval.gold_open_staging_sanitization` (
+      window_from_time, window_to_time, sanitized_value_count, staged_at
+    )
+    SELECT
+      p_from_time AS window_from_time,
+      p_to_time AS window_to_time,
+      COALESCE((SELECT SUM(sanitized_cnt) FROM _tmp_open_waterfall), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM _tmp_open_req_rec), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM _tmp_open_nudges), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM _tmp_open_verdicts), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM _tmp_open_bq_jobs), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM _tmp_open_burst), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_sme_labels`), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_workload_thresholds`), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_app_registry`), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_capacity_pools`), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_capacity_allocations`), 0)
+        + COALESCE((
+          SELECT COUNTIF(REGEXP_CONTAINS(pricing_mode, r'[^A-Za-z0-9_.:-]') OR LENGTH(pricing_mode) > 64)
+          FROM `agent_eval.v_regional_bq_query_jobs`
+          WHERE created_at >= v_active_from AND created_at < p_to_time
+        ), 0)
+        + COALESCE((
+          SELECT
+            COUNTIF(REGEXP_CONTAINS(judge_model, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(judge_model) > 128)
+            + COUNTIF(REGEXP_CONTAINS(sampling_stratum, r'[^A-Za-z0-9_.:-]') OR LENGTH(sampling_stratum) > 64)
+          FROM `agent_eval.v_eval_verdicts_text_free`
+          WHERE evaluated_at >= v_active_from AND evaluated_at < p_to_time
+        ), 0)
+        AS sanitized_value_count,
+      v_now AS staged_at;
   COMMIT TRANSACTION;
 END;
 
@@ -358,6 +396,7 @@ WITH latest_run AS (
     refusal_reason AS last_refusal_reason,
     window_from_time AS last_window_from_time,
     window_to_time AS last_window_to_time,
+    COALESCE(sanitized_value_count, 0) AS last_sanitized_value_count,
     staged_at AS last_staging_at
   FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
   QUALIFY ROW_NUMBER() OVER (PARTITION BY source_region ORDER BY staged_at DESC, run_id DESC) = 1
@@ -367,7 +406,8 @@ run_counts AS (
     source_region,
     COUNT(*) AS total_staging_runs,
     COUNTIF(run_status = 'SUCCEEDED') AS succeeded_staging_runs,
-    COUNTIF(run_status = 'REFUSED') AS refused_staging_runs
+    COUNTIF(run_status = 'REFUSED') AS refused_staging_runs,
+    SUM(COALESCE(sanitized_value_count, 0)) AS total_sanitized_values
   FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs`
   WHERE staged_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
   GROUP BY 1
@@ -397,6 +437,8 @@ SELECT
   COALESCE(rc.succeeded_staging_runs, 0) AS succeeded_staging_runs,
   COALESCE(rc.refused_staging_runs, 0) AS refused_staging_runs,
   COALESCE(tc.tombstone_count, 0) AS tombstone_count,
+  COALESCE(lr.last_sanitized_value_count, 0) AS last_sanitized_value_count,
+  COALESCE(rc.total_sanitized_values, 0) AS total_sanitized_values,
   TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), lr.last_staging_at, MINUTE) AS staging_staleness_minutes,
   -- Surface refused or stalled regional staging locally before Hub hand-off views go stale (`ADR-056`, `ADR-061`).
   CASE

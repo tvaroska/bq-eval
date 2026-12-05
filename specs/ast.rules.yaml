@@ -541,6 +541,7 @@ files:
   - "**/bq_eval/cli/__init__.py"
   - "**/bq_eval/cli/__main__.py"
   - "**/bq_eval/cli/bootstrap_cmd.py"
+  - "**/bq_eval/cli/capacity_cmd.py"
   - "**/bq_eval/cli/transfer_cmd.py"
   - "**/bq_eval/cli/sme_cmd.py"
   - "**/bq_eval/cli/sme_io.py"

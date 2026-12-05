@@ -331,6 +331,40 @@ def test_model_past_end_of_life_at_the_call_is_denied(
     }
 
 
+@pytest.mark.sql_runner
+def test_newer_deny_overrides_older_open_allow_and_same_timestamp_tie_fails_closed(
+    allowlist_runner: OfflineSqlRunner,
+) -> None:
+    """Newest rule wins on the same scope, and DENY beats ALLOW on an exact same-timestamp tie."""
+    newer_deny = _gate_rows(
+        allowlist_runner,
+        [
+            _rule(FLASH, effective_from="2026-01-01T00:00:00+00:00", is_allowed=True),
+            _rule(FLASH, effective_from="2026-11-21T11:00:00+00:00", is_allowed=False),
+            _rule(ARGON, effective_from="2026-01-01T00:00:00+00:00", is_allowed=True),
+        ],
+    )
+    assert _results(newer_deny) == {
+        FLASH_AT_1030: PASSED,
+        FLASH_AT_1130: DENIED,
+        ARGON_AT_1130: PASSED,
+    }
+
+    same_ts_tie = _gate_rows(
+        allowlist_runner,
+        [
+            _rule(FLASH, effective_from="2026-01-01T00:00:00+00:00", is_allowed=True),
+            _rule(FLASH, effective_from="2026-01-01T00:00:00+00:00", is_allowed=False),
+            _rule(ARGON, effective_from="2026-01-01T00:00:00+00:00", is_allowed=True),
+        ],
+    )
+    assert _results(same_ts_tie) == {
+        FLASH_AT_1030: DENIED,
+        FLASH_AT_1130: DENIED,
+        ARGON_AT_1130: PASSED,
+    }
+
+
 ROOT_AT = "2026-11-21T11:00:00+00:00"
 CALL_AT = "2026-11-21T11:00:01+00:00"
 TOOL_AT = "2026-11-21T11:00:02+00:00"

@@ -107,6 +107,16 @@ OPTIONS (
   description = 'Zero-JSON scheduled Open-SA hourly burndown KPI staging (Query Cache & BI Engine eligible).'
 );
 
+CREATE TABLE IF NOT EXISTS `agent_eval.gold_open_staging_sanitization` (
+  window_from_time TIMESTAMP NOT NULL,
+  window_to_time TIMESTAMP NOT NULL,
+  sanitized_value_count INT64 NOT NULL,
+  staged_at TIMESTAMP NOT NULL
+)
+OPTIONS (
+  description = 'Per-window count of string values replaced, digested, blanked, or dropped by open staging.'
+);
+
 CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_waterfall`(
   from_time TIMESTAMP,
   to_time TIMESTAMP
@@ -116,7 +126,8 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_waterfall`
     IF(REGEXP_CONTAINS(span_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(span_id) > 64, TO_HEX(SHA256(span_id)), span_id) AS span_id,
     IF(REGEXP_CONTAINS(parent_span_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(parent_span_id) > 64, TO_HEX(SHA256(parent_span_id)), parent_span_id) AS parent_span_id,
     IF(REGEXP_CONTAINS(span_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(span_name) > 128, NULL, span_name) AS span_name,
-    apphub_application_id, business_unit, cost_center,
+    IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+    business_unit, cost_center,
     IF(REGEXP_CONTAINS(service_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(service_name) > 128, NULL, service_name) AS service_name,
     IF(REGEXP_CONTAINS(agent_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(agent_name) > 128, NULL, agent_name) AS agent_name,
     IF(REGEXP_CONTAINS(otel_span_kind, r'[^A-Za-z0-9_.:-]') OR LENGTH(otel_span_kind) > 64, NULL, otel_span_kind) AS otel_span_kind,
@@ -146,7 +157,33 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_waterfall`
     IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, TO_HEX(SHA256(runtime_pool_id)), runtime_pool_id) AS runtime_pool_id,
     IF(REGEXP_CONTAINS(tier_source, r'[^A-Za-z0-9_.:-]') OR LENGTH(tier_source) > 64, NULL, tier_source) AS tier_source,
     thought_signature_present,
-    IF(REGEXP_CONTAINS(tool_definitions_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(tool_definitions_sha256) > 64, TO_HEX(SHA256(tool_definitions_sha256)), tool_definitions_sha256) AS tool_definitions_sha256
+    IF(REGEXP_CONTAINS(tool_definitions_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(tool_definitions_sha256) > 64, TO_HEX(SHA256(tool_definitions_sha256)), tool_definitions_sha256) AS tool_definitions_sha256,
+    IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(span_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(span_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(parent_span_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(parent_span_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(span_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(span_name) > 128, 1, 0)
+      + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(service_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(service_name) > 128, 1, 0)
+      + IF(REGEXP_CONTAINS(agent_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(agent_name) > 128, 1, 0)
+      + IF(REGEXP_CONTAINS(otel_span_kind, r'[^A-Za-z0-9_.:-]') OR LENGTH(otel_span_kind) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(model_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(model_name) > 128, 1, 0)
+      + IF(REGEXP_CONTAINS(provider, r'[^A-Za-z0-9_.:-]') OR LENGTH(provider) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(tool_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(tool_name) > 128, 1, 0)
+      + IF(REGEXP_CONTAINS(tool_call_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(tool_call_status) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(finops_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(finops_traffic_type) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(serving_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(serving_traffic_type) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(request_type_header, r'[^A-Za-z0-9_.:-]') OR LENGTH(request_type_header) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(outcome_owner, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_owner) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(source_mode, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(source_mode) > 128, 1, 0)
+      + IF(REGEXP_CONTAINS(skill_id, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(skill_id) > 128, 1, 0)
+      + IF(REGEXP_CONTAINS(skill_version, r'[^A-Za-z0-9_.:-]') OR LENGTH(skill_version) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(session_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(session_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(pool_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(tier_source, r'[^A-Za-z0-9_.:-]') OR LENGTH(tier_source) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(tool_definitions_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(tool_definitions_sha256) > 64, 1, 0)
+      AS sanitized_cnt
   FROM `agent_eval.gold_trace_waterfall`(from_time, to_time)
 );
 
@@ -158,8 +195,8 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_kpi`(
   SELECT
     TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
     FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', TIMESTAMP_TRUNC(w.start_time, HOUR)) AS timestamp,
-    w.apphub_application_id,
-    w.apphub_application_id AS tenant,
+    IF(REGEXP_CONTAINS(w.apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(w.apphub_application_id) > 64, TO_HEX(SHA256(w.apphub_application_id)), w.apphub_application_id) AS apphub_application_id,
+    IF(REGEXP_CONTAINS(w.apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(w.apphub_application_id) > 64, TO_HEX(SHA256(w.apphub_application_id)), w.apphub_application_id) AS tenant,
     w.model_name,
     w.model_name AS model,
     w.finops_traffic_type,
@@ -191,7 +228,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_kpi`(
     AND NOT (REGEXP_CONTAINS(w.model_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(w.model_name) > 128)
     AND NOT COALESCE(REGEXP_CONTAINS(w.finops_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(w.finops_traffic_type) > 64, FALSE)
     AND NOT COALESCE(REGEXP_CONTAINS(w.serving_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(w.serving_traffic_type) > 64, FALSE)
-  GROUP BY usage_hour, timestamp, w.apphub_application_id, w.model_name, w.finops_traffic_type, w.serving_traffic_type
+  GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
 );
 
 CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_request_reconciliation`(
@@ -199,10 +236,13 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_request_reconci
   to_time TIMESTAMP
 ) AS (
   SELECT
-    usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count,
+    usage_hour,
+    IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+    model_name, otel_span_count, server_request_count,
     caller_retry_count, gateway_failover_attempts, inferred_ambiguous_count, otel_429_count,
     server_429_count, otel_total_tokens, server_total_tokens, token_drift_pct,
-    pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count, reconciliation_status
+    pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count, reconciliation_status,
+    IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0) AS sanitized_cnt
   FROM `agent_eval.gold_inference_request_reconciliation`(from_time, to_time)
   WHERE NOT (REGEXP_CONTAINS(model_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(model_name) > 128)
 );
@@ -213,11 +253,16 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_nudge_events`(
 ) AS (
   SELECT
     IF(REGEXP_CONTAINS(event_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(event_id) > 64, TO_HEX(SHA256(event_id)), event_id) AS event_id,
-    trace_owner_app_id,
+    IF(REGEXP_CONTAINS(trace_owner_app_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_owner_app_id) > 64, TO_HEX(SHA256(trace_owner_app_id)), trace_owner_app_id) AS trace_owner_app_id,
     IF(REGEXP_CONTAINS(nudge_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(nudge_id) > 64, TO_HEX(SHA256(nudge_id)), nudge_id) AS nudge_id,
     event_type,
     IF(REGEXP_CONTAINS(feedback_reason, r'[^A-Za-z0-9_.:-]') OR LENGTH(feedback_reason) > 64, NULL, feedback_reason) AS feedback_reason,
-    event_time
+    event_time,
+    IF(REGEXP_CONTAINS(event_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(event_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(trace_owner_app_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_owner_app_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(nudge_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(nudge_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(feedback_reason, r'[^A-Za-z0-9_.:-]') OR LENGTH(feedback_reason) > 64, 1, 0)
+      AS sanitized_cnt
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(from_time, to_time)
   WHERE nudge_id IS NOT NULL
     AND NOT (REGEXP_CONTAINS(event_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(event_type) > 64)
@@ -232,18 +277,47 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_eval_verdicts`(
     IF(REGEXP_CONTAINS(eval_run_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(eval_run_id) > 64, TO_HEX(SHA256(eval_run_id)), eval_run_id) AS eval_run_id,
     IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, TO_HEX(SHA256(trace_id)), trace_id) AS trace_id,
     IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS outcome_id,
-    apphub_application_id, rubric_id, rubric_version,
-    judge_model, judge_model_snapshot_id, judge_prompt_sha256, seed, sampling_stratum, rule0_pass,
-    ordinal_score, binary_pass, judge_status, judge_input_tokens, judge_output_tokens,
-    judge_thinking_tokens,
+    IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+    IF(REGEXP_CONTAINS(rubric_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(rubric_id) > 64, TO_HEX(SHA256(rubric_id)), rubric_id) AS rubric_id,
+    IF(REGEXP_CONTAINS(rubric_version, r'[^A-Za-z0-9_.:-]') OR LENGTH(rubric_version) > 64, NULL, rubric_version) AS rubric_version,
+    judge_model,
+    IF(REGEXP_CONTAINS(judge_model_snapshot_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(judge_model_snapshot_id) > 64, TO_HEX(SHA256(judge_model_snapshot_id)), judge_model_snapshot_id) AS judge_model_snapshot_id,
+    IF(REGEXP_CONTAINS(judge_prompt_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(judge_prompt_sha256) > 64, TO_HEX(SHA256(judge_prompt_sha256)), judge_prompt_sha256) AS judge_prompt_sha256,
+    seed, sampling_stratum, rule0_pass, ordinal_score, binary_pass,
+    IF(REGEXP_CONTAINS(judge_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(judge_status) > 64, NULL, judge_status) AS judge_status,
+    judge_input_tokens, judge_output_tokens, judge_thinking_tokens,
     IF(REGEXP_CONTAINS(case_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(case_id) > 64, TO_HEX(SHA256(case_id)), case_id) AS case_id,
     IF(REGEXP_CONTAINS(shadow_of_trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(shadow_of_trace_id) > 64, TO_HEX(SHA256(shadow_of_trace_id)), shadow_of_trace_id) AS shadow_of_trace_id,
     IF(REGEXP_CONTAINS(experiment_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(experiment_id) > 64, TO_HEX(SHA256(experiment_id)), experiment_id) AS experiment_id,
     IF(REGEXP_CONTAINS(variant_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(variant_id) > 64, TO_HEX(SHA256(variant_id)), variant_id) AS variant_id,
     IF(REGEXP_CONTAINS(eval_split, r'[^A-Za-z0-9_.:-]') OR LENGTH(eval_split) > 64, NULL, eval_split) AS eval_split,
-    policy_sha256, amended_clause_ids, target_clause_id, is_synthetic, evaluated_at
+    IF(REGEXP_CONTAINS(policy_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(policy_sha256) > 64, TO_HEX(SHA256(policy_sha256)), policy_sha256) AS policy_sha256,
+    IF(REGEXP_CONTAINS(amended_clause_ids, r'[^A-Za-z0-9_.:,-]') OR LENGTH(amended_clause_ids) > 256, NULL, amended_clause_ids) AS amended_clause_ids,
+    IF(REGEXP_CONTAINS(target_clause_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(target_clause_id) > 64, TO_HEX(SHA256(target_clause_id)), target_clause_id) AS target_clause_id,
+    is_synthetic, evaluated_at,
+    IF(REGEXP_CONTAINS(eval_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(eval_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(eval_run_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(eval_run_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(rubric_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(rubric_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(rubric_version, r'[^A-Za-z0-9_.:-]') OR LENGTH(rubric_version) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(judge_model_snapshot_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(judge_model_snapshot_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(judge_prompt_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(judge_prompt_sha256) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(judge_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(judge_status) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(case_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(case_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(shadow_of_trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(shadow_of_trace_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(experiment_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(experiment_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(variant_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(variant_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(eval_split, r'[^A-Za-z0-9_.:-]') OR LENGTH(eval_split) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(policy_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(policy_sha256) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(amended_clause_ids, r'[^A-Za-z0-9_.:,-]') OR LENGTH(amended_clause_ids) > 256, 1, 0)
+      + IF(REGEXP_CONTAINS(target_clause_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(target_clause_id) > 64, 1, 0)
+      AS sanitized_cnt
   FROM `agent_eval.v_eval_verdicts_text_free`
   WHERE evaluated_at >= from_time AND evaluated_at < to_time
+    AND NOT (REGEXP_CONTAINS(judge_model, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(judge_model) > 128)
+    AND NOT (REGEXP_CONTAINS(sampling_stratum, r'[^A-Za-z0-9_.:-]') OR LENGTH(sampling_stratum) > 64)
 );
 
 CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_bq_query_jobs`(
@@ -255,9 +329,14 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_bq_query_jobs`(
     IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
     IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS outcome_id,
     total_bytes_billed, total_slot_ms, pricing_mode,
-    query_cost_usd, created_at
+    query_cost_usd, created_at,
+    IF(REGEXP_CONTAINS(job_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(job_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
+      AS sanitized_cnt
   FROM `agent_eval.v_regional_bq_query_jobs`
   WHERE created_at >= from_time AND created_at < to_time
+    AND NOT (REGEXP_CONTAINS(pricing_mode, r'[^A-Za-z0-9_.:-]') OR LENGTH(pricing_mode) > 64)
 );
 
 CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_burst_metrics_1m`(
@@ -272,7 +351,11 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_burst_metrics_1
     window_sec, weighted_burndown_units,
     committed_capacity_units, peak_burst_ratio, pt_requests, priority_spillover_requests,
     standard_spillover_requests, involuntary_spillover_requests, http_429_count,
-    gateway_failover_count, caller_retry_count
+    gateway_failover_count, caller_retry_count,
+    IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(trace_owner_app_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_owner_app_id) > 64, 1, 0)
+      + IF(REGEXP_CONTAINS(risk_tier, r'[^A-Za-z0-9_.:-]') OR LENGTH(risk_tier) > 64, 1, 0)
+      AS sanitized_cnt
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m`
   WHERE minute_utc >= from_time AND minute_utc < to_time
 );
@@ -282,39 +365,64 @@ SELECT
   label_id,
   IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, TO_HEX(SHA256(trace_id)), trace_id) AS trace_id,
   IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS outcome_id,
-  apphub_application_id, rubric_id, rubric_version, rater_id,
+  IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+  rubric_id, rubric_version, rater_id,
   rater_a_id, rater_b_id, adjudicator_id, sampling_stratum, rule0_pass, rater_a_score,
   rater_b_score, human_ordinal_score, human_pass, judge_ordinal_score, judge_pass,
   judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, validation_expiry_date,
-  labeled_at
+  labeled_at,
+  IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
+    AS sanitized_cnt
 FROM `agent_eval.sme_labels`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_workload_thresholds` AS
 SELECT
-  apphub_application_id, display_name, cost_center, sla_latency_ms, max_tool_calls,
+  IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+  display_name, cost_center, sla_latency_ms, max_tool_calls,
   max_repeated_tool_calls, monthly_budget_usd, is_external_counterparty, storage_usd_per_outcome,
   autonomy_tier, lifecycle_track_policy, funded_gsus, spillover_tier, pt_commitment_months,
-  updated_at
+  updated_at,
+  IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0) AS sanitized_cnt
 FROM `agent_eval.workload_thresholds`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_app_registry` AS
 SELECT
-  app_id, apphub_application_id, service_name, environment, owner, business_unit, risk_tier,
+  IF(REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(app_id) > 64, TO_HEX(SHA256(app_id)), app_id) AS app_id,
+  IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+  service_name, environment, owner, business_unit, risk_tier,
   payload_profile, sampling_mode, runtime_lane, mrm_model_id, validation_expiry_date,
-  effective_from, effective_to
+  effective_from, effective_to,
+  IF(REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(app_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
+    AS sanitized_cnt
 FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_capacity_pools` AS
 SELECT
-  order_id, pool_id, runtime_pool_id, cloud_provider, scope_key, model, region, committed_units,
+  order_id,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(pool_id) > 64, TO_HEX(SHA256(pool_id)), pool_id) AS pool_id,
+  IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, TO_HEX(SHA256(runtime_pool_id)), runtime_pool_id) AS runtime_pool_id,
+  cloud_provider, scope_key, model, region, committed_units,
   unit_rate, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
-  emits_traffic_type, effective_from, effective_to
+  emits_traffic_type, effective_from, effective_to,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(pool_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, 1, 0)
+    AS sanitized_cnt
 FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_capacity_allocations` AS
 SELECT
-  allocation_id, pool_id, order_id, runtime_pool_id, app_id, business_unit, cost_center,
-  funded_units, effective_from, effective_to
+  allocation_id,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(pool_id) > 64, TO_HEX(SHA256(pool_id)), pool_id) AS pool_id,
+  order_id,
+  IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, TO_HEX(SHA256(runtime_pool_id)), runtime_pool_id) AS runtime_pool_id,
+  app_id, business_unit, cost_center,
+  funded_units, effective_from, effective_to,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(pool_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, 1, 0)
+    AS sanitized_cnt
 FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_allowed_models` AS

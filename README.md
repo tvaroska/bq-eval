@@ -18,19 +18,19 @@ Copying raw prompts, tool arguments, and PII into an external SaaS duplicates se
 
 ## Built Today vs. Current Limits (`v0.7.0-rc1`)
 
-- **Two-project live BigQuery proof (`benchmarks/results/region_hub_live_receipt.json`, 2026-12-05, `sql_changed_since_live_capture: false`):** Ran `scripts/run_region_hub_live_proof.py` across two US projects (`regional-eval` `182` stmts + empty `gold-hub` `56` stmts, `0` stand-ins), verifying 3 live probes, impersonated `bq_same_location` + `gcs_bridge` transfers (`AccessDenied` on regional Gold/restricted Silver), `0` free-text leaks across `18` Hub tables, `29/29` Hub views (`13` equal, `15` Hub-only populated, `1` regional `PlanError` on unmaterialized `v_agent_eval_and_finops_summary` while Hub returned `2` rows), and auto-teardown. Prior `3a1f689` receipt (`m20_silver_gold_live_receipt.json`, V8 JS JCS `11` spec vectors + `15` edge guards) stays preserved with `sql_changed_since_live_capture: true`.
-- **Verified offline (`744` tests):** Rendered read/write-set checked across all four modes (`489` statements, `0` findings, `19` of `20` boundary mutations rejected), one SQL renderer for deploy and the `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`CI_ONLY`), low-water watermark with `STALLED`/`NEVER_STAGED` health, `63` hand-off string checks, fail-closed `is_verified`, as-of-call allow-lists, and `capacity` `v1.3` reservation splits.
+- **Two-project live BigQuery proof (`benchmarks/results/region_hub_live_receipt.json`, 2026-12-05, `sql_changed_since_live_capture: true`):** Ran `scripts/run_region_hub_live_proof.py` across two US projects (`regional-eval` `182` stmts + empty `gold-hub` `56` stmts, `0` stand-ins), verifying 3 live probes, impersonated `bq_same_location` + `gcs_bridge` transfers (`AccessDenied` on regional Gold/restricted Silver), `0` free-text leaks across `18` Hub tables, `29/29` Hub views (`13` equal, `15` Hub-only populated, `1` regional `PlanError` on unmaterialized `v_agent_eval_and_finops_summary` while Hub returned `2` rows), and auto-teardown. Prior `3a1f689` receipt (`m20_silver_gold_live_receipt.json`, V8 JS JCS `11` spec vectors + `15` edge guards) stays preserved with `sql_changed_since_live_capture: true`.
+- **Verified offline (`804` tests):** Rendered read/write-set checked across all four modes (`489` statements, `0` findings, `19` of `20` boundary mutations rejected), one SQL renderer for deploy and the `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`CI_ONLY`), low-water watermark with `STALLED`/`NEVER_STAGED` health, `90` hand-off string checks, fail-closed `is_verified`, as-of-call allow-lists, and `capacity` `v1.3` reservation splits.
 - **Disclosed limits:** `15` of `17` Silver manifest fixtures remain `SYNTHETIC_UNTIL_RECORDED`; **`0` blind dual-human SME sheets collected yet** (production fails closed until sheets import); VPC-SC, live CMEK, non-GCP spokes, and `enterprise` compaction stay open ([open questions](specs/open-questions.md)).
 
 ## Which Tests to Run
 
 - **Python / docs:** `uv run --offline --no-sync pytest -m unit -q`
 - **SQL / runner:** `uv run --offline --no-sync pytest -m "not slow" -q`
-- **Full gate:** `bash scripts/gate.sh` (lint, types, AST, all `744` tests, 14 CLI smokes)
+- **Full gate:** `bash scripts/gate.sh` (lint, types, AST, all `804` tests, 14 CLI smokes)
 
 ## Documentation
 
-- **Start here:** [Overview](design/bq-eval.md) · [Operations](design/operations.md) · [Critical rules](CRITICAL.md) · [Decisions (`ADR-001`–`ADR-072`)](DECISIONS.md)
+- **Start here:** [Overview](design/bq-eval.md) · [Operations](design/operations.md) · [Critical rules](CRITICAL.md) · [Decisions (`ADR-001`–`ADR-073`)](DECISIONS.md)
 - **Specs:** [Layers](specs/layers.md) · [Silver](specs/silver.md) · [Gold](specs/gold.md) · [Features](specs/features.md) · [Shapes](specs/shapes.md) · [Attributes](specs/attributes.md) · [Use cases](specs/use-cases.md) · [Clouds](specs/clouds.md) · [Capacity](specs/capacity.md) · [Open questions](specs/open-questions.md)
 - **Design:** [Layers](design/layers.md) · [Silver](design/silver.md) · [Gold](design/gold.md) · [Capacity](design/capacity.md) · [Clouds](design/clouds.md) · [Presets](presets/README.md) · [Examples](examples/README.md)
 

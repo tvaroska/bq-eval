@@ -314,6 +314,19 @@ def _run_judge_sql(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_capacity_export(args: argparse.Namespace) -> int:
+    if getattr(args, "project_id", None):
+        return run_capacity_export_command(args)
+    try:
+        from bq_eval.demo.capacity_offline import load_offline_capacity_rows
+    except ModuleNotFoundError as exc:
+        _raise_if_missing_optional_extra("capacity-export", "demo", exc)
+    try:
+        return run_capacity_export_command(args, offline_loader=load_offline_capacity_rows)
+    except ModuleNotFoundError as exc:
+        _raise_if_missing_optional_extra("capacity-export", "demo", exc)
+
+
 def _run_command(args: argparse.Namespace) -> int:
     handlers = {
         "demo": _run_demo,
@@ -321,7 +334,7 @@ def _run_command(args: argparse.Namespace) -> int:
         "loadgen": _run_loadgen,
         "judge-sql": _run_judge_sql,
         "bootstrap": run_bootstrap_command,
-        "capacity-export": run_capacity_export_command,
+        "capacity-export": _run_capacity_export,
         "sme-kit": run_sme_kit_command,
         "transfer-handoff": run_transfer_handoff_command,
     }

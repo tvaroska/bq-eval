@@ -7,11 +7,36 @@
 -- without being calibrated. Readers count a NULL as unknown, never as 0.
 
 CREATE OR REPLACE VIEW `agent_eval.v_hub_outcome_rollup` AS
-WITH uncalibrated_apps AS (
-  SELECT source_region, apphub_application_id
+WITH judge_calibration AS (
+  SELECT
+    source_region,
+    apphub_application_id,
+    rubric_id,
+    calibration_status,
+    judged_samples
   FROM `${OUTCOME_CALIBRATION_STATUS_RELATION}`
+),
+uncalibrated_apps AS (
+  SELECT source_region, apphub_application_id
+  FROM judge_calibration
   WHERE judged_samples > 0 AND calibration_status != 'CALIBRATED'
   GROUP BY 1, 2
+),
+verdicts_with_cal AS (
+  SELECT
+    v.source_region,
+    v.eval_id,
+    v.trace_id,
+    v.outcome_id,
+    v.binary_pass,
+    v.s2 AS is_latest_valid_verdict,
+    v.jc AS judge_cost_usd,
+    COALESCE(jc.calibration_status = 'CALIBRATED', FALSE) AS is_calibrated_verdict
+  FROM `${OUTCOME_VERDICTS_RELATION}` AS v
+  LEFT JOIN judge_calibration AS jc
+    ON v.source_region = jc.source_region
+    AND v.apphub_application_id = jc.apphub_application_id
+    AND v.rubric_id = jc.rubric_id
 ),
 window_slices AS (
   SELECT
@@ -48,19 +73,12 @@ outcome_verdicts AS (
   SELECT
     v.source_region,
     v.outcome_id,
-    LOGICAL_AND(IF(v.is_latest_valid_verdict, v.binary_pass, NULL)) AS outcome_verdicts_pass,
+    LOGICAL_AND(IF(v.is_latest_valid_verdict AND v.is_calibrated_verdict, v.binary_pass, NULL)) AS outcome_verdicts_pass,
+    COALESCE(LOGICAL_OR(v.is_latest_valid_verdict AND NOT v.is_calibrated_verdict), FALSE) AS has_uncalibrated_outcome_verdict,
     COUNTIF(v.judge_cost_usd IS NULL) AS unpriced_verdict_count,
     SUM(v.judge_cost_usd) AS verdict_cost_usd
-  FROM (
-    SELECT
-      source_region,
-      outcome_id,
-      binary_pass,
-      s2 AS is_latest_valid_verdict,
-      jc AS judge_cost_usd
-    FROM `${OUTCOME_VERDICTS_RELATION}`
-    WHERE outcome_id IS NOT NULL
-  ) AS v
+  FROM verdicts_with_cal AS v
+  WHERE v.outcome_id IS NOT NULL
   GROUP BY 1, 2
 ),
 trace_verdicts AS (
@@ -70,15 +88,22 @@ trace_verdicts AS (
     COUNT(DISTINCT trace_id) AS linked_trace_count,
     SUM(IF(is_trace_verdict AND judge_cost_usd IS NULL, 1, 0)) AS unpriced_trace_verdict_count,
     SUM(IF(is_trace_verdict, COALESCE(judge_cost_usd, 0.0) * verdict_cost_share, 0.0)) AS trace_verdict_cost_usd,
-    LOGICAL_AND(IF(is_trace_verdict AND is_latest_valid_verdict, COALESCE(binary_pass, TRUE), TRUE)) AS trace_verdicts_pass
+    LOGICAL_AND(
+      IF(is_trace_verdict AND is_latest_valid_verdict AND is_calibrated_verdict, COALESCE(binary_pass, TRUE), TRUE)
+    ) AS trace_verdicts_pass,
+    COALESCE(
+      LOGICAL_OR(is_trace_verdict AND is_latest_valid_verdict AND NOT is_calibrated_verdict),
+      FALSE
+    ) AS has_uncalibrated_trace_verdict
   FROM (
     SELECT
       ot.source_region,
       ot.outcome_id,
       ot.trace_id,
       ot.verdict_cost_share,
-      v.jc AS judge_cost_usd,
-      v.s2 AS is_latest_valid_verdict,
+      v.judge_cost_usd,
+      COALESCE(v.is_latest_valid_verdict, FALSE) AS is_latest_valid_verdict,
+      COALESCE(v.is_calibrated_verdict, FALSE) AS is_calibrated_verdict,
       v.binary_pass,
       (
         v.eval_id IS NOT NULL
@@ -88,7 +113,7 @@ trace_verdicts AS (
         )
       ) AS is_trace_verdict
     FROM `${OUTCOME_TRACES_RELATION}` AS ot
-    LEFT JOIN `${OUTCOME_VERDICTS_RELATION}` AS v
+    LEFT JOIN verdicts_with_cal AS v
       ON ot.source_region = v.source_region
       AND ot.trace_id = v.trace_id
   )
@@ -104,22 +129,19 @@ slices_with_verdicts AS (
     SUM(s.span_count) OVER (PARTITION BY s.source_region, s.outcome_id) AS outcome_span_count,
     COUNT(*) OVER (PARTITION BY s.source_region, s.outcome_id) AS outcome_slice_count,
     SUM(COALESCE(s.slice_span_judge_cost_usd, 0.0)) OVER (PARTITION BY s.source_region, s.outcome_id) AS outcome_span_judge_cost_usd,
-    -- A failed rule is known whatever the judge says, so only rule-passing outcomes go unknown.
-    IF(
-      uncalibrated_apps.apphub_application_id IS NOT NULL
-        AND MIN(IF(s.deterministic_verified, 1, 0)) OVER (PARTITION BY s.source_region, s.outcome_id) = 1,
-      CAST(NULL AS BOOL),
-      MIN(
-        IF(
-          s.deterministic_verified
-          AND COALESCE(outcome_verdicts.outcome_verdicts_pass, TRUE)
-          AND COALESCE(trace_verdicts.trace_verdicts_pass, TRUE),
-          1,
-          0
-        )
-      )
-        OVER (PARTITION BY s.source_region, s.outcome_id) = 1
-    ) AS is_verified,
+    -- Failed rules and calibrated judge failures are known FALSE; any uncalibrated/unjudged verdict fails closed to NULL.
+    CASE
+      WHEN MIN(IF(s.deterministic_verified, 1, 0)) OVER (PARTITION BY s.source_region, s.outcome_id) = 0
+        THEN FALSE
+      WHEN NOT COALESCE(outcome_verdicts.outcome_verdicts_pass, TRUE)
+        OR NOT COALESCE(trace_verdicts.trace_verdicts_pass, TRUE)
+        THEN FALSE
+      WHEN uncalibrated_apps.apphub_application_id IS NOT NULL
+        OR COALESCE(outcome_verdicts.has_uncalibrated_outcome_verdict, FALSE)
+        OR COALESCE(trace_verdicts.has_uncalibrated_trace_verdict, FALSE)
+        THEN CAST(NULL AS BOOL)
+      ELSE TRUE
+    END AS is_verified,
     COALESCE(outcome_verdicts.unpriced_verdict_count, 0)
       + COALESCE(trace_verdicts.unpriced_trace_verdict_count, 0) AS outcome_unpriced_verdict_count,
     COALESCE(outcome_verdicts.verdict_cost_usd, 0.0)

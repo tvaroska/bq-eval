@@ -267,7 +267,7 @@ def _parse_strict_bool(raw: object, *, default: bool = True) -> bool:
     raise ValueError(f"Invalid boolean flag {raw!r}; expected bool or 'true'/'false'.")
 
 
-def select_eligible_sme_cases(
+def _select_eligible_sme_cases(
     raw_rows: Sequence[Mapping[str, Any]],
     spec: SmeExportSpec,
     *,
@@ -354,7 +354,7 @@ def prepare_blind_sme_export(
         if cleaned_handbook:
             rubric_prompt = f"{rubric_prompt}\n\n{cleaned_handbook}"
 
-    eligible = select_eligible_sme_cases(raw_rows, cfg, passing_score=rubric.passing_score)
+    eligible = _select_eligible_sme_cases(raw_rows, cfg, passing_score=rubric.passing_score)
     rater_a_cases = tuple(_deterministic_order(eligible, f"{rubric_id}:rater_a"))
     rater_b_cases = tuple(_deterministic_order(eligible, f"{rubric_id}:rater_b"))
 

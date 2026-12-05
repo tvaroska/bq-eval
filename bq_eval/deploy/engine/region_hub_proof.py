@@ -113,6 +113,8 @@ def _probe_query_count(
     port: RegionHubProofPort,
     role: str,
     sql: str,
+    *,
+    expect_zero: bool = False,
 ) -> dict[str, object]:
     if port.adapter_kind == "plan":
         port.run_query("region" if role == "region" else "hub", sql)
@@ -122,7 +124,11 @@ def _probe_query_count(
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         return {"ok": False, "row_count": None, "error_class": classify_error_class(exc)}
     count_val = int(str(rows[0].get("row_count") or 0)) if rows else 0
-    return {"ok": True, "row_count": count_val, "error_class": None}
+    return {
+        "ok": (count_val == 0) if expect_zero else True,
+        "row_count": count_val,
+        "error_class": None,
+    }
 
 
 def _run_negative_access_checks(
@@ -247,6 +253,52 @@ def _compare_all_hub_views(
             )
         )
     return [rec.to_dict() for rec in records]
+
+
+def _compare_staged_summary_parity(
+    config: RegionHubProofConfig,
+    port: RegionHubProofPort,
+) -> dict[str, object]:
+    view_name = "v_agent_eval_and_finops_summary__vs__v_staged_agent_eval_and_finops_summary"
+    gold_ds = prefixed_dataset(config.dataset_prefix, "agent_eval")
+    hub_sql = f"SELECT * FROM `{config.hub_project}.{gold_ds}.v_agent_eval_and_finops_summary`"  # noqa: S608
+    reg_sql = (
+        f"SELECT * FROM `{config.region_project}.{gold_ds}.v_staged_agent_eval_and_finops_summary`"  # noqa: S608
+    )
+    if port.adapter_kind == "plan":
+        port.run_query("hub", hub_sql)
+        port.run_query("region", reg_sql)
+        return ViewParityRecord(
+            view_name=view_name, status="equal", hub_rows=None, region_rows=None, reason=""
+        ).to_dict()
+    try:
+        hub_cols, hub_rows = port.run_query("hub", hub_sql)
+    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+        return ViewParityRecord(
+            view_name=view_name,
+            status="plan_error",
+            hub_rows=None,
+            region_rows=None,
+            reason="hub_query_or_plan_error",
+            error_class=classify_error_class(exc),
+        ).to_dict()
+    try:
+        reg_cols, reg_rows = port.run_query("region", reg_sql)
+    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+        return ViewParityRecord(
+            view_name=view_name,
+            status="plan_error",
+            hub_rows=len(hub_rows),
+            region_rows=None,
+            reason="region_query_or_plan_error",
+            error_class=classify_error_class(exc),
+        ).to_dict()
+    return compare_hub_and_region_view(
+        view_name,
+        source_region=config.source_region,
+        hub=ViewQueryData(columns=hub_cols, rows=hub_rows),
+        region=ViewQueryData(columns=reg_cols, rows=reg_rows),
+    ).to_dict()
 
 
 def _audit_free_text(
@@ -538,13 +590,36 @@ def run_region_hub_proof(
     )
 
     view_parity = _compare_all_hub_views(config, port, hub_views=hub_views, region_views=reg_views)
+    staged_summary_parity = _compare_staged_summary_parity(config, port)
     gold_ds = prefixed_dataset(config.dataset_prefix, "agent_eval")
-    ts_probe = _probe_query_count(
+    probes["timestamp_tvf_column"] = _probe_query_count(
         port,
         "hub",
         f"SELECT COUNT(timestamp) AS row_count FROM `{config.hub_project}.{gold_ds}.v_capacity_hourly_burndown_export`",  # noqa: S608
     )
-    probes["timestamp_tvf_column"] = ts_probe
+    for probe_key, reg_view in (
+        ("regional_live_outcome_rollup", "v_live_outcome_rollup"),
+        ("regional_live_outcomes", "v_outcomes"),
+        ("regional_live_skill_lineage_roi", "v_skill_lineage_roi"),
+    ):
+        probes[probe_key] = _probe_query_count(
+            port,
+            "region",
+            f"SELECT COUNT(*) AS row_count FROM `{config.region_project}.{gold_ds}.{reg_view}`",  # noqa: S608
+        )
+    probes["step3_uncalibrated_null_check"] = _probe_query_count(
+        port,
+        "hub",
+        f"SELECT COUNTIF(apphub_application_id = '{seed.uncalibrated_app_id}' "  # noqa: S608
+        f"AND verified_outcome_rate IS NOT NULL) AS row_count "
+        f"FROM `{config.hub_project}.{gold_ds}.v_step3_eval_runs`",
+        expect_zero=True,
+    )
+    probes["hub_health_sanitization_check"] = _probe_query_count(
+        port,
+        "hub",
+        f"SELECT COUNT(last_sanitized_value_count) AS row_count FROM `{config.hub_project}.{gold_ds}.v_hub_handoff_health`",  # noqa: S608
+    )
     free_text_audit = _audit_free_text(config, port, seed)
 
     if config.keep:
@@ -602,6 +677,7 @@ def run_region_hub_proof(
             status=bucket_res.status if gcs_receipt is None else "completed",
         ),
         "view_parity": view_parity,
+        "staged_summary_parity": staged_summary_parity,
         "free_text_audit": free_text_audit,
         "teardown": _teardown_dict(teardown_res),
     }
@@ -713,6 +789,11 @@ def validate_region_hub_receipt(
         errors.append("deploy.hub.standin_table_count must be 0.")
 
     errors.extend(_validate_view_parity_section(payload, expected_hub_views))
+    staged_parity = payload.get("staged_summary_parity")
+    if staged_parity is not None and (
+        not isinstance(staged_parity, Mapping) or not staged_parity.get("status")
+    ):
+        errors.append("staged_summary_parity must be a mapping with a non-empty status.")
     errors.extend(_validate_free_text_section(payload))
 
     serialized = json.dumps(payload, sort_keys=True)

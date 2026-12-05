@@ -93,7 +93,9 @@ class HandoffColumnSpec(BaseModel):
     description: str
 
 
-HandoffStringKind = Literal["region", "identifier", "code", "name", "operator_text", "message"]
+HandoffStringKind = Literal[
+    "region", "identifier", "code", "code_list", "name", "operator_text", "message"
+]
 HandoffStringOrigin = Literal["application", "operator", "pipeline"]
 
 

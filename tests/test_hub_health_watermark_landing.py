@@ -458,7 +458,7 @@ def test_hub_handoff_health_states_order_threshold_and_expected_regions() -> Non
             append=True,
         )
         res = hub.query("SELECT * FROM `agent_eval.v_hub_handoff_health` ORDER BY source_region")
-        assert len(res.columns) == 16
+        assert len(res.columns) == 18
         assert res.columns[-2:] == ("staleness_minutes", "health_status")
         by_reg = {str(r["source_region"]): r for r in res.rows}
         assert set(by_reg) == set(expected)

@@ -148,6 +148,7 @@ _EXACT_ROLE_MAP: dict[str, str] = {
     "cli/__init__.py": "cli_product",
     "cli/__main__.py": "cli_product",
     "cli/bootstrap_cmd.py": "cli_product",
+    "cli/capacity_cmd.py": "cli_product",
     "cli/transfer_cmd.py": "cli_product",
     "cli/sme_cmd.py": "cli_product",
     "cli/sme_io.py": "cli_product",
@@ -460,6 +461,11 @@ def test_unlisted_module_and_leaked_import_positive_controls(tmp_path: Path) -> 
         ("bq_eval/cli/sme_cmd.py", "import sqlglot"),
         ("bq_eval/cli/capacity_cmd.py", "import sqlglot"),
         ("bq_eval/cli/bootstrap_cmd.py", "from bq_eval.demo.pipeline import run_showcase_pipeline"),
+        ("bq_eval/cli/capacity_cmd.py", "from bq_eval.demo.pipeline import run_showcase_pipeline"),
+        (
+            "bq_eval/cli/capacity_cmd.py",
+            "from bq_eval.runner.engine.loader import OfflineSqlRunner",
+        ),
         (
             "bq_eval/cli/transfer_cmd.py",
             "from bq_eval.runner.engine.loader import OfflineSqlRunner",
@@ -591,6 +597,10 @@ def test_subfolder_probes_fail_both_python_and_ast_grep_guards(tmp_path: Path) -
         ("bq_eval/cli/bootstrap_cmd.py", "import sqlglot\n"),
         (
             "bq_eval/cli/bootstrap_cmd.py",
+            "from bq_eval.demo.pipeline import run_showcase_pipeline\n",
+        ),
+        (
+            "bq_eval/cli/capacity_cmd.py",
             "from bq_eval.demo.pipeline import run_showcase_pipeline\n",
         ),
         (

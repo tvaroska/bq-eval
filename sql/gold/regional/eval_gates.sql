@@ -232,7 +232,7 @@ outcome_owners AS (
   GROUP BY outcome_id
 ),
 calls_with_allowlist AS (
-  -- App-specific allowlist entries override wildcard '*' rules; latest active rule breaks ties.
+  -- App-specific allowlist entries override wildcard '*' rules; newest active rule wins, and DENY beats ALLOW on same-timestamp ties.
   -- Rules and end of life are read as of the call, so evaluating a window again later gives the same result.
   SELECT
     w.*,
@@ -248,6 +248,7 @@ calls_with_allowlist AS (
       PARTITION BY w.trace_id, w.span_id
       ORDER BY
         IF(am.app_id = COALESCE(w.trace_owner_app_id, 'unregistered_app'), 0, 1) ASC,
+        am.effective_from DESC,
         IF(
           COALESCE(
             am.is_allowed
@@ -255,10 +256,9 @@ calls_with_allowlist AS (
             AND (am.eol_date IS NULL OR am.eol_date >= DATE(w.start_time)),
             FALSE
           ),
-          0,
-          1
+          1,
+          0
         ) ASC,
-        am.effective_from DESC,
         COALESCE(am.provider, '') ASC,
         COALESCE(am.region, '') ASC,
         COALESCE(am.environment, '') ASC,

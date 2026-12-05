@@ -359,3 +359,268 @@ def test_rollup_reads_the_status_view_of_its_own_variant_and_states_the_rule_onc
         reader_sql = reader.read_text(encoding="utf-8")
         assert "'CALIBRATED'" not in reader_sql, reader.name
         assert "judged_samples >" not in reader_sql, reader.name
+
+
+@pytest.mark.sql_runner
+def test_step3_eval_runs_verified_outcome_rate_requires_calibrated_judge() -> None:
+    """`v_step3_eval_runs.verified_outcome_rate` is NULL for UNCALIBRATED and STALE_CALIBRATION, numeric for CALIBRATED."""
+    stale_app = "judged-stale-app"
+    with (
+        open_regional_runner(source_region=_REGION) as region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        spans: list[OTelGenAISpanRecord] = []
+        verdicts: list[dict[str, object]] = []
+        for app_id, tag, failing in (
+            (_UNCALIBRATED, "s3u", None),
+            (stale_app, "s3s", None),
+            (_CALIBRATED, "s3c", 11),
+        ):
+            for i in range(12):
+                tid, oid = f"tr-{tag}-{i:02d}", f"out-{tag}-{i:02d}"
+                spans.append(
+                    make_span(
+                        tid,
+                        f"sp-{tag}-{i:02d}",
+                        app_id=app_id,
+                        outcome_id=oid,
+                        offset_s=len(spans),
+                        base_time=BASE_TIME,
+                    )
+                )
+                verdicts.append(
+                    make_eval_result_row(
+                        f"ver-{tag}-{i:02d}",
+                        f"run-{tag}",
+                        tid,
+                        app_id,
+                        passed=i != failing,
+                        evaluated_at="2026-11-25T10:06:00+00:00",
+                    )
+                )
+        populate_runner_from_spans(region, spans)
+        region.load_rows("agent_eval.eval_results", verdicts, append=True)
+        seed_sme_confusion(
+            region,
+            _CALIBRATED,
+            ConfusionMatrix(tp=12, fn=1, tn=8, fp=1),
+            sampling_stratum="HEALTHY_POPULATION",
+        )
+        seed_sme_confusion(
+            region,
+            stale_app,
+            ConfusionMatrix(tp=12, fn=1, tn=8, fp=1),
+            sampling_stratum="HEALTHY_POPULATION",
+        )
+        region.conn.execute(
+            "UPDATE agent_eval__sme_labels SET validation_expiry_date = '2020-01-01' "
+            "WHERE apphub_application_id = ?",
+            (stale_app,),
+        )
+        region.call_procedure("agent_eval.refresh_gold_open_staging", WINDOW_FROM, WINDOW_TO)
+        region.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging", WINDOW_FROM, WINDOW_TO
+        )
+        transfer_region_to_hub_offline(
+            region, hub, source_region=_REGION, from_time=WINDOW_FROM, to_time=WINDOW_TO
+        )
+
+        for label, runner in (("regional", region), ("hub", hub)):
+            statuses = {
+                str(r["apphub_application_id"]): str(r["calibration_status"])
+                for r in _select_all(runner, "v_agent_eval_and_finops_summary")
+            }
+            assert statuses[_UNCALIBRATED] == "UNCALIBRATED", label
+            assert statuses[stale_app] == "STALE_CALIBRATION", label
+            assert statuses[_CALIBRATED] == "CALIBRATED", label
+
+            runs = {
+                str(r["apphub_application_id"]): r for r in _select_all(runner, "v_step3_eval_runs")
+            }
+            assert runs[_UNCALIBRATED]["verified_outcome_rate"] is None, label
+            assert float(str(runs[_UNCALIBRATED]["rubric_pass_rate"])) == pytest.approx(1.0), label
+            assert runs[stale_app]["verified_outcome_rate"] is None, label
+            assert float(str(runs[stale_app]["rubric_pass_rate"])) == pytest.approx(1.0), label
+            assert float(str(runs[_CALIBRATED]["verified_outcome_rate"])) == pytest.approx(
+                11.0 / 12.0
+            ), label
+
+
+@pytest.mark.sql_runner
+def test_cross_app_uncalibrated_failing_verdict_does_not_poison_calibrated_slice() -> None:
+    """Across all 4 variants, a failing verdict from an uncalibrated app fails closed to NULL on the calibrated app's slice."""
+    shared_outcome = "out-shared-cross-app"
+    gym_app = "nonprod-judged-app"
+    gym_outcome = "out-nonprod-verdict"
+    with (
+        open_regional_runner(source_region=_REGION) as region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        spans: list[OTelGenAISpanRecord] = []
+        events: list[dict[str, object]] = []
+        verdicts: list[dict[str, object]] = []
+
+        # Calibrated app: 12 passing outcomes + 1 trace participating in `shared_outcome`.
+        for i in range(12):
+            tid, oid = f"tr-xcal-{i:02d}", f"out-xcal-{i:02d}"
+            spans.append(
+                make_span(
+                    tid,
+                    f"sp-xcal-{i:02d}",
+                    app_id=_CALIBRATED,
+                    outcome_id=oid,
+                    offset_s=i,
+                    base_time=BASE_TIME,
+                )
+            )
+            events.append(
+                {
+                    "event_id": f"ev-xcal-{i:02d}",
+                    "event_time": "2026-11-25T10:05:00+00:00",
+                    "event_type": "outcome.closed",
+                    "source_system": "core_ledger",
+                    "outcome_id": oid,
+                    "trace_id": tid,
+                    "payload_json": json.dumps(
+                        {"outcome_status": "succeeded", "evaluation_score_label": "verified"}
+                    ),
+                }
+            )
+            verdicts.append(
+                make_eval_result_row(
+                    f"ver-xcal-{i:02d}",
+                    "run-xcal",
+                    tid,
+                    _CALIBRATED,
+                    passed=True,
+                    evaluated_at="2026-11-25T10:06:00+00:00",
+                )
+            )
+
+        # Shared outcome: trace A on `_CALIBRATED` (passing), trace B on `_UNCALIBRATED` (FAILING verdict).
+        spans.append(
+            make_span(
+                "tr-shared-cal",
+                "sp-shared-cal",
+                app_id=_CALIBRATED,
+                outcome_id=shared_outcome,
+                offset_s=30,
+                base_time=BASE_TIME,
+            )
+        )
+        spans.append(
+            make_span(
+                "tr-shared-uncal",
+                "sp-shared-uncal",
+                app_id=_UNCALIBRATED,
+                outcome_id=shared_outcome,
+                offset_s=31,
+                base_time=BASE_TIME,
+            )
+        )
+        events.append(
+            {
+                "event_id": "ev-shared-close",
+                "event_time": "2026-11-25T10:05:00+00:00",
+                "event_type": "outcome.closed",
+                "source_system": "core_ledger",
+                "outcome_id": shared_outcome,
+                "trace_id": "tr-shared-cal",
+                "payload_json": json.dumps(
+                    {
+                        "outcome_status": "succeeded",
+                        "evaluation_score_label": "verified",
+                        "outcome_owner": _CALIBRATED,
+                    }
+                ),
+            }
+        )
+        verdicts.append(
+            make_eval_result_row(
+                "ver-shared-cal",
+                "run-shared",
+                "tr-shared-cal",
+                _CALIBRATED,
+                passed=True,
+                evaluated_at="2026-11-25T10:06:00+00:00",
+            )
+        )
+        verdicts.append(
+            make_eval_result_row(
+                "ver-shared-uncal-fail",
+                "run-shared",
+                "tr-shared-uncal",
+                _UNCALIBRATED,
+                passed=False,
+                evaluated_at="2026-11-25T10:06:00+00:00",
+            )
+        )
+
+        # Non-production trace with a failing verdict (`calibration_status = 'UNJUDGED'`, `judged_samples = 0`).
+        spans.append(
+            make_span(
+                "tr-gym-fail",
+                "sp-gym-fail",
+                app_id=gym_app,
+                outcome_id=gym_outcome,
+                offset_s=40,
+                base_time=BASE_TIME,
+                attributes={"bq_eval.traffic_type": "agent_gym_eval"},
+            )
+        )
+        events.append(
+            {
+                "event_id": "ev-gym-close",
+                "event_time": "2026-11-25T10:05:00+00:00",
+                "event_type": "outcome.closed",
+                "source_system": "core_ledger",
+                "outcome_id": gym_outcome,
+                "trace_id": "tr-gym-fail",
+                "payload_json": json.dumps(
+                    {"outcome_status": "succeeded", "evaluation_score_label": "verified"}
+                ),
+            }
+        )
+        verdicts.append(
+            make_eval_result_row(
+                "ver-gym-fail",
+                "run-gym",
+                "tr-gym-fail",
+                gym_app,
+                passed=False,
+                evaluated_at="2026-11-25T10:06:00+00:00",
+            )
+        )
+
+        populate_runner_from_spans(region, spans)
+        region.load_rows("silver_internal.workflow_events_sor", events, append=True)
+        region.load_rows("agent_eval.eval_results", verdicts, append=True)
+        seed_sme_confusion(
+            region,
+            _CALIBRATED,
+            ConfusionMatrix(tp=12, fn=1, tn=8, fp=1),
+            sampling_stratum="HEALTHY_POPULATION",
+        )
+        region.call_procedure("agent_eval.refresh_gold_open_staging", WINDOW_FROM, WINDOW_TO)
+        region.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging", WINDOW_FROM, WINDOW_TO
+        )
+        transfer_region_to_hub_offline(
+            region, hub, source_region=_REGION, from_time=WINDOW_FROM, to_time=WINDOW_TO
+        )
+
+        rollups = {
+            "live": _select_all(region, "v_live_outcome_rollup"),
+            "staged": _select_all(region, "v_staged_outcome_rollup"),
+            "hub": _select_all(hub, "v_hub_outcome_rollup"),
+            "colocated-hub": _select_all(region, "v_hub_outcome_rollup"),
+        }
+        for variant_name, rows in rollups.items():
+            shared_by_app = {
+                str(r["apphub_application_id"]): r["is_verified"]
+                for r in rows
+                if r["outcome_id"] == shared_outcome
+            }
+            assert shared_by_app == {_CALIBRATED: None}, variant_name
+            gym_rows = [r for r in rows if r["outcome_id"] == gym_outcome]
+            assert len(gym_rows) == 1 and gym_rows[0]["is_verified"] is None, variant_name

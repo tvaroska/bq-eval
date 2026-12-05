@@ -241,13 +241,13 @@ BEGIN
   EXCEPTION WHEN ERROR THEN
     INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs` (
       source_region, window_from_time, window_to_time, run_id, run_status,
-      refusal_reason, trace_eval_count, outcome_count, staged_at
+      refusal_reason, trace_eval_count, outcome_count, sanitized_value_count, staged_at
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       v_run_id AS run_id, 'REFUSED' AS run_status,
       COALESCE(v_refusal_reason, 'refresh_gold_restricted_staging failed') AS refusal_reason,
-      0 AS trace_eval_count, 0 AS outcome_count, v_now AS staged_at;
+      0 AS trace_eval_count, 0 AS outcome_count, 0 AS sanitized_value_count, v_now AS staged_at;
     RAISE;
   END;
 
@@ -380,7 +380,9 @@ BEGIN
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
-      handoff_trace_id AS trace_id, apphub_application_id, business_unit, effective_risk_tier, risk_tier,
+      handoff_trace_id AS trace_id,
+      IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+      business_unit, effective_risk_tier, risk_tier,
       IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS outcome_id,
       IF(REGEXP_CONTAINS(outcome_owner, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_owner) > 64, TO_HEX(SHA256(outcome_owner)), outcome_owner) AS outcome_owner,
       IF(REGEXP_CONTAINS(conversation_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(conversation_id) > 64, TO_HEX(SHA256(conversation_id)), conversation_id) AS conversation_id,
@@ -448,7 +450,9 @@ BEGIN
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
-      handoff_outcome_id AS outcome_id, apphub_application_id, business_unit,
+      handoff_outcome_id AS outcome_id,
+      IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+      business_unit,
       IF(REGEXP_CONTAINS(source_mode, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(source_mode) > 128, NULL, source_mode) AS source_mode,
       IF(REGEXP_CONTAINS(agent_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(agent_name) > 128, NULL, agent_name) AS agent_name,
       IF(REGEXP_CONTAINS(outcome_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_status) > 64, NULL, outcome_status) AS outcome_status,
@@ -489,13 +493,51 @@ BEGIN
 
     INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_staging_runs` (
       source_region, window_from_time, window_to_time, run_id, run_status,
-      refusal_reason, trace_eval_count, outcome_count, staged_at
+      refusal_reason, trace_eval_count, outcome_count, sanitized_value_count, staged_at
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       v_run_id AS run_id, 'SUCCEEDED' AS run_status, CAST(NULL AS STRING) AS refusal_reason,
       (SELECT COUNT(*) FROM _tmp_staged_trace_eval) AS trace_eval_count,
       (SELECT COUNT(*) FROM _tmp_outcomes) AS outcome_count,
+      COALESCE((
+        SELECT SUM(
+          IF(handoff_trace_id != trace_id, 1, 0)
+          + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
+          + IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
+          + IF(REGEXP_CONTAINS(outcome_owner, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_owner) > 64, 1, 0)
+          + IF(REGEXP_CONTAINS(conversation_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(conversation_id) > 64, 1, 0)
+          + IF(REGEXP_CONTAINS(previous_interaction_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(previous_interaction_id) > 64, 1, 0)
+          + IF(REGEXP_CONTAINS(primary_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(primary_traffic_type) > 64, 1, 0)
+        ) FROM _tmp_staged_trace_eval
+      ), 0)
+        + COALESCE((
+          SELECT SUM(
+            IF(handoff_outcome_id != outcome_id, 1, 0)
+            + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
+            + IF(REGEXP_CONTAINS(source_mode, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(source_mode) > 128, 1, 0)
+            + IF(REGEXP_CONTAINS(agent_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(agent_name) > 128, 1, 0)
+            + IF(REGEXP_CONTAINS(outcome_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_status) > 64, 1, 0)
+          ) FROM _tmp_outcomes
+        ), 0)
+        + COALESCE((
+          SELECT SUM(
+            IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
+            + IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, 1, 0)
+          ) FROM _tmp_outcome_traces
+        ), 0)
+        + COALESCE((
+          SELECT SUM(IF(REGEXP_CONTAINS(entity_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(entity_id) > 64, 1, 0))
+          FROM _tmp_tombstones
+        ), 0)
+        + COALESCE((
+          SELECT sanitized_value_count
+          FROM `agent_eval.gold_open_staging_sanitization`
+          WHERE window_from_time = p_from_time AND window_to_time = p_to_time
+          ORDER BY staged_at DESC
+          LIMIT 1
+        ), 0)
+        AS sanitized_value_count,
       v_now AS staged_at;
   COMMIT TRANSACTION;
 END;

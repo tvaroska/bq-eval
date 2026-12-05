@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_s
   refusal_reason STRING,
   trace_eval_count INT64 NOT NULL,
   outcome_count INT64 NOT NULL,
+  sanitized_value_count INT64,
   staged_at TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(staged_at)

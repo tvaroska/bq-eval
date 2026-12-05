@@ -57,6 +57,7 @@ def _relation_placeholders(hub_mode: bool) -> dict[str, str]:
             "CAPACITY_ALLOCATIONS_RELATION": f"{ho}.gold_handoff_capacity_allocations",
             "ALLOWED_MODELS_RELATION": f"{ho}.gold_handoff_allowed_models",
             "WORKLOAD_THRESHOLDS_RELATION": f"{ho}.gold_handoff_workload_thresholds",
+            "STEP3_CALIBRATION_STATUS_RELATION": "agent_eval.v_hub_judge_calibration_status",
         }
     return {
         "VERDICTS_SOURCE_RELATION": "agent_eval.eval_results",
@@ -86,6 +87,7 @@ def _relation_placeholders(hub_mode: bool) -> dict[str, str]:
         "CAPACITY_ALLOCATIONS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations",
         "ALLOWED_MODELS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models",
         "WORKLOAD_THRESHOLDS_RELATION": "agent_eval.workload_thresholds",
+        "STEP3_CALIBRATION_STATUS_RELATION": "agent_eval.v_live_judge_calibration_status",
     }
 
 

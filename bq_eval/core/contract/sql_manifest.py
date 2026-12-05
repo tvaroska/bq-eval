@@ -374,6 +374,14 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         variant_kind="calibration_status",
     ),
     SqlManifestEntry(
+        path="gold/shared/step3_eval_runs.sql",
+        layer="gold",
+        side="shared",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold-hub", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
         path="gold/shared/outcome_rollup.sql",
         layer="gold",
         side="shared",

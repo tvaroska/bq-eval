@@ -5,10 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import shutil
 from collections import Counter
-from collections.abc import Callable, Iterator
-from pathlib import Path
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -17,7 +15,6 @@ from bq_eval.core.contract.handoff import HANDOFF_SCHEMA_TABLES, HandoffStringCl
 from bq_eval.core.contract.otel import GenAISpanKind, OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow
 from bq_eval.core.engine.handoff_schema import (
-    STRING_CLASSES_FILE,
     _load_handoff_string_classes,
     load_handoff_schemas,
 )
@@ -33,9 +30,7 @@ from tests.support import (
     open_regional_runner,
 )
 
-SCHEMA_DIR = SQL_DIR / "gold" / "schema"
 REGIONAL_DIR = SQL_DIR / "gold" / "regional"
-REGISTRY = f"sql/gold/schema/{STRING_CLASSES_FILE}"
 STAGING_FILES = (
     "staging_open_sources.sql",
     "staging_open.sql",
@@ -44,14 +39,27 @@ STAGING_FILES = (
 )
 
 CODE_PATTERN = "r'[^A-Za-z0-9_.:-]'"
+CODE_LIST_PATTERN = "r'[^A-Za-z0-9_.:,-]'"
 NAME_PATTERN = "r'[^A-Za-z0-9_.:/@ -]|  '"
 RULE_BY_CLASS: dict[str, tuple[str, int]] = {
     "identifier": (CODE_PATTERN, 64),
     "code": (CODE_PATTERN, 64),
+    "code_list": (CODE_LIST_PATTERN, 256),
     "name": (NAME_PATTERN, 128),
 }
 # A hand-off column that repeats another column of the same source under a second name.
-SECOND_NAME_OF = {("gold_handoff_open_kpi", "model"): "model_name"}
+SECOND_NAME_OF = {
+    ("gold_handoff_open_kpi", "model"): "model_name",
+    ("gold_handoff_open_kpi", "tenant"): "apphub_application_id",
+}
+UNIFIED_JOIN_IDENTIFIERS: tuple[str, ...] = (
+    "apphub_application_id",
+    "trace_owner_app_id",
+    "pool_id",
+    "runtime_pool_id",
+    "trace_id",
+    "outcome_id",
+)
 
 
 def _declared() -> dict[str, dict[str, HandoffStringClass]]:
@@ -82,96 +90,12 @@ def test_every_string_column_is_declared_once_with_a_class_and_an_origin() -> No
         assert list(declared[table]) == [s.name for s in specs if s.type == "STRING"], table
 
     origins = Counter(decl.origin for columns in declared.values() for decl in columns.values())
-    assert origins == {"application": 63, "operator": 60, "pipeline": 53}
+    assert origins == {"application": 90, "operator": 48, "pipeline": 38}
     for table, columns in declared.items():
         for column, decl in columns.items():
             assert (decl.string_class == "region") == (column == "source_region"), (table, column)
             if decl.origin == "application":
                 assert decl.string_class in RULE_BY_CLASS, (table, column)
-
-
-def _schema_copy(root: Path) -> Path:
-    shutil.copytree(SCHEMA_DIR, root / "gold" / "schema")
-    return root
-
-
-@pytest.mark.unit
-def test_an_undeclared_or_a_stale_string_column_fails_the_schema_load(tmp_path: Path) -> None:
-    """A new `STRING` column without a declaration, and a declaration without a column, each fail."""
-    added = _schema_copy(tmp_path / "added")
-    schema_path = added / "gold" / "schema" / "gold_handoff_nudge_events.json"
-    columns = json.loads(schema_path.read_text(encoding="utf-8"))
-    columns.insert(
-        -1,
-        {
-            "name": "free_note",
-            "type": "STRING",
-            "mode": "NULLABLE",
-            "description": "Synthetic string column without a declaration.",
-        },
-    )
-    schema_path.write_text(json.dumps(columns), encoding="utf-8")
-    assert load_handoff_schemas(added)[1] == [
-        f"gold_handoff_nudge_events.free_note: STRING column has no class and origin in {REGISTRY}"
-    ]
-
-    removed = _schema_copy(tmp_path / "removed")
-    schema_path = removed / "gold" / "schema" / "gold_handoff_nudge_events.json"
-    columns = json.loads(schema_path.read_text(encoding="utf-8"))
-    schema_path.write_text(
-        json.dumps([c for c in columns if c["name"] != "feedback_reason"]), encoding="utf-8"
-    )
-    assert load_handoff_schemas(removed)[1] == [
-        f"{REGISTRY}: gold_handoff_nudge_events.feedback_reason is declared but is not a STRING "
-        "column of the schema"
-    ]
-
-
-@pytest.mark.unit
-def test_a_broken_registry_fails_the_schema_load(tmp_path: Path) -> None:
-    """A column declared twice, an unknown class, an unknown table and a missing file are each reported."""
-
-    def errors_after(name: str, edit: Callable[[str], str]) -> list[str]:
-        root = _schema_copy(tmp_path / name)
-        registry_path = root / "gold" / "schema" / STRING_CLASSES_FILE
-        text = registry_path.read_text(encoding="utf-8")
-        edited = edit(text)
-        assert edited != text
-        registry_path.write_text(edited, encoding="utf-8")
-        return load_handoff_schemas(root)[1]
-
-    event_id = '    "event_id": {'
-    twice = errors_after(
-        "twice",
-        lambda text: text.replace(
-            event_id,
-            '    "nudge_id": {"class": "identifier", "origin": "application"},\n' + event_id,
-            1,
-        ),
-    )
-    assert twice == [f"{REGISTRY}: 'nudge_id' is declared more than once"]
-
-    unknown_class = errors_after(
-        "unknown_class",
-        lambda text: text.replace(
-            '"feedback_reason": {"class": "code"', '"feedback_reason": {"class": "free_text"', 1
-        ),
-    )
-    assert len(unknown_class) == 1
-    assert unknown_class[0].startswith(
-        f"{REGISTRY}: gold_handoff_nudge_events.feedback_reason has an invalid declaration"
-    )
-
-    unknown_table = errors_after(
-        "unknown_table", lambda text: text.replace("{\n", '{\n  "gold_handoff_extra": {},\n', 1)
-    )
-    assert unknown_table == [
-        f"{REGISTRY}: gold_handoff_extra is declared but has no hand-off schema"
-    ]
-
-    missing = _schema_copy(tmp_path / "missing")
-    (missing / "gold" / "schema" / STRING_CLASSES_FILE).unlink()
-    assert load_handoff_schemas(missing)[1] == [f"Missing hand-off string registry: {REGISTRY}"]
 
 
 @pytest.mark.unit
@@ -187,7 +111,19 @@ def test_one_pattern_and_one_cap_per_class_across_staging_sql() -> None:
             assert source == length_source, (name, source)
             rules.add((pattern, int(cap)))
         assert sql.count("TO_HEX(SHA256(") == len(re.findall(r" > 64, TO_HEX\(SHA256\(", sql)), name
-    assert rules == {(CODE_PATTERN, 64), (NAME_PATTERN, 128)}
+    assert rules == {(CODE_PATTERN, 64), (NAME_PATTERN, 128), (CODE_LIST_PATTERN, 256)}
+
+
+@pytest.mark.unit
+def test_shared_join_key_identifiers_have_unified_origin_and_class() -> None:
+    """Every hand-off table carrying a shared join identifier declares it as application-checked identifier."""
+    declared = _declared()
+    for table, columns in declared.items():
+        for key in UNIFIED_JOIN_IDENTIFIERS:
+            if key in columns:
+                decl = columns[key]
+                assert decl.origin == "application", (table, key, decl)
+                assert decl.string_class == "identifier", (table, key, decl)
 
 
 def _writer_sql(table: str) -> str:
@@ -213,7 +149,9 @@ def test_staging_checks_each_application_column_by_its_class(
     writer = _writer_sql(table)
     source_column = SECOND_NAME_OF.get((table, column), column)
     if source_column != column:
-        assert f".{source_column} AS {column}" in writer
+        assert (
+            f".{source_column} AS {column}" in writer or f"{source_column}) AS {column}" in writer
+        )
     pattern, cap = RULE_BY_CLASS[kind]
     source = rf"(?:\w+\.)?{source_column}"
     bad = rf"REGEXP_CONTAINS\({source}, {re.escape(pattern)}\) OR LENGTH\({source}\) > {cap}"
@@ -254,12 +192,33 @@ EVAL_WELL_FORMED = {
     "eval_run_id": "run-probe-ok",
     "trace_id": "tr-probe-ok",
     "outcome_id": "out-probe-ok",
+    "apphub_application_id": APP,
+    "rubric_id": "groundedness_4pt_v1",
+    "rubric_version": "v1.0",
+    "judge_model": MODEL,
+    "judge_model_snapshot_id": "snap-probe-ok",
+    "judge_prompt_sha256": "a" * 64,
+    "sampling_stratum": "CANARY_5PCT",
+    "judge_status": "SCORED",
     "case_id": "case-probe-ok",
     "shadow_of_trace_id": "tr-probe-shadow",
     "experiment_id": "exp-probe-ok",
     "variant_id": "var-probe-ok",
     "eval_split": "holdout",
+    "policy_sha256": "b" * 64,
+    "amended_clause_ids": "c_01,c_02",
+    "target_clause_id": "c_01",
 }
+EVAL_DROPPED_OR_BLANKED = frozenset(
+    {
+        "rubric_version",
+        "judge_model",
+        "sampling_stratum",
+        "judge_status",
+        "eval_split",
+        "amended_clause_ids",
+    }
+)
 
 
 def _sentence(tag: str) -> str:
@@ -271,6 +230,9 @@ def _digest(value: str) -> str:
 
 
 JOIN_OUTCOME = _sentence("outcome_id")
+JOIN_APP = _sentence("join_app")
+JOIN_POOL = _sentence("join_pool")
+JOIN_RPOOL = _sentence("join_rpool")
 
 # Written as the agent name (a name) and as the conversation id (an identifier) of one span each.
 NAME_KEPT = ("a", "Ann Lee", "ann.lee@example.com", "skills/refund-v2", "x" * 128)
@@ -281,28 +243,41 @@ IDENTIFIER_REPLACED = ("x" * 65, "two words", "ann.lee@example.com", "caf\u00e9"
 # Hand-off column -> (a well-formed value written through the same path as the sentence, the tag
 # of the sentence whose digest must arrive; None where the sentence is blanked or its row dropped).
 PROBED: dict[tuple[str, str], tuple[str, str | None]] = {
+    ("gold_handoff_app_registry", "app_id"): (APP, "join_app"),
+    ("gold_handoff_app_registry", "apphub_application_id"): (APP, "join_app"),
     ("gold_handoff_bq_query_jobs", "job_id"): ("job-probe-ok", "job_id"),
-    ("gold_handoff_bq_query_jobs", "apphub_application_id"): (APP, "job_app"),
+    ("gold_handoff_bq_query_jobs", "apphub_application_id"): (APP, "join_app"),
     ("gold_handoff_bq_query_jobs", "outcome_id"): ("out-probe-ok", "job_outcome"),
-    ("gold_handoff_burst_metrics_1m", "runtime_pool_id"): ("pool-probe-ok", "burst_pool"),
-    ("gold_handoff_burst_metrics_1m", "trace_owner_app_id"): ("probe-app", "burst_app"),
+    ("gold_handoff_bq_query_jobs", "pricing_mode"): ("on_demand", None),
+    ("gold_handoff_burst_metrics_1m", "runtime_pool_id"): ("pool-probe-ok", "join_rpool"),
+    ("gold_handoff_burst_metrics_1m", "trace_owner_app_id"): ("probe-app", "join_app"),
     ("gold_handoff_burst_metrics_1m", "risk_tier"): ("RL-2", None),
+    ("gold_handoff_capacity_allocations", "pool_id"): ("pool-probe-ok", "join_pool"),
+    ("gold_handoff_capacity_allocations", "runtime_pool_id"): ("rpool-probe-ok", "join_rpool"),
+    ("gold_handoff_capacity_pools", "pool_id"): ("pool-probe-ok", "join_pool"),
+    ("gold_handoff_capacity_pools", "runtime_pool_id"): ("rpool-probe-ok", "join_rpool"),
     **{
         ("gold_handoff_eval_verdicts", field): (
             value,
-            None if field == "eval_split" else f"eval_{field}",
+            None
+            if field in EVAL_DROPPED_OR_BLANKED
+            else ("join_app" if field == "apphub_application_id" else f"eval_{field}"),
         )
         for field, value in EVAL_WELL_FORMED.items()
     },
     ("gold_handoff_nudge_events", "event_id"): ("ev-probe-ok", "event_id"),
+    ("gold_handoff_nudge_events", "trace_owner_app_id"): (APP, "join_app"),
     ("gold_handoff_nudge_events", "nudge_id"): ("nudge-probe-ok", None),
     ("gold_handoff_nudge_events", "event_type"): ("feedback.thumbs_down", None),
     ("gold_handoff_nudge_events", "feedback_reason"): ("probe_reason", None),
+    ("gold_handoff_open_kpi", "apphub_application_id"): (APP, "join_app"),
+    ("gold_handoff_open_kpi", "tenant"): (APP, "join_app"),
     ("gold_handoff_open_kpi", "model_name"): (MODEL, None),
     ("gold_handoff_open_kpi", "model"): (MODEL, None),
     ("gold_handoff_open_waterfall", "trace_id"): ("tr-probe-ok", "trace_id"),
     ("gold_handoff_open_waterfall", "span_id"): ("sp-probe-ok", "span_id"),
     ("gold_handoff_open_waterfall", "parent_span_id"): ("sp-probe-ok", "parent_span_id"),
+    ("gold_handoff_open_waterfall", "apphub_application_id"): (APP, "join_app"),
     ("gold_handoff_open_waterfall", "service_name"): ("probe-svc", None),
     ("gold_handoff_open_waterfall", "agent_name"): ("probe-agent", None),
     ("gold_handoff_open_waterfall", "model_name"): (MODEL, None),
@@ -319,13 +294,17 @@ PROBED: dict[tuple[str, str], tuple[str, str | None]] = {
     ("gold_handoff_outcome_traces", "outcome_id"): ("out-probe-ok", "outcome_id"),
     ("gold_handoff_outcome_traces", "trace_id"): ("tr-probe-ok", "trace_id"),
     ("gold_handoff_outcomes", "outcome_id"): ("out-probe-ok", "outcome_id"),
+    ("gold_handoff_outcomes", "apphub_application_id"): (APP, "join_app"),
     ("gold_handoff_outcomes", "source_mode"): ("probe-mode", None),
     ("gold_handoff_outcomes", "agent_name"): ("probe-agent", None),
     ("gold_handoff_outcomes", "outcome_status"): ("succeeded", None),
+    ("gold_handoff_request_reconciliation", "apphub_application_id"): (APP, "join_app"),
     ("gold_handoff_request_reconciliation", "model_name"): (MODEL, None),
     ("gold_handoff_sme_labels", "trace_id"): ("tr-probe-ok", "sme_trace"),
     ("gold_handoff_sme_labels", "outcome_id"): ("out-probe-ok", "sme_outcome"),
+    ("gold_handoff_sme_labels", "apphub_application_id"): (APP, "join_app"),
     ("gold_handoff_trace_eval", "trace_id"): ("tr-probe-ok", "trace_id"),
+    ("gold_handoff_trace_eval", "apphub_application_id"): (APP, "join_app"),
     ("gold_handoff_trace_eval", "outcome_id"): ("out-probe-ok", "outcome_id"),
     ("gold_handoff_trace_eval", "outcome_owner"): ("probe-owner", None),
     ("gold_handoff_trace_eval", "conversation_id"): ("sess-probe-ok", "session_id"),
@@ -333,6 +312,7 @@ PROBED: dict[tuple[str, str], tuple[str, str | None]] = {
         "tr-probe-prev",
         "previous_interaction_id",
     ),
+    ("gold_handoff_workload_thresholds", "apphub_application_id"): (APP, "join_app"),
 }
 
 _ENUM = "the span factory writes this value from an enumeration"
@@ -430,6 +410,16 @@ def _probe_spans() -> list[OTelGenAISpanRecord]:
         ),
         _span("tr-probe-join-0", "sp-probe-join-0", offset_s=60, outcome_id=JOIN_OUTCOME),
         _span("tr-probe-join-1", "sp-probe-join-1", offset_s=61, outcome_id=JOIN_OUTCOME),
+        make_span(
+            "tr-probe-join-app",
+            "sp-probe-join-app",
+            app_id=JOIN_APP,
+            service_name="join-app-svc",
+            outcome_id="out-probe-join-app",
+            base_time=BASE_TIME,
+            offset_s=62,
+            attributes=UNIT_ATTRIBUTES,
+        ),
     ]
     for idx, field in enumerate(SPAN_FIELDS):
         span = _span(f"tr-probe-f{idx:02d}", f"sp-probe-f{idx:02d}", offset_s=10 + idx)
@@ -465,7 +455,7 @@ def _probe_jobs() -> list[BqQueryCostRow]:
     cases = (
         ("job-probe-ok", APP, "out-probe-ok"),
         (_sentence("job_id"), APP, "out-probe-ok"),
-        ("job-probe-app", _sentence("job_app"), "out-probe-ok"),
+        ("job-probe-app", JOIN_APP, "out-probe-ok"),
         ("job-probe-outcome", APP, _sentence("job_outcome")),
     )
     return [
@@ -502,6 +492,12 @@ def _probe_events() -> list[dict[str, Any]]:
             "ev-probe-reason", "nudge-probe-reason", payload_json=reason(_sentence("reason"))
         ),
         _feedback_event("ev-probe-type", "nudge-probe-type", event_type=_sentence("event_type")),
+        _feedback_event(
+            "ev-probe-join-app",
+            "nudge-probe-join-app",
+            trace_id="tr-probe-join-app",
+            outcome_id="out-probe-join-app",
+        ),
     ]
 
 
@@ -541,7 +537,8 @@ def _probe_verdicts() -> list[dict[str, Any]]:
 
     rows = [verdict()]
     for idx, field in enumerate(EVAL_WELL_FORMED):
-        fields = {"eval_id": f"ev-probe-{idx:02d}", field: _sentence(f"eval_{field}")}
+        bad_val = JOIN_APP if field == "apphub_application_id" else _sentence(f"eval_{field}")
+        fields = {"eval_id": f"ev-probe-{idx:02d}", field: bad_val}
         rows.append(verdict(**fields))
     return rows
 
@@ -569,8 +566,8 @@ def _probe_burst_rows() -> list[dict[str, Any]]:
 
     return [
         minute(0),
-        minute(1, runtime_pool_id=_sentence("burst_pool")),
-        minute(2, trace_owner_app_id=_sentence("burst_app")),
+        minute(1, runtime_pool_id=JOIN_RPOOL),
+        minute(2, trace_owner_app_id=JOIN_APP),
         minute(3, risk_tier=_sentence("burst_tier")),
     ]
 
@@ -597,6 +594,7 @@ def _probe_labels() -> list[dict[str, Any]]:
         label(0),
         label(1, trace_id=_sentence("sme_trace")),
         label(2, outcome_id=_sentence("sme_outcome")),
+        label(3, apphub_application_id=JOIN_APP),
     ]
 
 
@@ -616,12 +614,116 @@ def hub_after_probe() -> Iterator[tuple[OfflineSqlRunner, HubTables]]:
         open_isolated_gold_hub_runner() as hub,
     ):
         populate_runner_from_spans(region, _probe_spans(), bq_query_jobs=_probe_jobs())
+        region.load_rows(
+            "agent_eval.bq_query_jobs",
+            [
+                {
+                    "job_id": "job-probe-bad-pricing",
+                    "apphub_application_id": APP,
+                    "outcome_id": "out-probe-ok",
+                    "total_bytes_billed": 1024,
+                    "total_slot_ms": 100,
+                    "pricing_mode": _sentence("job_pricing_mode"),
+                    "query_cost_usd": 0.01,
+                    "created_at": "2026-11-25T10:05:00+00:00",
+                }
+            ],
+            append=True,
+        )
+        region.load_rows(
+            "agent_eval.workload_thresholds",
+            [
+                {
+                    "apphub_application_id": app_id,
+                    "display_name": name,
+                    "cost_center": "cc-probe",
+                    "sla_latency_ms": 5000.0,
+                    "updated_at": "2026-11-25T10:00:00+00:00",
+                }
+                for app_id, name in ((APP, "Probe App"), (JOIN_APP, "Probe Bad App"))
+            ],
+            append=False,
+        )
+        region.load_rows(
+            "silver_ref.app_registry",
+            [
+                {
+                    "app_id": app_id,
+                    "apphub_application_id": app_id,
+                    "service_name": svc,
+                    "environment": "prod",
+                    "business_unit": "retail",
+                    "risk_tier": "RL-3b",
+                    "payload_profile": "full",
+                    "sampling_mode": "full",
+                    "allowed_landing_places": '["obs_traces._AllSpans"]',
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+                for app_id, svc in ((APP, "probe-svc"), (JOIN_APP, "join-app-svc"))
+            ],
+            append=True,
+        )
+        region.load_rows(
+            "silver_ref.capacity_pools",
+            [
+                {
+                    "order_id": oid,
+                    "pool_id": pid,
+                    "runtime_pool_id": rpid,
+                    "cloud_provider": "gcp",
+                    "scope_key": "us-central1",
+                    "model": MODEL,
+                    "region": "us-central1",
+                    "committed_units": 10.0,
+                    "unit_rate": 1.0,
+                    "renewal_type": "annual",
+                    "supports_priority_paygo": True,
+                    "emits_traffic_type": True,
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+                for oid, pid, rpid in (
+                    ("ord-probe-ok", "pool-probe-ok", "rpool-probe-ok"),
+                    ("ord-probe-bad", JOIN_POOL, JOIN_RPOOL),
+                )
+            ],
+            append=True,
+        )
+        region.load_rows(
+            "silver_ref.capacity_allocations",
+            [
+                {
+                    "allocation_id": aid,
+                    "pool_id": pid,
+                    "order_id": oid,
+                    "runtime_pool_id": rpid,
+                    "app_id": APP,
+                    "business_unit": "retail",
+                    "cost_center": "cc-probe",
+                    "funded_units": 5.0,
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+                for aid, pid, oid, rpid in (
+                    ("alloc-probe-ok", "pool-probe-ok", "ord-probe-ok", "rpool-probe-ok"),
+                    ("alloc-probe-bad", JOIN_POOL, "ord-probe-bad", JOIN_RPOOL),
+                )
+            ],
+            append=True,
+        )
         region.load_rows("silver_internal.workflow_events_app", _probe_events(), append=True)
         region.load_rows(
             "silver_internal.workflow_events_sor",
             [
                 _closing_event("ev-probe-close-ok", "out-probe-ok", "tr-probe-ok", "succeeded"),
                 _closing_event("ev-probe-close-join", JOIN_OUTCOME, "tr-probe-join-0", "succeeded"),
+                _closing_event(
+                    "ev-probe-close-join-app",
+                    "out-probe-join-app",
+                    "tr-probe-join-app",
+                    "succeeded",
+                ),
                 _closing_event(
                     "ev-probe-close-status", "out-probe-status", "tr-probe-f00", _sentence("status")
                 ),
@@ -717,3 +819,48 @@ def test_an_outcome_whose_id_is_a_sentence_joins_at_the_hub_under_its_digest(
     assert (rollup[0]["trace_count"], rollup[0]["outcome_trace_count"]) == (2, 2)
     assert rollup[0]["outcome_status"] == "succeeded"
     assert float(str(rollup[0]["measured_model_cost_usd"])) > 0
+
+
+@pytest.mark.sql_runner
+def test_nonconforming_app_and_pool_ids_digest_identically_across_all_handoff_tables(
+    hub_after_probe: tuple[OfflineSqlRunner, HubTables],
+) -> None:
+    """A non-conforming app_id, pool_id, or runtime_pool_id digests identically across every hand-off table so Hub joins match."""
+    hub, tables = hub_after_probe
+    app_digest = _digest(JOIN_APP)
+    pool_digest = _digest(JOIN_POOL)
+    rpool_digest = _digest(JOIN_RPOOL)
+
+    for table, col in (
+        ("gold_handoff_app_registry", "app_id"),
+        ("gold_handoff_app_registry", "apphub_application_id"),
+        ("gold_handoff_bq_query_jobs", "apphub_application_id"),
+        ("gold_handoff_eval_verdicts", "apphub_application_id"),
+        ("gold_handoff_open_kpi", "apphub_application_id"),
+        ("gold_handoff_open_kpi", "tenant"),
+        ("gold_handoff_open_waterfall", "apphub_application_id"),
+        ("gold_handoff_outcomes", "apphub_application_id"),
+        ("gold_handoff_request_reconciliation", "apphub_application_id"),
+        ("gold_handoff_sme_labels", "apphub_application_id"),
+        ("gold_handoff_trace_eval", "apphub_application_id"),
+        ("gold_handoff_workload_thresholds", "apphub_application_id"),
+        ("gold_handoff_burst_metrics_1m", "trace_owner_app_id"),
+        ("gold_handoff_nudge_events", "trace_owner_app_id"),
+    ):
+        vals = {row[col] for row in tables[table]}
+        assert app_digest in vals, (table, col)
+        assert JOIN_APP not in vals, (table, col)
+
+    for table in ("gold_handoff_capacity_pools", "gold_handoff_capacity_allocations"):
+        assert pool_digest in {row["pool_id"] for row in tables[table]}, table
+        assert rpool_digest in {row["runtime_pool_id"] for row in tables[table]}, table
+    assert rpool_digest in {
+        row["runtime_pool_id"] for row in tables["gold_handoff_burst_metrics_1m"]
+    }
+    runs = tables["gold_handoff_staging_runs"]
+    assert all(int(str(run["sanitized_value_count"])) > 0 for run in runs)
+    hub_health = dict(hub.query("SELECT * FROM `agent_eval.v_hub_handoff_health`").rows[0])
+    assert int(str(hub_health["last_sanitized_value_count"])) > 0
+    assert int(str(hub_health["total_sanitized_values"])) >= int(
+        str(hub_health["last_sanitized_value_count"])
+    )

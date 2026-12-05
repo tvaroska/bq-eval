@@ -173,7 +173,7 @@ def _advance_body_word(
     return next_idx, ctrl_depth, case_depth
 
 
-def split_procedure_body(body_sql: str) -> list[str]:
+def _split_procedure_body(body_sql: str) -> list[str]:
     """Split a procedure block into top-level procedural/SQL statements.
 
     Unlike `split_sql_statements`, an `IF ... END IF` and a `WHILE ... END WHILE` stay whole.
@@ -277,7 +277,7 @@ def _split_while_block(while_stmt: str) -> tuple[str, str]:
 
 
 def _collect_block_sql(block: str, out: list[str]) -> None:
-    for stmt in split_procedure_body(block):
+    for stmt in _split_procedure_body(block):
         upper = stmt.upper()
         if upper.startswith("IF "):
             _, then_b, else_b = _split_if_branches(stmt)
@@ -739,7 +739,7 @@ class _ProcedureExecutor:
             _execute_bq_dml(self.runner, sub)
 
     def exec_block(self, block_sql: str) -> None:
-        for stmt in split_procedure_body(block_sql):
+        for stmt in _split_procedure_body(block_sql):
             self._exec_single(stmt)
 
 

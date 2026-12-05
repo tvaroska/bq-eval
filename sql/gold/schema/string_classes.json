@@ -14,8 +14,8 @@
   },
   "gold_handoff_app_registry": {
     "source_region": {"class": "region", "origin": "pipeline"},
-    "app_id": {"class": "identifier", "origin": "operator"},
-    "apphub_application_id": {"class": "identifier", "origin": "operator"},
+    "app_id": {"class": "identifier", "origin": "application"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
     "service_name": {"class": "name", "origin": "operator"},
     "environment": {"class": "code", "origin": "operator"},
     "owner": {"class": "operator_text", "origin": "operator"},
@@ -37,7 +37,7 @@
     "job_id": {"class": "identifier", "origin": "application"},
     "apphub_application_id": {"class": "identifier", "origin": "application"},
     "outcome_id": {"class": "identifier", "origin": "application"},
-    "pricing_mode": {"class": "code", "origin": "pipeline"}
+    "pricing_mode": {"class": "code", "origin": "application"}
   },
   "gold_handoff_burst_metrics_1m": {
     "source_region": {"class": "region", "origin": "pipeline"},
@@ -48,9 +48,9 @@
   "gold_handoff_capacity_allocations": {
     "source_region": {"class": "region", "origin": "pipeline"},
     "allocation_id": {"class": "identifier", "origin": "operator"},
-    "pool_id": {"class": "identifier", "origin": "operator"},
+    "pool_id": {"class": "identifier", "origin": "application"},
     "order_id": {"class": "identifier", "origin": "operator"},
-    "runtime_pool_id": {"class": "identifier", "origin": "operator"},
+    "runtime_pool_id": {"class": "identifier", "origin": "application"},
     "app_id": {"class": "identifier", "origin": "operator"},
     "business_unit": {"class": "code", "origin": "operator"},
     "cost_center": {"class": "code", "origin": "operator"}
@@ -58,8 +58,8 @@
   "gold_handoff_capacity_pools": {
     "source_region": {"class": "region", "origin": "pipeline"},
     "order_id": {"class": "identifier", "origin": "operator"},
-    "pool_id": {"class": "identifier", "origin": "operator"},
-    "runtime_pool_id": {"class": "identifier", "origin": "operator"},
+    "pool_id": {"class": "identifier", "origin": "application"},
+    "runtime_pool_id": {"class": "identifier", "origin": "application"},
     "cloud_provider": {"class": "code", "origin": "operator"},
     "scope_key": {"class": "identifier", "origin": "operator"},
     "model": {"class": "name", "origin": "operator"},
@@ -72,27 +72,27 @@
     "eval_run_id": {"class": "identifier", "origin": "application"},
     "trace_id": {"class": "identifier", "origin": "application"},
     "outcome_id": {"class": "identifier", "origin": "application"},
-    "apphub_application_id": {"class": "identifier", "origin": "pipeline"},
-    "rubric_id": {"class": "identifier", "origin": "operator"},
-    "rubric_version": {"class": "code", "origin": "operator"},
-    "judge_model": {"class": "name", "origin": "pipeline"},
-    "judge_model_snapshot_id": {"class": "identifier", "origin": "pipeline"},
-    "judge_prompt_sha256": {"class": "identifier", "origin": "pipeline"},
-    "sampling_stratum": {"class": "code", "origin": "pipeline"},
-    "judge_status": {"class": "code", "origin": "pipeline"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
+    "rubric_id": {"class": "identifier", "origin": "application"},
+    "rubric_version": {"class": "code", "origin": "application"},
+    "judge_model": {"class": "name", "origin": "application"},
+    "judge_model_snapshot_id": {"class": "identifier", "origin": "application"},
+    "judge_prompt_sha256": {"class": "identifier", "origin": "application"},
+    "sampling_stratum": {"class": "code", "origin": "application"},
+    "judge_status": {"class": "code", "origin": "application"},
     "case_id": {"class": "identifier", "origin": "application"},
     "shadow_of_trace_id": {"class": "identifier", "origin": "application"},
     "experiment_id": {"class": "identifier", "origin": "application"},
     "variant_id": {"class": "identifier", "origin": "application"},
     "eval_split": {"class": "code", "origin": "application"},
-    "policy_sha256": {"class": "identifier", "origin": "pipeline"},
-    "amended_clause_ids": {"class": "operator_text", "origin": "operator"},
-    "target_clause_id": {"class": "identifier", "origin": "operator"}
+    "policy_sha256": {"class": "identifier", "origin": "application"},
+    "amended_clause_ids": {"class": "code_list", "origin": "application"},
+    "target_clause_id": {"class": "identifier", "origin": "application"}
   },
   "gold_handoff_nudge_events": {
     "source_region": {"class": "region", "origin": "pipeline"},
     "event_id": {"class": "identifier", "origin": "application"},
-    "trace_owner_app_id": {"class": "identifier", "origin": "pipeline"},
+    "trace_owner_app_id": {"class": "identifier", "origin": "application"},
     "nudge_id": {"class": "identifier", "origin": "application"},
     "event_type": {"class": "code", "origin": "application"},
     "feedback_reason": {"class": "code", "origin": "application"}
@@ -100,8 +100,8 @@
   "gold_handoff_open_kpi": {
     "source_region": {"class": "region", "origin": "pipeline"},
     "timestamp": {"class": "code", "origin": "pipeline"},
-    "apphub_application_id": {"class": "identifier", "origin": "pipeline"},
-    "tenant": {"class": "identifier", "origin": "pipeline"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
+    "tenant": {"class": "identifier", "origin": "application"},
     "model_name": {"class": "name", "origin": "application"},
     "model": {"class": "name", "origin": "application"},
     "finops_traffic_type": {"class": "code", "origin": "application"},
@@ -113,7 +113,7 @@
     "span_id": {"class": "identifier", "origin": "application"},
     "parent_span_id": {"class": "identifier", "origin": "application"},
     "span_name": {"class": "name", "origin": "application"},
-    "apphub_application_id": {"class": "identifier", "origin": "pipeline"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
     "business_unit": {"class": "code", "origin": "pipeline"},
     "cost_center": {"class": "code", "origin": "operator"},
     "service_name": {"class": "name", "origin": "application"},
@@ -149,7 +149,7 @@
   "gold_handoff_outcomes": {
     "source_region": {"class": "region", "origin": "pipeline"},
     "outcome_id": {"class": "identifier", "origin": "application"},
-    "apphub_application_id": {"class": "identifier", "origin": "pipeline"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
     "business_unit": {"class": "code", "origin": "pipeline"},
     "source_mode": {"class": "name", "origin": "application"},
     "agent_name": {"class": "name", "origin": "application"},
@@ -157,7 +157,7 @@
   },
   "gold_handoff_request_reconciliation": {
     "source_region": {"class": "region", "origin": "pipeline"},
-    "apphub_application_id": {"class": "identifier", "origin": "pipeline"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
     "model_name": {"class": "name", "origin": "application"},
     "reconciliation_status": {"class": "code", "origin": "pipeline"}
   },
@@ -166,7 +166,7 @@
     "label_id": {"class": "identifier", "origin": "operator"},
     "trace_id": {"class": "identifier", "origin": "application"},
     "outcome_id": {"class": "identifier", "origin": "application"},
-    "apphub_application_id": {"class": "identifier", "origin": "operator"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
     "rubric_id": {"class": "identifier", "origin": "operator"},
     "rubric_version": {"class": "code", "origin": "operator"},
     "rater_id": {"class": "identifier", "origin": "operator"},
@@ -193,7 +193,7 @@
   "gold_handoff_trace_eval": {
     "source_region": {"class": "region", "origin": "pipeline"},
     "trace_id": {"class": "identifier", "origin": "application"},
-    "apphub_application_id": {"class": "identifier", "origin": "pipeline"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
     "business_unit": {"class": "code", "origin": "pipeline"},
     "effective_risk_tier": {"class": "code", "origin": "pipeline"},
     "risk_tier": {"class": "code", "origin": "pipeline"},
@@ -206,7 +206,7 @@
   },
   "gold_handoff_workload_thresholds": {
     "source_region": {"class": "region", "origin": "pipeline"},
-    "apphub_application_id": {"class": "identifier", "origin": "operator"},
+    "apphub_application_id": {"class": "identifier", "origin": "application"},
     "display_name": {"class": "operator_text", "origin": "operator"},
     "cost_center": {"class": "code", "origin": "operator"},
     "autonomy_tier": {"class": "code", "origin": "operator"},
