@@ -86,12 +86,14 @@ class _FakeCloudCli:
     bucket_labels: dict[str, dict[str, str]] = field(default_factory=dict)
     fail_step5_transfer: bool = False
     impersonate_fail_times: int = 0
+    iam_binding_fail_times: int = 0
     transfer_fail_times: int = 0
     plan_error_view: str | None = None
     datasets: dict[str, dict[str, str]] = field(init=False)
     commands: list[list[str]] = field(default_factory=list, init=False)
     sql_inputs: list[tuple[list[str], str]] = field(default_factory=list, init=False)
     _imp_attempts: int = field(default=0, init=False)
+    _iam_binding_attempts: int = field(default=0, init=False)
     _xfer_attempts: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
@@ -191,12 +193,19 @@ class _FakeCloudCli:
     def _handle_gcloud(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
         if cmd[1:4] == ["config", "get-value", "account"]:
             return _ok_proc(cmd, "operator-caller@example.invalid\n")
-        if cmd[1:3] == ["auth", "print-access-token"]:
+        if cmd[1:3] == ["projects", "add-iam-policy-binding"]:
+            self._iam_binding_attempts += 1
+            if self._iam_binding_attempts <= self.iam_binding_fail_times:
+                return _err_proc(
+                    cmd,
+                    "ERROR: INVALID_ARGUMENT: Service account bq-eval-xfer@example.invalid does not exist.",
+                )
+        elif cmd[1:3] == ["auth", "print-access-token"]:
             self._imp_attempts += 1
             if self._imp_attempts <= self.impersonate_fail_times:
                 return _err_proc(cmd, "ERROR: PERMISSION_DENIED: Caller lacks tokenCreator")
             return _ok_proc(cmd, "fake-impersonated-token\n")
-        if cmd[1:3] == ["storage", "buckets"] and len(cmd) >= 5:
+        elif cmd[1:3] == ["storage", "buckets"] and len(cmd) >= 5:
             bname = cmd[4].removeprefix("gs://")
             if cmd[3] == "create":
                 self.bucket_labels.setdefault(bname, {})
@@ -433,8 +442,8 @@ def test_fake_cli_happy_path_deploy_grants_impersonation_negative_checks_and_tea
 
 @pytest.mark.unit
 def test_fake_cli_iam_propagation_retries_succeed_on_third_attempt(tmp_path: Path) -> None:
-    """Transient IAM propagation errors on token mint and impersonated transfer retry and succeed."""
-    fake = _FakeCloudCli(impersonate_fail_times=2, transfer_fail_times=2)
+    """Transient IAM binding and propagation errors retry and succeed."""
+    fake = _FakeCloudCli(iam_binding_fail_times=2, impersonate_fail_times=2, transfer_fail_times=2)
     slept: list[float] = []
     cfg = RegionHubProofConfig(
         region_project="region-project-example",
@@ -451,7 +460,7 @@ def test_fake_cli_iam_propagation_retries_succeed_on_third_attempt(tmp_path: Pat
     )
     receipt = run_region_hub_proof(cfg, adapter, provenance=collect_provenance())
     assert receipt["same_location_transfer"]["status"] == "completed"  # type: ignore[index]
-    assert slept == [1.0, 2.0, 1.0, 2.0]
+    assert slept == [1.0, 2.0, 1.0, 2.0, 1.0, 2.0]
 
 
 @pytest.mark.unit

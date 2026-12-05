@@ -516,6 +516,27 @@ class BigQueryCliProofAdapter:
         prefix = "serviceAccount" if account.endswith(".gserviceaccount.com") else "user"
         return f"{prefix}:{account}"
 
+    def _exec_iam_binding(self, cmd: list[str], *, label: str) -> None:
+        if self.config.plan_only:
+            self._exec(cmd)
+            return
+        last_err = ""
+        for attempt in range(len(self.iam_retry_delays_s) + 1):
+            proc = self._exec(cmd)
+            if proc.returncode == 0:
+                return
+            last_err = sanitized_cli_error(proc)
+            lower = last_err.lower()
+            retryable = any(
+                tok in lower
+                for tok in ("does not exist", "not found", "concurrent", "aborted", "404", "409")
+            )
+            if retryable and attempt < len(self.iam_retry_delays_s):
+                self.sleep_fn(self.iam_retry_delays_s[attempt])
+                continue
+            break
+        raise OSError(f"IAM binding failed for {label}: {last_err}")
+
     def provision_transfer_identity(
         self,
         config: RegionHubProofConfig,
@@ -541,7 +562,7 @@ class BigQueryCliProofAdapter:
                 raise OSError(f"Failed to create transfer service account: {detail}")
 
         caller_member = self._resolve_caller_member()
-        self._exec(
+        self._exec_iam_binding(
             [
                 gcloud_bin,
                 "iam",
@@ -551,9 +572,10 @@ class BigQueryCliProofAdapter:
                 f"--project={config.hub_project}",
                 f"--member={caller_member}",
                 "--role=roles/iam.serviceAccountTokenCreator",
-            ]
+            ],
+            label="hub:sa:roles/iam.serviceAccountTokenCreator",
         )
-        self._exec(
+        self._exec_iam_binding(
             [
                 gcloud_bin,
                 "projects",
@@ -562,7 +584,8 @@ class BigQueryCliProofAdapter:
                 f"--member=serviceAccount:{sa_email}",
                 "--role=roles/bigquery.jobUser",
                 "--condition=None",
-            ]
+            ],
+            label="hub:project:roles/bigquery.jobUser",
         )
         handoff_ds = prefixed_dataset(config.dataset_prefix, "agent_eval_handoff")
         self._grant_dataset_role(config.region_project, handoff_ds, sa_email, "READER")
@@ -649,7 +672,7 @@ class BigQueryCliProofAdapter:
                 ]
             )
         if transfer_sa:
-            self._exec(
+            self._exec_iam_binding(
                 [
                     gcloud_bin,
                     "storage",
@@ -658,7 +681,8 @@ class BigQueryCliProofAdapter:
                     f"gs://{bucket}",
                     f"--member=serviceAccount:{transfer_sa}",
                     "--role=roles/storage.objectAdmin",
-                ]
+                ],
+                label="hub:bucket:roles/storage.objectAdmin",
             )
         prefix = f"gs://{bucket}/bq-eval-proof/{config.run_id}"
         return BridgeBucketResult(
