@@ -10,7 +10,7 @@ tags: [bq-eval, operations]
 
 ## 1. Deployment Topologies (`bq-eval bootstrap`)
 
-Product CLI commands (`bootstrap`, `transfer-handoff`, `capacity-export`, `sme-kit`) run on a base install (`uv sync --frozen`, no `sqlglot` or demo packages); add `--extra runner`, `--extra demo`, or `--extra dev` for the offline SQL runner, demo workbench, or test suite (`ADR-071`). All four modes render from one authoritative `SQL_MANIFEST` (`17` Silver + `31` Gold `.sql` files under `sql/silver/` and `sql/gold/{shared,regional,hub,outward}/`) and one typed `DeploySettings` contract, through the renderer the offline runner also uses (`ADR-062`):
+Product CLI commands (`bootstrap`, `transfer-handoff`, `capacity-export`, `sme-kit`) run on a base install (`uv sync --frozen`, no `sqlglot` or demo packages); add `--extra runner`, `--extra demo`, or `--extra dev` for the offline SQL runner, demo workbench, or test suite (`ADR-071`). All four modes render from one authoritative `SQL_MANIFEST` (`17` Silver + `32` Gold `.sql` files under `sql/silver/` and `sql/gold/{shared,regional,hub,outward}/`) and one typed `DeploySettings` contract, through the renderer the offline runner also uses (`ADR-062`):
 
 | Mode | Where It Deploys | What It Creates | Primary Callers |
 | :--- | :--- | :--- | :--- |
