@@ -1,0 +1,546 @@
+{
+  "adapter_kind": "live_cli",
+  "captured_at_utc": "2026-12-05T16:28:36.404428+00:00",
+  "deploy": {
+    "hub": {
+      "mode": "gold-hub",
+      "standin_table_count": 0,
+      "statements_applied": 56,
+      "statements_failed": 0,
+      "statements_skipped": 0,
+      "statements_total": 56
+    },
+    "region": {
+      "mode": "regional-eval",
+      "standin_table_count": 0,
+      "statements_applied": 182,
+      "statements_failed": 0,
+      "statements_skipped": 0,
+      "statements_total": 182
+    }
+  },
+  "free_text_audit": {
+    "any_hub_leak": false,
+    "hub_tables": {
+      "gold_handoff_allowed_models": false,
+      "gold_handoff_app_registry": false,
+      "gold_handoff_bq_query_jobs": false,
+      "gold_handoff_burst_metrics_1m": false,
+      "gold_handoff_capacity_allocations": false,
+      "gold_handoff_capacity_pools": false,
+      "gold_handoff_eval_verdicts": false,
+      "gold_handoff_nudge_events": false,
+      "gold_handoff_open_kpi": false,
+      "gold_handoff_open_waterfall": false,
+      "gold_handoff_outcome_traces": false,
+      "gold_handoff_outcomes": false,
+      "gold_handoff_request_reconciliation": false,
+      "gold_handoff_sme_labels": false,
+      "gold_handoff_staging_runs": false,
+      "gold_handoff_tombstones": false,
+      "gold_handoff_trace_eval": false,
+      "gold_handoff_workload_thresholds": false
+    },
+    "region_restricted_present": true
+  },
+  "gcs_bridge_transfer": {
+    "batch_id": "xfer-us-central1-proof04-gcs",
+    "bq_query_job_count": 1,
+    "eval_verdict_count": 8,
+    "manifest_sha256": "3bed53af01176e9067cc7d285e26bd7a3ca8dd45cbc154c36b86ea72565766c4",
+    "open_kpi_count": 2,
+    "open_waterfall_count": 9,
+    "outcome_count": 2,
+    "outcome_trace_count": 9,
+    "sme_label_count": 37,
+    "source_region": "us-central1",
+    "staging_run_count": 2,
+    "status": "completed",
+    "trace_eval_count": 9,
+    "transport_mode": "gcs_bridge",
+    "window_from_time": "2026-11-25 09:00:00",
+    "window_to_time": "2026-11-25 11:00:00"
+  },
+  "git_commit_sha": "6d71743",
+  "git_dirty": true,
+  "negative_checks": {
+    "region_gold": {
+      "denied": true,
+      "error_class": "AccessDenied"
+    },
+    "region_restricted_silver": {
+      "denied": true,
+      "error_class": "AccessDenied"
+    },
+    "status": "verified"
+  },
+  "probes": {
+    "events_open_3level": {
+      "error_class": null,
+      "ok": true,
+      "row_count": 5
+    },
+    "rule_gate_chain": {
+      "error_class": null,
+      "ok": true,
+      "row_count": 9
+    },
+    "timestamp_tvf_column": {
+      "error_class": null,
+      "ok": true,
+      "row_count": 2
+    }
+  },
+  "same_location_transfer": {
+    "batch_id": "xfer-us-central1-proof04-same",
+    "bq_query_job_count": 1,
+    "eval_verdict_count": 8,
+    "manifest_sha256": "17b8c9b1f895c67e66a03e92ea9190b65c014f425e250e4a8aaad0a33a9c3f7b",
+    "open_kpi_count": 2,
+    "open_waterfall_count": 9,
+    "outcome_count": 2,
+    "outcome_trace_count": 9,
+    "sme_label_count": 37,
+    "source_region": "us-central1",
+    "staging_run_count": 1,
+    "status": "completed",
+    "trace_eval_count": 9,
+    "transport_mode": "bq_same_location",
+    "window_from_time": "2026-11-25 09:00:00",
+    "window_to_time": "2026-11-25 11:00:00"
+  },
+  "schema_version": "1.0",
+  "seed": {
+    "calibrated_app_id": "shared-global-app",
+    "table_row_counts": {
+      "agent_eval.bq_query_jobs": 1,
+      "agent_eval.eval_results": 8,
+      "agent_eval.sme_labels": 37,
+      "agent_eval.workload_thresholds": 2,
+      "obs_traces._AllSpans": 9,
+      "silver_internal.workflow_events_app": 2,
+      "silver_internal.workflow_events_sor": 3,
+      "silver_open.burst_metrics_1m": 1,
+      "silver_ref.allowed_models": 1,
+      "silver_ref.app_registry": 2,
+      "silver_ref.capacity_allocations": 1,
+      "silver_ref.capacity_pools": 1
+    },
+    "uncalibrated_app_id": "shared-partner-app"
+  },
+  "sql_changed_since_live_capture": false,
+  "sql_file_sha256": {
+    "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
+    "gold/hub/cpvo_views.sql": "e8d7e18f67f3e5d85127e96f32993d3ef366e16f23b8cefe8c1b496db833d137",
+    "gold/hub/finops_monitoring.sql": "3e400d1434e837a7a5dcad2a3682ee0c50aadf1343a9d8a06dc1651f0b8243ac",
+    "gold/hub/handoff_health.sql": "44a1935aaed8d81b0488df194abf21baae042be7dd0303ec52b9da36d73b610e",
+    "gold/outward/hub_capacity_and_governance.sql": "3f0dde95aeb739c62cf49fc49bf4ef980283c1efac56ea3a113339ab36a8f412",
+    "gold/outward/regional_audit_and_optimizer.sql": "46a2cc161aa18721e6f475d35f65b73100c72405ed1d935935408f90d28fe58e",
+    "gold/regional/cost_views.sql": "8e0a3ac5625944416d080e59dd9756602e0355c645143b89cc2a4cf8d8727e99",
+    "gold/regional/cpvo_views.sql": "845dbf768ec2be607a83c335b83a37b0b877600ffbfb077a633646f6930ea379",
+    "gold/regional/ddl.sql": "6bcb6bdbf9a856672c72040cf8752817fe48da419a03c46a2f367512a41fa5ef",
+    "gold/regional/eval_gates.sql": "b1ce9275c0cb4a94dce8a2f2d34bf8966982274381de4343ccea4aab094a35f0",
+    "gold/regional/judge_turn_views.sql": "913c008cfedb49a842e00c1e284f26375af88c9c320dcf8e4cae94a63b429472",
+    "gold/regional/local_judges.sql": "aaaef906d7996799c077bdf88e5b152260bf37e40f754dc98cfb47c95af27f7b",
+    "gold/regional/outcome_adapters.sql": "ae35d26941faedb318aefe9df7222fc2dfaed30a9b9d1588c6d72e73d4f4c081",
+    "gold/regional/quota_guard.sql": "388d9ac366a7bd8b2116aaf90fca7b6fb9d157b715d1678c422bdc72dc4f94f3",
+    "gold/regional/request_reconciliation.sql": "25a2e1bfa769b372baa65f71f68a285383ab25f78e07963affb42c3e218ff941",
+    "gold/regional/staging_open.sql": "9048392bde11e9912bd1fff99d0bebd5ec1e18e6ad04405101e41a0a9e49acf9",
+    "gold/regional/staging_open_sources.sql": "e86ebf520ee50d670cba0ff92f8df67c24a18f1c29f2ce0df7d04dc3294ee6bb",
+    "gold/regional/staging_restricted.sql": "2abde8ffcaecab61096e3d156b9be10a46f57999a949a66b578c4be35e202c43",
+    "gold/regional/staging_restricted_sources.sql": "45f6f9731f4ff5725e1e6524edb99bb3064717f2323a856e0e5dfd3d073aea8b",
+    "gold/regional/tail_classes.sql": "91b5c503b98f4c3d35c3e1fe3aabf724039ad945aed3374b70856007f5eb0d47",
+    "gold/regional/trace_cost.sql": "35e303106784debaaa196caa3e0070feae3dcc536a31a45c0b90381b006ed12d",
+    "gold/regional/trace_waterfall.sql": "419d10a477d9bb60a64880c86e5e218965fa20b2a5ab0cdc118fd6e962a43466",
+    "gold/shared/calibrated_summary.sql": "22315a4b083001c636ab5eea4ad15a29872fef93bafa529db9bc72a234d9bf63",
+    "gold/shared/calibration_status.sql": "2d1a2b1296c8a8b30862dc6c9bffeea14a20ab1d10838a991a7101401fc8491c",
+    "gold/shared/calibration_views.sql": "4ffbeada8abb07946ece0569d303f4bf83ed60bfb98414e9ebffac14b2285c58",
+    "gold/shared/cost_views.sql": "721d0a9b15886d85e4240adc5eaf8e472d44352be4278df39d7e5d9910028698",
+    "gold/shared/ddl.sql": "ba5d5d1fbd8083f4120a3469f4c87b6997a9e89b61ef41adcac3fc6bd804821a",
+    "gold/shared/handoff_ddl.sql": "1af1b920a5905b587d1164bfc0287de639a7194116094662d2339d6dacc564d1",
+    "gold/shared/outcome_rollup.sql": "c51a363314143cfb51853861720c3c21aebcea52376d7aed962c8f13801f5d77",
+    "gold/shared/pricing_seed.sql": "0964ebcb6b437e2676cd3c759ad8cbaf126a8340293983e6fed7024273dcb89b",
+    "gold/shared/rubrics_seed.sql": "0b4c65a08ecacc7676525c8a45658a620e752262394b7ad7b2a78c0fb2883bf9",
+    "gold/shared/verdicts_and_ab.sql": "8c56b1e66fa2b41f99b0dd559e16b4b7127ba382643d0685cdf631d913a0ca14",
+    "gold/templates/gold_hub_transfer.sql.tpl": "8fc0b96bb30aec96ab5c977d4af52ab732d01f843c2edad34a9a1bd27a718896",
+    "silver/capacity/requests.sql": "3a245e0e637493a851d8ee4562344437c70cd0b0671538ffcb5c166f877dac41",
+    "silver/capacity/tables.sql": "12bf0397907368afe8a6934aa5594365af9cfe5f3db0521dafeb4696f4a4fca6",
+    "silver/events.sql": "a48e18f029e1f0166ef1133765909d059a340617b527ab9112b99e4e1d95ce88",
+    "silver/events_landed.sql": "8427fae932d30089db136b140585a5d8c9ba4ea429f52a92520816fcb9e1a0e1",
+    "silver/jcs.sql": "3a1d5e804d89cdc7d6be7449ea7e07439413ea3f48e092cb705018f34f04007e",
+    "silver/model_calls.sql": "4d0ef1a0e5200d45688068f1a30998624e2abfc37489fd7187a04dbf8ae094f4",
+    "silver/outcome_links.sql": "5f151c86fb09b4a5762a31f66e45c41d7d1e1d026427b60138a6e82aee04b1fb",
+    "silver/outcomes.sql": "b8b5822865fdc59c8970dc836635f47e1ec95b5959a6f19bb02d2127bef8779e",
+    "silver/reference.sql": "48fed845bd58d8a93807750f8aca7fd35db54fa76c98a48dada627542f25bf9c",
+    "silver/shape3.sql": "0bf259660716698154e5420ac70ec0de292dd8ab971cb216dc40663d56be5bd2",
+    "silver/spans.sql": "a891959b1b37c2184615ea93e3f1468fd4d82c67ec4d90203ae9df677af7e872",
+    "silver/tool_calls.sql": "d4c53efe36788b29f7082f6973f692c9b0f0fb7908492cee1794afaf8c1ee193",
+    "silver/trace_aux.sql": "809bdf1031f704b5d5e05a5f814c0928195599a4b856e0f6492b707e2321daab",
+    "silver/trace_payloads.sql": "4f3dad5c91eeaeb3870758114d407f91d2366d02998944772a2af33ca77863d0",
+    "silver/traces.sql": "46eeb1cffb5731af76809061550c895bd204eec0c348742613a2df30e5c7a899",
+    "silver/workflow_events.sql": "c501e8708fd431b366f373436c399547806081ce3c611d0d37160c5c7dd74cbf",
+    "silver/wrapper_views.sql": "d3b4b994f9870a4396d27bba821b54f934afe351aeddebd3e9ef8e7906fe2665"
+  },
+  "staging": {
+    "run_log_count": 1,
+    "statuses": [
+      "SUCCEEDED"
+    ]
+  },
+  "teardown": {
+    "deleted_bucket": true,
+    "deleted_bucket_objects": true,
+    "deleted_datasets": [
+      "region:bqeval_proof_obs_traces",
+      "region:bqeval_proof_obs_logs",
+      "region:bqeval_proof_silver_internal",
+      "region:bqeval_proof_silver_ref",
+      "region:bqeval_proof_silver_open",
+      "region:bqeval_proof_silver_restricted",
+      "region:bqeval_proof_agent_eval",
+      "region:bqeval_proof_agent_eval_internal",
+      "region:bqeval_proof_agent_eval_handoff",
+      "hub:bqeval_proof_agent_eval",
+      "hub:bqeval_proof_agent_eval_handoff"
+    ],
+    "deleted_service_account": true,
+    "refused_unlabelled": [],
+    "status": "completed"
+  },
+  "topology": {
+    "hub_role": "hub project",
+    "location": "US",
+    "region_role": "region project",
+    "source_region": "us-central1"
+  },
+  "transfer_identity": {
+    "grants_applied": [
+      "hub:sa:roles/iam.serviceAccountTokenCreator",
+      "region:agent_eval_handoff:READER",
+      "hub:project:roles/bigquery.jobUser",
+      "hub:agent_eval_handoff:WRITER"
+    ],
+    "status": "provisioned"
+  },
+  "view_parity": [
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 9,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 9,
+      "status": "equal",
+      "view_name": "v_default_model_pricing"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 9,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 9,
+      "status": "equal",
+      "view_name": "v_trace_waterfall"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 1,
+      "status": "equal",
+      "view_name": "v_bq_query_cost_attribution"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 2,
+      "status": "equal",
+      "view_name": "v_infra_cost_estimate"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 2,
+      "status": "equal",
+      "view_name": "v_attribution_coverage"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 1,
+      "status": "equal",
+      "view_name": "v_counterparty_spend"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 8,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 8,
+      "status": "equal",
+      "view_name": "v_eval_verdicts_text_free"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 3,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 3,
+      "status": "equal",
+      "view_name": "v_step3_eval_runs"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 0,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "both_empty",
+      "region_rows": 0,
+      "status": "equal",
+      "view_name": "v_step3_paired_run_comparison"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 0,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "both_empty",
+      "region_rows": 0,
+      "status": "equal",
+      "view_name": "v_step3_policy_nfr_gate"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 7,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 7,
+      "status": "equal",
+      "view_name": "v_risk_tier_agreement_gates"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 8,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 8,
+      "status": "equal",
+      "view_name": "v_eval_verdict_priced"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "",
+      "region_rows": 1,
+      "status": "equal",
+      "view_name": "v_eval_calibration_metrics"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_app_effective_risk_tier"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_handoff_health"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_judge_calibration_status"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_outcome_rollup"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_app_outcomes"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_cost_per_verified_outcome"
+    },
+    {
+      "diff_columns": [],
+      "error_class": "PlanError",
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "region_query_or_plan_error",
+      "region_rows": null,
+      "status": "plan_error",
+      "view_name": "v_agent_eval_and_finops_summary"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_inference_request_reconciliation"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_focus_three_pool_hourly_chargeback"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_interaction_session_lineage"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_nudge_feedback_summary"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_live_slo_and_429_breaches"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_capacity_hourly_burndown_export"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_staged_capacity_hourly_burndown_export"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_app_risk_governance"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_lob_model_lifecycle_export"
+    }
+  ]
+}

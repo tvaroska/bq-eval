@@ -1,4 +1,4 @@
-"""Tests for `bq_eval/runner/` table-function inlining, trace-store loader, and `< 5s` smoke (`M18-3`)."""
+"""Tests for `bq_eval/runner/` table-function inlining, trace-store loader, and `< 5s` smoke."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from bq_eval.runner.engine.loader import (
     OfflineSqlRunner,
     smoke_silver_fixtures,
 )
+from tests.support import assert_query_matches
 
 pytestmark = pytest.mark.sql_runner
 
@@ -478,7 +479,8 @@ def test_runner_fails_when_query_returns_no_rows_for_non_empty_expected(tmp_path
             / "synthetic_platform_gateway_proxy_spans.jsonl",
         )
         with pytest.raises(EmptyQueryResultError, match="Query returned 0 rows"):
-            runner.assert_query_matches(
+            assert_query_matches(
+                runner,
                 """
                 SELECT span_id
                 FROM `platform_traces._AllSpans`
@@ -487,7 +489,8 @@ def test_runner_fails_when_query_returns_no_rows_for_non_empty_expected(tmp_path
                 expected_file,
             )
 
-        matched = runner.assert_query_matches(
+        matched = assert_query_matches(
+            runner,
             """
             SELECT span_id
             FROM `platform_traces._AllSpans`
@@ -497,7 +500,8 @@ def test_runner_fails_when_query_returns_no_rows_for_non_empty_expected(tmp_path
         )
         assert len(matched.rows) == 1
 
-        empty_ok = runner.assert_query_matches(
+        empty_ok = assert_query_matches(
+            runner,
             "SELECT span_id FROM `platform_traces._AllSpans` WHERE span_id = 'missing'",
             [],
         )
@@ -515,7 +519,8 @@ def test_runner_fails_when_query_returns_no_rows_for_non_empty_expected(tmp_path
                 }
             ],
         )
-        runner.assert_query_matches(
+        assert_query_matches(
+            runner,
             "SELECT ok, count, tags, meta, ts FROM `obs_traces.match_probe`",
             [
                 {
@@ -528,7 +533,8 @@ def test_runner_fails_when_query_returns_no_rows_for_non_empty_expected(tmp_path
             ],
         )
         with pytest.raises(AssertionError, match="row 0"):
-            runner.assert_query_matches(
+            assert_query_matches(
+                runner,
                 "SELECT ok FROM `obs_traces.match_probe`",
                 [{"ok": False}],
             )
@@ -613,7 +619,7 @@ def test_runner_struct_array_agg_unnest_and_byte_length() -> None:
 
 
 def test_bigquery_truth_table() -> None:
-    """`A-28`: Pin BigQuery scalar/aggregate/JSON/timestamp/QUALIFY dialect semantics and documented stand-ins."""
+    """Pin BigQuery scalar/aggregate/JSON/timestamp/QUALIFY dialect semantics and documented stand-ins."""
     with OfflineSqlRunner(
         RunnerConfig(current_date_utc="2026-11-25", session_user="alice@example.invalid")
     ) as runner:
@@ -714,7 +720,7 @@ def test_bigquery_truth_table() -> None:
 
 
 def test_bigquery_qualify_standins_and_strict_casts() -> None:
-    """`A-28`: Pin `QUALIFY`+`ORDER BY`+`LIMIT`, stand-ins, strict `CAST` errors, and table-function inlining."""
+    """Pin `QUALIFY`+`ORDER BY`+`LIMIT`, stand-ins, strict `CAST` errors, and table-function inlining."""
     with OfflineSqlRunner(
         RunnerConfig(current_date_utc="2026-11-25", session_user="alice@example.invalid")
     ) as runner:

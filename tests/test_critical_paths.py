@@ -10,15 +10,16 @@ from pydantic import ValidationError
 from bq_eval.core.contract.otel import (
     GenAISpanKind,
     OTelGenAISpanRecord,
-    resolve_application_id,
+    _resolve_application_id,
 )
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.engine.calibration import (
+    _rogan_gladen_wilson_ci,
+    _StratifiedCiContext,
     build_calibration_result,
     compute_gwet_ac2,
     evaluate_calibration_agreement_gate,
     rogan_gladen_calibrate,
-    rogan_gladen_wilson_ci,
     stratified_rogan_gladen_calibrate,
     stratum_specific_rogan_gladen_calibrate,
 )
@@ -223,19 +224,19 @@ def test_numeric_gates_fail_closed_on_nan_negative_and_out_of_range() -> None:
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     strata_unequal = [(950, 50, 48), (50, 50, 10)]
     res_wilson = stratified_rogan_gladen_calibrate(strata_unequal, cm, ci_method="wilson_plugin")
-    naive_wilson = rogan_gladen_wilson_ci(
+    naive_wilson = _rogan_gladen_wilson_ci(
         observed_pass_rate=res_wilson.raw_pass_rate,
         sample_size=100,
         confusion=cm,
     )
     assert (res_wilson.ci_95_lower, res_wilson.ci_95_upper) != pytest.approx(naive_wilson, abs=1e-6)
     with pytest.raises(ValueError, match="finite and non-negative"):
-        rogan_gladen_wilson_ci(0.8, 100, cm, stratified_var_p_obs=-0.01)
+        _rogan_gladen_wilson_ci(0.8, 100, cm, ctx=_StratifiedCiContext(stratified_var_p_obs=-0.01))
 
 
 @pytest.mark.sql_runner
 def test_unjudged_stratum_fails_closed() -> None:
-    """Any unjudged population stratum fails closed to NULL / UNCALIBRATED (`A-1`, `A-15`)."""
+    """Any unjudged population stratum fails closed to NULL / UNCALIBRATED."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
 
@@ -284,7 +285,7 @@ def test_unjudged_stratum_fails_closed() -> None:
 
 @pytest.mark.sql_runner
 def test_judged_exceeding_population_fails_closed() -> None:
-    """`A-15`: Orphan `eval_results` trace IDs or `judged_n > pop_n` fail closed to UNCALIBRATED / NULL."""
+    """Orphan `eval_results` trace IDs or `judged_n > pop_n` fail closed to UNCALIBRATED / NULL."""
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     with pytest.raises(ValueError, match="cannot exceed population_count"):
         stratified_rogan_gladen_calibrate([(10, 11, 10)], cm)
@@ -314,7 +315,7 @@ def test_judged_exceeding_population_fails_closed() -> None:
 
 @pytest.mark.sql_runner
 def test_agreement_gate_minimum_pairs_and_status() -> None:
-    """`A-13` / `A-18`: `passes_irr_gate = FALSE` blocks `CALIBRATED`, enforces `RL-1 >= 100`, and flags `STALE_CALIBRATION`."""
+    """`passes_irr_gate = FALSE` blocks `CALIBRATED`, enforces `RL-1 >= 100`, and flags `STALE_CALIBRATION`."""
     spans = _span_batch("irr", "irr-app", 15)
     short_pairs_res = eval_traces(
         spans=spans,
@@ -388,7 +389,7 @@ def test_agreement_gate_minimum_pairs_and_status() -> None:
 
 @pytest.mark.unit
 def test_python_calibration_enforces_minimum_samples() -> None:
-    """`A-16` / `A-25`: `rogan_gladen_calibrate` enforces `MIN_CALIBRATED_*` and `RL-1 >= 100` fail-closed default."""
+    """`rogan_gladen_calibrate` enforces `MIN_CALIBRATED_*` and `RL-1 >= 100` fail-closed default."""
     cm_valid = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     with pytest.raises(ValueError, match="sample_size"):
         rogan_gladen_calibrate(0.9, 9, cm_valid, risk_tier="RL-3b")
@@ -406,7 +407,7 @@ def test_python_calibration_enforces_minimum_samples() -> None:
 
 @pytest.mark.slow
 def test_boundary_interval_not_degenerate() -> None:
-    """Lang & Reiczigel (2014) CI never collapses at 100%/0% boundaries and enforces min-n (`A-2`)."""
+    """Lang & Reiczigel (2014) CI never collapses at 100%/0% boundaries and enforces min-n."""
     cm_std = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     spans_15 = _span_batch("b15", "b15-app", 15)
     sq_15 = eval_traces(
@@ -461,7 +462,7 @@ def test_boundary_interval_not_degenerate() -> None:
 
 @pytest.mark.sql_runner
 def test_negative_youden_j_stays_null() -> None:
-    """Negative Youden's J fails closed to NULL in SQL/Python, plus app-id fallback (`T-5`)."""
+    """Negative Youden's J fails closed to NULL in SQL/Python, plus app-id fallback."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     cm_neg = ConfusionMatrix(tp=4, fn=6, tn=4, fp=6)
     spans = [
@@ -492,13 +493,15 @@ def test_negative_youden_j_stays_null() -> None:
     assert sq_neg_imb.calibrated_pass_rate is None
 
     with pytest.raises(ValueError, match="uncalibrated after Wilson adjustment"):
-        rogan_gladen_wilson_ci(0.75, 20, cm_neg, risk_tier="RL-3b")
-    assert resolve_application_id(None, {"service.name": "self-reported-svc"}) == "unregistered_app"
+        _rogan_gladen_wilson_ci(0.75, 20, cm_neg, ctx=_StratifiedCiContext(risk_tier="RL-3b"))
+    assert (
+        _resolve_application_id(None, {"service.name": "self-reported-svc"}) == "unregistered_app"
+    )
 
 
 @pytest.mark.sql_runner
 def test_outcome_requires_step1() -> None:
-    """Verified outcome requires trace Step-1 pass, explicit `succeeded`, fail-closed flag, and ANDed signals (`A-4`)."""
+    """Verified outcome requires trace Step-1 pass, explicit `succeeded`, fail-closed flag, and ANDed signals."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans: list[OTelGenAISpanRecord] = []
 
@@ -729,7 +732,7 @@ def _assert_sampled_weights_and_eval_run_exclusion() -> None:
 
 @pytest.mark.slow
 def test_sampling_and_stratum_fail_closed() -> None:
-    """`S-27`: Inverse-probability weights, required SME strata, per-stratum floors, and per-stratum Wilson CIs."""
+    """Inverse-probability weights, required SME strata, per-stratum floors, and per-stratum Wilson CIs."""
     _assert_sampled_weights_and_eval_run_exclusion()
     spans_200 = [
         *_span_batch("ci-h", "ci-stratum-app", 190),
@@ -795,7 +798,7 @@ def test_sampling_and_stratum_fail_closed() -> None:
 
 @pytest.mark.sql_runner
 def test_calibration_stratum_floors() -> None:
-    """`A-25`: Unknown/None/case-variant tiers default to `RL-1`, per-stratum floors hold, `eff_n <= n`, delta CI non-zero at 100%."""
+    """Unknown/None/case-variant tiers default to `RL-1`, per-stratum floors hold, `eff_n <= n`, delta CI non-zero at 100%."""
     cm_ok = ConfusionMatrix(tp=45, fn=5, tn=45, fp=5)
     for raw_tier in (None, "", "unknown-tier", "rl-1", "RL1"):
         with pytest.raises(ValueError, match=">= 100"):
@@ -822,7 +825,9 @@ def test_calibration_stratum_floors() -> None:
     res_st = stratified_rogan_gladen_calibrate(
         [(950, 50, 48), (50, 5, 5)], cm_ok, ci_method="wilson_plugin", risk_tier="RL-3b"
     )
-    naive_lo, naive_hi = rogan_gladen_wilson_ci(res_st.raw_pass_rate, 55, cm_ok, risk_tier="RL-3b")
+    naive_lo, naive_hi = _rogan_gladen_wilson_ci(
+        res_st.raw_pass_rate, 55, cm_ok, ctx=_StratifiedCiContext(risk_tier="RL-3b")
+    )
     assert (res_st.ci_95_upper - res_st.ci_95_lower) > (naive_hi - naive_lo)
 
     # Delta CI at 100% observed rate with perfect judge stays non-degenerate (non-zero width).

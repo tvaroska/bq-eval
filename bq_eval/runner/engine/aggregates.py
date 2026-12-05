@@ -41,7 +41,7 @@ class _DescOrderVal:
         return bool(self.val > other.val)  # type: ignore[operator]
 
 
-def typed_order_key(
+def _typed_order_key(
     keys: Sequence[object],
     dirs: Sequence[bool],
 ) -> tuple[tuple[int, object], ...]:
@@ -107,7 +107,7 @@ class SQLiteArrayAtAgg:
         typed_val: SqliteValue = (
             val if isinstance(val, (str, int, float, bytes)) or val is None else str(val)
         )
-        self.items.append((typed_order_key(keys, dirs), len(self.items), typed_val))
+        self.items.append((_typed_order_key(keys, dirs), len(self.items), typed_val))
 
     def finalize(self) -> SqliteValue:
         # In BigQuery, ARRAY_AGG with zero retained elements returns NULL, and NULL[OFFSET(n)] is NULL.
@@ -122,7 +122,7 @@ class SQLiteArrayAtAgg:
 
 
 class SQLiteStringAgg:
-    """SQLite aggregate for `STRING_AGG(val, sep ORDER BY k_i [ASC|DESC])` (`A-23`)."""
+    """SQLite aggregate for `STRING_AGG(val, sep ORDER BY k_i [ASC|DESC])`."""
 
     def __init__(self) -> None:
         self.items: list[tuple[tuple[tuple[int, object], ...], int, str]] = []
@@ -135,7 +135,7 @@ class SQLiteStringAgg:
             return
         keys = key_dir_args[0::2]
         dirs = [bool(d) for d in key_dir_args[1::2]]
-        self.items.append((typed_order_key(keys, dirs), len(self.items), str(val)))
+        self.items.append((_typed_order_key(keys, dirs), len(self.items), str(val)))
 
     def finalize(self) -> str | None:
         if not self.items:
@@ -145,7 +145,7 @@ class SQLiteStringAgg:
 
 
 class SQLiteJsonArrayAgg:
-    """SQLite aggregate emitting a JSON array ordered by typed `(k_i, desc_i)` pairs (`A-23`)."""
+    """SQLite aggregate emitting a JSON array ordered by typed `(k_i, desc_i)` pairs."""
 
     def __init__(self) -> None:
         self.items: list[tuple[tuple[tuple[int, object], ...], int, object]] = []
@@ -160,7 +160,7 @@ class SQLiteJsonArrayAgg:
         dirs = [bool(d) for d in key_dir_args[1::2]]
         self.items.append(
             (
-                typed_order_key(keys, dirs),
+                _typed_order_key(keys, dirs),
                 len(self.items),
                 _json_array_agg_elem(val),
             )

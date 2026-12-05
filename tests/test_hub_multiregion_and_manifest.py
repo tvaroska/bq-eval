@@ -11,13 +11,14 @@ from pathlib import Path
 import pytest
 
 from bq_eval.cli.capacity_cmd import build_capacity_export_envelope
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import HandoffTransferSpec
 from bq_eval.core.contract.sql_manifest import SQL_MANIFEST, SqlManifestEntry
-from bq_eval.core.engine.ports import BigQueryEvalBackend
 from bq_eval.deploy.engine.bootstrap import (
     render_bootstrap_statements,
     validate_bootstrap_offline,
 )
+from bq_eval.deploy.engine.bq_client import BigQueryEvalBackend
 from bq_eval.deploy.engine.handoff_contract import validate_manifest_invariants
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
@@ -113,7 +114,7 @@ def test_manifest_side_folder_and_orphan_enforcement_negative_controls(tmp_path:
         "SELECT 1;\n", encoding="utf-8"
     )
     r_orphan, _ = validate_bootstrap_offline(
-        mode="gold-hub", project_id="hub-proj", sql_dir=mut_orphan
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_orphan
     )
     assert not r_orphan.passed
     assert any("missing from SQL_MANIFEST" in e for e in r_orphan.errors), r_orphan.errors
@@ -123,7 +124,7 @@ def test_manifest_side_folder_and_orphan_enforcement_negative_controls(tmp_path:
     (mut_legacy / "core").mkdir(parents=True, exist_ok=True)
     (mut_legacy / "core" / "stray.sql").write_text("SELECT 1;\n", encoding="utf-8")
     r_legacy, _ = validate_bootstrap_offline(
-        mode="gold-hub", project_id="hub-proj", sql_dir=mut_legacy
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_legacy
     )
     assert not r_legacy.passed
     assert any("Legacy sql/core/" in e for e in r_legacy.errors), r_legacy.errors
@@ -154,8 +155,10 @@ def test_eval_gates_readable_multiline_and_under_routine_cap() -> None:
         assert link_max <= 145, f"Compacted SQL line detected in {file_name} ({link_max} chars)"
 
     report, stmts = validate_bootstrap_offline(
-        mode="regional-eval",
-        project_id="very-long-gcp-project-id-01234",
+        DeploySettings(
+            mode="regional-eval",
+            project_id="very-long-gcp-project-id-01234",
+        )
     )
     assert report.passed, report.errors
     for function_name in ("gold_trace_rule_gate", *(name for _, name in later_links)):
@@ -281,14 +284,15 @@ def _assert_multiregion_capacity_export_v12(hub: OfflineSqlRunner) -> None:
 @pytest.mark.sql_runner
 def test_two_region_shared_app_id_isolates_all_27_hub_views_and_capacity_export() -> None:
     """Two regions sharing identical `apphub_application_id` stay isolated across all 27 non-pricing Hub views."""
-    hub_stmts = render_bootstrap_statements(mode="gold-hub", project_id="hub-proj")
+    hub_stmts = render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj"))
     hub_views = sorted(
         m.group(1).rsplit(".", 1)[-1]
         for _, stmt in hub_stmts
         if (m := _VIEW_NAME_RE.match(stmt)) is not None
     )
-    assert "v_default_model_pricing" in hub_views
-    non_pricing_views = [v for v in hub_views if v != "v_default_model_pricing"]
+    static_lookup_views = {"v_default_model_pricing", "v_risk_tier_agreement_gates"}
+    assert static_lookup_views <= set(hub_views)
+    non_pricing_views = [v for v in hub_views if v not in static_lookup_views]
     assert len(non_pricing_views) == 27, (len(non_pricing_views), non_pricing_views)
 
     with (
@@ -378,55 +382,57 @@ def test_two_region_shared_app_id_isolates_all_27_hub_views_and_capacity_export(
             str(cpvo_by_reg["us-central1"]["total_cost_with_infra_usd"])
         )
 
-        # Assert all 12 newly region-keyed views keep us-central1 & europe-west1 strictly separate.
-        for vname in (
-            "v_capacity_hourly_burndown_export",
-            "v_staged_capacity_hourly_burndown_export",
-            "v_attribution_coverage",
-            "v_counterparty_spend",
-            "v_infra_cost_estimate",
-            "v_app_risk_governance",
-            "v_lob_model_lifecycle_export",
-            "v_focus_three_pool_hourly_chargeback",
-            "v_interaction_session_lineage",
-            "v_nudge_feedback_summary",
-            "v_live_slo_and_429_breaches",
-            "v_inference_request_reconciliation",
-        ):
-            rows = hub.query(f"SELECT * FROM `agent_eval.{vname}`").rows  # noqa: S608
-            regions = {str(r["source_region"]) for r in rows}
-            assert regions == {"us-central1", "europe-west1"}, (
-                f"{vname} pooled or dropped regions: {regions} (rows={len(rows)})"
-            )
+        _assert_two_region_per_view_figures(hub)
 
-        # Spot-check distinct per-region figures for the shared app ID (never summed together!).
-        cap_by_reg = {
-            str(r["source_region"]): r
-            for r in hub.query(
-                "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` "
-                "WHERE apphub_application_id = 'shared-global-app'"
-            ).rows
-        }
-        assert int(str(cap_by_reg["us-central1"]["input_tokens"])) == 24_000
-        assert int(str(cap_by_reg["europe-west1"]["input_tokens"])) == 96_000
 
-        gov_by_reg = {
-            str(r["source_region"]): r
-            for r in hub.query(
-                "SELECT * FROM `agent_eval.v_app_risk_governance` "
-                "WHERE apphub_application_id = 'shared-global-app'"
-            ).rows
-        }
-        assert float(str(gov_by_reg["us-central1"]["funded_gsus"])) == pytest.approx(20.0)
-        assert float(str(gov_by_reg["europe-west1"]["funded_gsus"])) == pytest.approx(55.0)
+def _assert_two_region_per_view_figures(hub: OfflineSqlRunner) -> None:
+    for vname in (
+        "v_capacity_hourly_burndown_export",
+        "v_staged_capacity_hourly_burndown_export",
+        "v_attribution_coverage",
+        "v_counterparty_spend",
+        "v_infra_cost_estimate",
+        "v_app_risk_governance",
+        "v_lob_model_lifecycle_export",
+        "v_focus_three_pool_hourly_chargeback",
+        "v_interaction_session_lineage",
+        "v_nudge_feedback_summary",
+        "v_live_slo_and_429_breaches",
+        "v_inference_request_reconciliation",
+    ):
+        rows = hub.query(f"SELECT * FROM `agent_eval.{vname}`").rows  # noqa: S608
+        regions = {str(r["source_region"]) for r in rows}
+        assert regions == {"us-central1", "europe-west1"}, (
+            f"{vname} pooled or dropped regions: {regions} (rows={len(rows)})"
+        )
 
-        lob_by_reg = {
-            str(r["source_region"]): r
-            for r in hub.query(
-                "SELECT * FROM `agent_eval.v_lob_model_lifecycle_export` "
-                "WHERE model_name = 'gemini-3.8-flash'"
-            ).rows
-        }
-        assert lob_by_reg["us-central1"]["migration_target_model"] == "gemini-4-us"
-        assert lob_by_reg["europe-west1"]["migration_target_model"] == "gemini-4-eu"
-        _assert_multiregion_capacity_export_v12(hub)
+    cap_by_reg = {
+        str(r["source_region"]): r
+        for r in hub.query(
+            "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` "
+            "WHERE apphub_application_id = 'shared-global-app'"
+        ).rows
+    }
+    assert int(str(cap_by_reg["us-central1"]["input_tokens"])) == 24_000
+    assert int(str(cap_by_reg["europe-west1"]["input_tokens"])) == 96_000
+
+    gov_by_reg = {
+        str(r["source_region"]): r
+        for r in hub.query(
+            "SELECT * FROM `agent_eval.v_app_risk_governance` "
+            "WHERE apphub_application_id = 'shared-global-app'"
+        ).rows
+    }
+    assert float(str(gov_by_reg["us-central1"]["funded_gsus"])) == pytest.approx(20.0)
+    assert float(str(gov_by_reg["europe-west1"]["funded_gsus"])) == pytest.approx(55.0)
+
+    lob_by_reg = {
+        str(r["source_region"]): r
+        for r in hub.query(
+            "SELECT * FROM `agent_eval.v_lob_model_lifecycle_export` "
+            "WHERE model_name = 'gemini-3.8-flash'"
+        ).rows
+    }
+    assert lob_by_reg["us-central1"]["migration_target_model"] == "gemini-4-us"
+    assert lob_by_reg["europe-west1"]["migration_target_model"] == "gemini-4-eu"
+    _assert_multiregion_capacity_export_v12(hub)

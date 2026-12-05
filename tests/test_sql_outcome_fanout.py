@@ -1,4 +1,4 @@
-"""Gold-on-Silver multi-agent outcome fanout, multi-outcome trace gating (`S-17`), and entry-span infra (`S-20 / A-17`)."""
+"""Gold-on-Silver multi-agent outcome fanout, multi-outcome trace gating, and entry-span infra."""
 
 from __future__ import annotations
 
@@ -15,21 +15,7 @@ from tests.conftest import SQL_DIR, make_span, open_runner_for_spans
 pytestmark = pytest.mark.sql_runner
 
 
-def test_multi_key_outcome_fanout_exact_1x_infra_and_judge_cost() -> None:
-    """Multi-agent, multi-source_mode, multi-app & multi-skill slices sum to exact 1.0x outcome cost."""
-    shared_cost_sql = (SQL_DIR / "gold" / "shared" / "cost_views.sql").read_text(encoding="utf-8")
-    summary_sql = (SQL_DIR / "gold" / "regional" / "outcome_adapters.sql").read_text(
-        encoding="utf-8"
-    )
-
-    assert re.search(
-        r"GROUP\s+BY\s+w\.outcome_id",
-        shared_cost_sql,
-        flags=re.IGNORECASE,
-    ), "v_infra_cost_estimate must group strictly by w.outcome_id (1:1 outcome key)"
-    assert summary_sql.count("OVER (PARTITION BY") >= 4
-
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+def _build_multi_key_fanout_spans(base: datetime) -> tuple[list[object], float, float]:
     s1 = make_span(
         "t1",
         "s1",
@@ -162,11 +148,29 @@ def test_multi_key_outcome_fanout_exact_1x_infra_and_judge_cost() -> None:
         attributes={"outcome.status": "succeeded", "outcome.verified": "true"},
         base_time=base,
     )
-
     expected_model_cost = sum(compute_span_cost_usd(sp) for sp in (s1, s2, s3))
     expected_judge_cost = compute_span_cost_usd(s4)
+    return [s1, s1_child, s2, s3, s4, s_close], expected_model_cost, expected_judge_cost
 
-    with open_runner_for_spans([s1, s1_child, s2, s3, s4, s_close]) as runner:
+
+def test_multi_key_outcome_fanout_exact_1x_infra_and_judge_cost() -> None:
+    """Multi-agent, multi-source_mode, multi-app & multi-skill slices sum to exact 1.0x outcome cost."""
+    shared_cost_sql = (SQL_DIR / "gold" / "shared" / "cost_views.sql").read_text(encoding="utf-8")
+    summary_sql = (SQL_DIR / "gold" / "regional" / "outcome_adapters.sql").read_text(
+        encoding="utf-8"
+    )
+
+    assert re.search(
+        r"GROUP\s+BY\s+w\.outcome_id",
+        shared_cost_sql,
+        flags=re.IGNORECASE,
+    ), "v_infra_cost_estimate must group strictly by w.outcome_id (1:1 outcome key)"
+    assert summary_sql.count("OVER (PARTITION BY") >= 4
+
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    spans, expected_model_cost, expected_judge_cost = _build_multi_key_fanout_spans(base)
+
+    with open_runner_for_spans(spans) as runner:  # type: ignore[arg-type]
         infra_rows = runner.query(
             "SELECT outcome_id, total_server_seconds, estimated_infra_cost_usd "
             "FROM `agent_eval.v_infra_cost_estimate`"
@@ -258,7 +262,7 @@ def test_multi_key_outcome_fanout_exact_1x_infra_and_judge_cost() -> None:
 
 
 def test_multi_outcome_trace_gates_every_outcome() -> None:
-    """A Rule-0-failing trace touching multiple outcomes blocks `is_verified` on every linked `(outcome_id, trace_id)` (`S-17`)."""
+    """A Rule-0-failing trace touching multiple outcomes blocks `is_verified` on every linked `(outcome_id, trace_id)`."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -391,7 +395,7 @@ def test_multi_outcome_trace_gates_every_outcome() -> None:
 
 
 def test_infra_cost_numeric_kind_and_nested_server() -> None:
-    """`v_infra_cost_estimate` normalizes numeric `'1'`/`'2'`, counts 1 entry span per `(trace_id, service_name)`, and prices sandboxes (`S-20 / A-17`)."""
+    """`v_infra_cost_estimate` normalizes numeric `'1'`/`'2'`, counts 1 entry span per `(trace_id, service_name)`, and prices sandboxes."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [
         make_span(

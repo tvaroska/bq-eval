@@ -1,8 +1,30 @@
--- Shared Gold Region-Keyed Priced Verdicts and SME Calibration Metrics (`ADR-054`, `ADR-055`, `ADR-056`, `ADR-057`).
+-- Shared Gold Region-Keyed Priced Verdicts, Rater-Agreement Bars, and SME Calibration Metrics (`ADR-049`, `ADR-054`, `ADR-055`, `ADR-056`, `ADR-057`).
 -- Hand-off table DDL lives in `sql/gold/shared/handoff_ddl.sql` under `${GOLD_HANDOFF_DATASET}`;
 -- Hub-only health and risk-tier views live in `sql/gold/hub/handoff_health.sql`.
 -- Strict open-only boundary: zero references to `silver_restricted`, `silver_internal`,
 -- `agent_eval_internal`, Bronze landing tables, restricted tenant identifiers, or judge rationale text.
+
+-- Single authoritative risk-tiered SR 11-7 rater-agreement bar table (0 base scans; `ADR-033`, `ADR-049`, `specs/gold.md`).
+-- RL-1/2 require AC2 >= 0.85, RL-3* >= 0.80, RL-4/5 >= 0.75; RL-1 requires >= 100 judged/paired SME samples (default 10).
+-- Binary pass/fail cut-point agreement >= 0.85 prevents quadratic AC2 partial credit from masking 2-vs-3 threshold flips.
+CREATE OR REPLACE VIEW `agent_eval.v_risk_tier_agreement_gates` AS
+SELECT
+  'RL-1' AS risk_tier,
+  0.85 AS required_ac2_gate,
+  100 AS min_required_samples,
+  0.85 AS required_cutpoint_agreement
+UNION ALL
+SELECT 'RL-2', 0.85, 10, 0.85
+UNION ALL
+SELECT 'RL-3', 0.80, 10, 0.85
+UNION ALL
+SELECT 'RL-3a', 0.80, 10, 0.85
+UNION ALL
+SELECT 'RL-3b', 0.80, 10, 0.85
+UNION ALL
+SELECT 'RL-4', 0.75, 10, 0.85
+UNION ALL
+SELECT 'RL-5', 0.75, 10, 0.85;
 
 CREATE OR REPLACE VIEW `agent_eval.v_eval_verdict_priced` AS
 WITH deduplicated_verdicts AS (
@@ -26,7 +48,7 @@ WITH deduplicated_verdicts AS (
           0,
           1
         )
-      ORDER BY e.evaluated_at DESC
+      ORDER BY e.evaluated_at DESC, e.eval_id DESC
     ) AS recency_rank
   FROM (
     SELECT *
@@ -34,7 +56,7 @@ WITH deduplicated_verdicts AS (
     WHERE NOT COALESCE(is_synthetic, FALSE)
     QUALIFY ROW_NUMBER() OVER (
       PARTITION BY source_region, COALESCE(eval_run_id, FORMAT_TIMESTAMP('%Y-%m-%d', evaluated_at)), trace_id, rubric_id
-      ORDER BY IF(COALESCE(judge_status, 'SCORED') = 'SCORED' AND binary_pass IS NOT NULL, 0, 1) ASC, evaluated_at DESC
+      ORDER BY IF(COALESCE(judge_status, 'SCORED') = 'SCORED' AND binary_pass IS NOT NULL, 0, 1) ASC, evaluated_at DESC, eval_id DESC
     ) = 1
   ) AS e
 )
@@ -66,7 +88,10 @@ LEFT JOIN `agent_eval.model_pricing_catalog` AS m
   ON e.judge_model_name = m.model_name AND e.evaluated_at >= m.effective_start AND e.evaluated_at < m.effective_end
 LEFT JOIN `agent_eval.v_default_model_pricing` AS d
   ON e.judge_model_name = d.model_name
-QUALIFY ROW_NUMBER() OVER (PARTITION BY e.source_region, e.eval_id ORDER BY m.effective_start DESC, m.effective_end ASC) = 1;
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY e.source_region, e.eval_id
+  ORDER BY m.effective_start DESC, m.effective_end ASC, m.input_usd_per_1m ASC, m.output_usd_per_1m ASC
+) = 1;
 
 -- Single authoritative per-(source_region, app, rubric) SME calibration, stratum Se/Sp, Gwet AC2, and cut-point agreement view (`ADR-033`, `ADR-056`).
 CREATE OR REPLACE VIEW `agent_eval.v_eval_calibration_metrics` AS
@@ -113,6 +138,7 @@ stratum_confusion AS (
     (
       human_pass_count >= 5
       AND human_fail_count >= 5
+      -- Fail closed when Youden's J or Wilson-adjusted J' <= 1e-6 so Rogan-Gladen never divides by near-zero (`ADR-004`, `CRITICAL.md`).
       AND COALESCE(
         SAFE_DIVIDE(true_positives, NULLIF(human_pass_count, 0))
           + SAFE_DIVIDE(true_negatives, NULLIF(human_fail_count, 0))
@@ -191,6 +217,7 @@ judge_vs_sme_agreement AS (
       COUNT(*) AS pair_count,
       AVG(
         IF(
+          -- Canonical 4-point ordinal scale defaults to >= 3 as passing (`CRITICAL.md`, `specs/gold.md`).
           (s.human_ordinal_score >= COALESCE(r.passing_score, 3)) = (s.judge_ordinal_score >= COALESCE(r.passing_score, 3)),
           1.0,
           0.0

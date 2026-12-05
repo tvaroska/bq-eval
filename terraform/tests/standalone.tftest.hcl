@@ -63,8 +63,8 @@ run "standalone_cold_project_defaults" {
   }
 
   assert {
-    condition     = length(google_bigquery_dataset.silver) == 4 && length(google_bigquery_table.shape3_payloads) == 1 && length(time_sleep.biglake_iam_propagation) == 1 && time_sleep.biglake_iam_propagation[0].create_duration == "30s"
-    error_message = "Standalone mode must provision 4 Silver datasets, 30s BigLake IAM propagation wait, and Hive BigLake shape3_payloads."
+    condition     = length(google_bigquery_dataset.silver) == 4 && length(google_bigquery_dataset.workflow_events_landing) == 0 && length(google_bigquery_table.shape3_payloads) == 1 && length(time_sleep.biglake_iam_propagation) == 1 && time_sleep.biglake_iam_propagation[0].create_duration == "30s"
+    error_message = "Standalone mode must provision 4 Silver datasets, 0 extra event landing datasets by default, 30s BigLake IAM propagation wait, and Hive BigLake shape3_payloads."
   }
 
   assert {
@@ -262,10 +262,49 @@ run "standalone_regulated_prod_locks_worm_and_schedules_split_sa_staging" {
     condition = (
       strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.agent_eval_handoff.gold_handoff_eval_verdicts")
       && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.agent_eval_handoff.gold_handoff_workload_thresholds")
+      && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "SELECT MIN(writer_ts)")
+      && strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "GREATEST(")
       && !strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.agent_eval.")
       && !strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.silver_ref.")
       && !strcontains(google_bigquery_data_transfer_config.hub_handoff_transfer[0].params["query"], "demo-bq-eval-regprod.silver_open.")
     )
-    error_message = "The Hub transfer query must read the regional hand-off dataset only: no regional Gold, silver_ref or silver_open table."
+    error_message = "The Hub transfer query must read the regional hand-off dataset only and compute the low-water watermark across open and restricted writers."
   }
+}
+
+run "standalone_isolated_event_landing_and_hub_health_settings" {
+  command = plan
+
+  variables {
+    project_id                          = "demo-bq-eval-land"
+    workflow_events_sor_dataset_id      = "events_sor"
+    workflow_events_platform_dataset_id = "events_platform"
+    workflow_events_app_dataset_id      = "events_app"
+    handoff_staleness_minutes           = 90
+    hub_expected_regions                = ["us-central1", "europe-west1"]
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_dataset.silver) == 4
+      && length(google_bigquery_dataset.workflow_events_landing) == 3
+      && output.workflow_events_dataset_ids["sor"] == "events_sor"
+      && output.workflow_events_dataset_ids["platform"] == "events_platform"
+      && output.workflow_events_dataset_ids["app"] == "events_app"
+      && output.handoff_staleness_minutes == 90
+      && length(output.hub_expected_regions) == 2
+    )
+    error_message = "Separate workflow_events_* dataset settings must provision 3 dedicated landing datasets and expose health settings."
+  }
+}
+
+run "reject_invalid_hub_expected_regions" {
+  command = plan
+
+  variables {
+    project_id           = "demo-bq-eval-bad6"
+    hub_expected_regions = ["bad region!"]
+  }
+
+  expect_failures = [var.hub_expected_regions]
 }

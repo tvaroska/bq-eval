@@ -1,4 +1,4 @@
-"""Silver M18-1 fixture manifest, scrubbing hygiene, and ADR-041 JCS vector contract tests."""
+"""Silver fixture manifest, scrubbing hygiene, and ADR-041 JCS vector contract tests."""
 
 from __future__ import annotations
 
@@ -214,7 +214,7 @@ def _assert_synthetic_and_scrubber_guards(by_name: dict[str, dict[str, Any]]) ->
 
 
 def test_silver_fixture_manifest() -> None:
-    """Every Silver fixture is SHA-256 pinned, provenance-labeled, scrubbed, and covers M18-1 cases."""
+    """Every Silver fixture is SHA-256 pinned, provenance-labeled, scrubbed, and covers cases."""
     assert MANIFEST_PATH.is_file(), "Missing tests/fixtures/silver/manifest.json"
     manifest: dict[str, Any] = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 

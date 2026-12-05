@@ -18,8 +18,8 @@ from bq_eval.core.contract.otel import GenAISpanKind, OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow
 from bq_eval.core.engine.handoff_schema import (
     STRING_CLASSES_FILE,
+    _load_handoff_string_classes,
     load_handoff_schemas,
-    load_handoff_string_classes,
 )
 from bq_eval.runner.engine.bronze_bridge import populate_runner_from_spans
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
@@ -57,7 +57,7 @@ SECOND_NAME_OF = {("gold_handoff_open_kpi", "model"): "model_name"}
 def _declared() -> dict[str, dict[str, HandoffStringClass]]:
     schemas, errs = load_handoff_schemas(SQL_DIR)
     assert errs == []
-    declared, class_errs = load_handoff_string_classes(SQL_DIR, schemas)
+    declared, class_errs = _load_handoff_string_classes(SQL_DIR, schemas)
     assert class_errs == []
     return declared
 

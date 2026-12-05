@@ -92,7 +92,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.tra
           'telemetry_sdk_name', JSON_VALUE(tr.root_labels, '$.telemetry_sdk_name'),
           'telemetry_sdk_version', JSON_VALUE(tr.root_labels, '$.telemetry_sdk_version')
         )) AS rl,
-        ROW_NUMBER() OVER (PARTITION BY tr.trace_id ORDER BY gc_r.effective_from DESC, r.effective_from DESC) AS rn
+        ROW_NUMBER() OVER (PARTITION BY tr.trace_id ORDER BY gc_r.effective_from DESC, r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.service_name, '') ASC) AS rn
       FROM trace_rollup AS tr
       LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS gc_r
         ON tr.has_gw_caller AND tr.g_capp IS NOT NULL AND gc_r.app_id = tr.g_capp
@@ -139,7 +139,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.tra
         SAFE.PARSE_JSON(NULLIF(TO_JSON_STRING(JSON_QUERY(COALESCE(SAFE.PARSE_JSON(NULLIF(JSON_VALUE(attributes, '$."gcp.vertex.agent.llm_request"'), '{}')), SAFE.PARSE_JSON(NULLIF(TO_JSON_STRING(JSON_QUERY(attributes, '$."gcp.vertex.agent.llm_request"')), 'null'))), '$.config.tools')), 'null')) AS adk_tools
       FROM (
         SELECT trace_id, span_id, attributes,
-          ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY src_prio ASC, receive_time DESC, end_time DESC) AS rn
+          ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY src_prio ASC, receive_time DESC, end_time DESC, COALESCE(TO_JSON_STRING(attributes), '') DESC) AS rn
         FROM (
           SELECT 1 AS src_prio, trace_id, span_id, receive_time, end_time, attributes FROM `${PROJECT_ID}.${TRACES_DATASET_ID}._AllSpans`
           WHERE start_time >= TIMESTAMP_SUB(from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE) AND start_time < TIMESTAMP_ADD(to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)

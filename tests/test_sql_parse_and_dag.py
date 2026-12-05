@@ -8,12 +8,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import sqlglot
 from sqlglot import exp
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
 )
+from bq_eval.core.engine.sql_render import bootstrap_statements
 from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.demo.loadgen import export_time_shifted_jsonl, generate_time_shifted_corpus
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
@@ -189,7 +192,9 @@ def test_zero_duplicate_view_definitions_and_acyclic_silver_gold_dag() -> None:
     for vname in sorted(deps):
         _visit(vname)
 
-    report, _ = validate_bootstrap_offline(mode="gold", project_id="showcase-project")
+    report, _ = validate_bootstrap_offline(
+        DeploySettings(mode="gold", project_id="showcase-project")
+    )
     assert report.passed, f"Offline Gold bootstrap validation failed: {report.errors}"
 
 
@@ -290,3 +295,225 @@ def test_gold_cost_views_strict_open_isolation_and_splitter() -> None:
     assert len(parts) == 2
     assert '"col;semi"' in parts[0]
     assert "CREATE OR REPLACE VIEW" in parts[1]
+
+
+def _norm_object_name(node: exp.Expression) -> str:
+    target = node
+    if isinstance(target, exp.UserDefinedFunction):
+        target = target.this
+    if isinstance(target, exp.Schema):
+        target = target.this
+    if isinstance(target, exp.Table):
+        if isinstance(target.this, exp.Anonymous):
+            inner = target.this.this
+            raw = inner.name if isinstance(inner, exp.Identifier) else str(inner)
+            parts = [p.strip("`").lower() for p in (target.catalog, target.db, raw) if p]
+            return ".".join(parts)
+        parts = [p.strip("`").lower() for p in (target.catalog, target.db, target.name) if p]
+        return ".".join(parts)
+    return target.sql(dialect="bigquery").replace("`", "").strip().lower()
+
+
+def _load_schema_columns() -> dict[str, list[str]]:
+    cols: dict[str, list[str]] = {}
+    for folder in (SQL_DIR / "silver" / "schema", SQL_DIR / "gold" / "schema"):
+        if not folder.is_dir():
+            continue
+        for jf in sorted(folder.rglob("*.json")):
+            if jf.name in ("labels_registry.json", "string_classes.json"):
+                continue
+            data = json.loads(jf.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                cols[jf.stem.lower()] = [
+                    str(item["name"]).lower()
+                    for item in data
+                    if isinstance(item, dict) and "name" in item
+                ]
+    return cols
+
+
+def _register_cols(catalog: dict[str, list[str]], full_name: str, cols: list[str]) -> None:
+    full = full_name.lower()
+    parts = full.split(".")
+    catalog[full] = cols
+    if len(parts) >= 2:
+        catalog[".".join(parts[-2:])] = cols
+    catalog[parts[-1]] = cols
+
+
+def _lookup_cols(
+    catalog: dict[str, list[str]],
+    fallback: dict[str, list[str]],
+    full_name: str,
+) -> list[str]:
+    full = full_name.lower()
+    if full in catalog:
+        return catalog[full]
+    parts = full.split(".")
+    if len(parts) >= 2 and ".".join(parts[-2:]) in catalog:
+        return catalog[".".join(parts[-2:])]
+    bare = parts[-1]
+    return catalog.get(bare) or fallback.get(bare) or []
+
+
+def _except_names(star: exp.Star) -> set[str]:
+    return {
+        e.name.lower()
+        for e in (star.args.get("except_") or [])
+        if isinstance(e, (exp.Identifier, exp.Column))
+    }
+
+
+def _expand_projection(
+    proj: exp.Expression,
+    sources: dict[str, list[str]],
+    source_order: list[tuple[str, list[str]]],
+    using_cols: set[str],
+) -> list[tuple[str, str]]:
+    if isinstance(proj, exp.Star):
+        excluded = _except_names(proj)
+        seen_using: set[str] = set()
+        out: list[tuple[str, str]] = []
+        for alias, cols in source_order:
+            for col_name in cols:
+                if col_name in excluded or (col_name in using_cols and col_name in seen_using):
+                    continue
+                if col_name in using_cols:
+                    seen_using.add(col_name)
+                out.append((col_name, f"*({alias})"))
+        return out
+    if isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+        tbl_alias = proj.table.lower()
+        excluded = _except_names(proj.this)
+        return [
+            (col_name, f"{tbl_alias}.*")
+            for col_name in sources.get(tbl_alias, [])
+            if col_name not in excluded
+        ]
+    if isinstance(proj, exp.Alias):
+        return [(proj.alias.lower(), "explicit")]
+    if isinstance(proj, exp.Column):
+        return [(proj.name.lower(), "explicit")]
+    return []
+
+
+class _DuplicateColumnChecker:
+    def __init__(self, fallback: dict[str, list[str]]) -> None:
+        self.catalog: dict[str, list[str]] = {}
+        self.fallback = fallback
+        self.dups: list[str] = []
+
+    def _resolve_sources(
+        self,
+        node: exp.Select,
+        ctes: dict[str, list[str]],
+        ctx: str,
+    ) -> tuple[dict[str, list[str]], list[tuple[str, list[str]]], set[str]]:
+        sources: dict[str, list[str]] = {}
+        order: list[tuple[str, list[str]]] = []
+        using_cols: set[str] = set()
+        raw_sources: list[exp.Expression] = []
+        from_clause = node.args.get("from_")
+        if from_clause is not None:
+            raw_sources.append(from_clause.this)
+        for join in node.args.get("joins") or []:
+            raw_sources.append(join.this)
+            using_cols.update(u.name.lower() for u in (join.args.get("using") or []))
+        for src in raw_sources:
+            alias, cols = self._resolve_one_source(src, ctes, ctx)
+            if alias:
+                sources[alias] = cols
+            order.append((alias, cols))
+        return sources, order, using_cols
+
+    def _resolve_one_source(
+        self,
+        src: exp.Expression,
+        ctes: dict[str, list[str]],
+        ctx: str,
+    ) -> tuple[str, list[str]]:
+        if isinstance(src, exp.Subquery):
+            alias = (src.alias or "").lower()
+            cols = self.collect(src.this, ctes, f"{ctx}.SUB({alias or 'anon'})")
+            return alias, cols
+        if isinstance(src, exp.Table):
+            full = _norm_object_name(src)
+            bare = full.split(".")[-1]
+            alias = (src.alias or bare).lower()
+            cols = ctes.get(bare) or _lookup_cols(self.catalog, self.fallback, full)
+            return alias, cols
+        return "", []
+
+    def collect(
+        self,
+        node: exp.Expression,
+        outer_ctes: dict[str, list[str]],
+        ctx: str,
+    ) -> list[str]:
+        if isinstance(node, (exp.Paren, exp.Subquery)):
+            return self.collect(node.this, outer_ctes, ctx)
+        ctes = dict(outer_ctes)
+        with_clause = node.args.get("with_")
+        if with_clause is not None:
+            for cte in with_clause.expressions:
+                cte_name = cte.alias.lower()
+                ctes[cte_name] = self.collect(cte.this, ctes, f"{ctx}.CTE({cte_name})")
+        if isinstance(node, exp.Union):
+            left = self.collect(node.this, ctes, f"{ctx}.UNION_L")
+            self.collect(node.expression, ctes, f"{ctx}.UNION_R")
+            return left
+        if not isinstance(node, exp.Select):
+            return []
+        sources, order, using_cols = self._resolve_sources(node, ctes, ctx)
+        out_cols: list[str] = []
+        origins: dict[str, list[str]] = {}
+        for proj in node.expressions:
+            expanded = _expand_projection(proj, sources, order, using_cols)
+            if not expanded:
+                out_cols.append(f"__anon_{len(out_cols)}")
+                continue
+            for col_name, origin in expanded:
+                out_cols.append(col_name)
+                origins.setdefault(col_name, []).append(origin)
+        col_dups = {c: src for c, src in origins.items() if len(src) > 1}
+        if col_dups:
+            self.dups.append(f"{ctx}: duplicate output column(s) {col_dups}")
+        return out_cols
+
+    def inspect_create(self, ast: exp.Create, ctx: str) -> None:
+        if ast.this is None:
+            return
+        kind = str(ast.args.get("kind") or "").upper()
+        obj_name = _norm_object_name(ast.this)
+        if "VIEW" in kind and ast.expression is not None:
+            _register_cols(self.catalog, obj_name, self.collect(ast.expression, {}, ctx))
+        elif "FUNCTION" in kind and isinstance(
+            ast.expression, (exp.Select, exp.Union, exp.Subquery, exp.Paren)
+        ):
+            _register_cols(self.catalog, obj_name, self.collect(ast.expression, {}, ctx))
+        elif "TABLE" in kind and isinstance(ast.this, exp.Schema):
+            cols = [c.name.lower() for c in ast.this.expressions if isinstance(c, exp.ColumnDef)]
+            _register_cols(self.catalog, obj_name, cols)
+
+
+@pytest.mark.unit
+def test_no_duplicate_output_columns_in_rendered_sql() -> None:
+    """Every `SELECT alias.*, ...` subquery/CTE/view/TVF across all 4 modes emits unique column names (BigQuery-strict)."""
+    fallback = _load_schema_columns()
+    dups: list[str] = []
+    for mode in ("silver", "regional-eval", "gold-hub", "gold"):
+        settings = DeploySettings(
+            mode=mode,
+            project_id="audit-proj",
+            source_region="us-central1",
+            hub_expected_regions=("us-central1", "europe-west4"),
+        )
+        checker = _DuplicateColumnChecker(fallback)
+        for label, stmt in bootstrap_statements(settings, sql_dir=SQL_DIR):
+            if re.search(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?PROCEDURE\b", stmt, re.IGNORECASE):
+                continue
+            for ast in sqlglot.parse(stmt, read="bigquery"):
+                if isinstance(ast, exp.Create):
+                    checker.inspect_create(ast, f"[{mode}] {label}")
+        dups.extend(checker.dups)
+    assert not dups, "BigQuery rejects duplicate output columns:\n" + "\n".join(dups)

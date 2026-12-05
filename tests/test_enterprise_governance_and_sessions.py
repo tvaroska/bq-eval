@@ -7,13 +7,19 @@ from datetime import UTC, datetime
 import pytest
 from sqlglot import exp
 
-from bq_eval.core.contract.otel import FinOpsTrafficType, GenAISpanKind, ServingTrafficType
+from bq_eval.core.contract.otel import (
+    FinOpsTrafficType,
+    GenAISpanKind,
+    OTelGenAISpanRecord,
+    ServingTrafficType,
+)
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
 )
 from bq_eval.runner.engine.bronze_bridge import BRONZE_LOG_EXTRA_COLS
+from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import (
     SQL_DIR,
     eval_traces,
@@ -117,6 +123,119 @@ def _find_zero_egress_ast_violations(sql_text: str, label: str) -> list[str]:
     return violations
 
 
+def _seed_governance_and_reconciliation_tables(runner: OfflineSqlRunner, base: datetime) -> None:
+    runner.load_rows(
+        "platform_logs._AllLogs",
+        [
+            {
+                "insert_id": "gw-drift-1",
+                "timestamp": base.isoformat(),
+                "receive_timestamp": base.isoformat(),
+                "log_id": "inference_request",
+                "log_name": "projects/test-proj/logs/inference_request",
+                "trace": "tr-rec-2",
+                "span_id": "sp-rec-2",
+                "labels": {"request_type_header": "shared"},
+                "json_payload": {
+                    "client_request_id": "req-drift-2",
+                    "trace_id": "tr-rec-2",
+                    "span_id": "sp-rec-2",
+                    "attempt_index": 1,
+                    "caller_app_id": "gov-rl4-app",
+                    "request_model": "gemini-3.8-flash",
+                    "response_model": "gemini-3.8-flash",
+                    "serving_tier": "STANDARD",
+                    "server_traffic_type_present": True,
+                    "http_status_code": 429,
+                    "input_tokens": 9_000,
+                    "output_tokens": 1_000,
+                    "traffic_type": "production_inference",
+                },
+                "otel": {"resource": {"attributes": {"service.name": "agent-service"}}},
+            }
+        ],
+        extra_columns=BRONZE_LOG_EXTRA_COLS,
+        append=True,
+    )
+    runner.load_rows(
+        "silver_ref.app_registry",
+        [
+            {
+                "app_id": "gov-rl1-app",
+                "apphub_application_id": "gov-rl1-app",
+                "allowed_landing_places": [
+                    "test-proj.obs_traces._AllSpans",
+                    "showcase-project.obs_traces._AllSpans",
+                ],
+                "owner": "rl1-owner",
+                "business_unit": "core_banking",
+                "risk_tier": "RL-1",
+                "effective_from": "2025-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+            {
+                "app_id": "gov-rl4-app",
+                "apphub_application_id": "gov-rl4-app",
+                "allowed_landing_places": [
+                    "test-proj.obs_traces._AllSpans",
+                    "showcase-project.obs_traces._AllSpans",
+                ],
+                "owner": "rl4-owner",
+                "business_unit": "internal_ops",
+                "risk_tier": "RL-4",
+                "effective_from": "2025-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+        ],
+        append=True,
+    )
+    runner.load_rows(
+        "agent_eval.workload_thresholds",
+        [
+            {
+                "apphub_application_id": "gov-rl1-app",
+                "cost_center": "CC-RL1",
+                "sla_latency_ms": 3000.0,
+                "autonomy_tier": "SUPERVISED_AUTONOMOUS",
+                "lifecycle_track_policy": "long_term_ga_only",
+                "funded_gsus": 4.0,
+                "spillover_tier": "priority",
+                "pt_commitment_months": 12,
+                "updated_at": "2026-11-01T00:00:00+00:00",
+            },
+            {
+                "apphub_application_id": "gov-rl4-app",
+                "cost_center": "CC-RL4",
+                "sla_latency_ms": 5000.0,
+                "autonomy_tier": "HUMAN_IN_LOOP",
+                "lifecycle_track_policy": "short_term_ga_allowed",
+                "funded_gsus": 0.0,
+                "spillover_tier": "standard",
+                "pt_commitment_months": 0,
+                "updated_at": "2026-11-01T00:00:00+00:00",
+            },
+        ],
+    )
+    runner.load_rows(
+        "silver_ref.allowed_models",
+        [
+            {
+                "app_id": "*",
+                "model": "gemini-4-carbon",
+                "is_allowed": True,
+                "invokable_status": "active",
+                "lifecycle_tier": "short_term_ga",
+                "eol_date": "2027-06-30",
+                "migration_target_model": "gemini-4-argon",
+                "zdr_allowed": True,
+                "effective_from": "2025-01-01T00:00:00+00:00",
+                "effective_to": None,
+            }
+        ],
+        append=True,
+    )
+
+
 @pytest.mark.sql_runner
 def test_inference_reconciliation_and_rl1_rl5_governance_sql_views() -> None:
     """`v_inference_request_reconciliation`, `v_app_risk_governance` & `v_lob_model_lifecycle_export` enforce gates."""
@@ -152,110 +271,7 @@ def test_inference_reconciliation_and_rl1_rl5_governance_sql_views() -> None:
     ]
 
     with open_runner_for_spans(otel_spans) as runner:
-        runner.load_rows(
-            "platform_logs._AllLogs",
-            [
-                {
-                    "insert_id": "gw-drift-1",
-                    "timestamp": base.isoformat(),
-                    "receive_timestamp": base.isoformat(),
-                    "log_id": "inference_request",
-                    "log_name": "projects/test-proj/logs/inference_request",
-                    "trace": "tr-rec-2",
-                    "span_id": "sp-rec-2",
-                    "labels": {"request_type_header": "shared"},
-                    "json_payload": {
-                        "client_request_id": "req-drift-2",
-                        "trace_id": "tr-rec-2",
-                        "span_id": "sp-rec-2",
-                        "attempt_index": 1,
-                        "caller_app_id": "gov-rl4-app",
-                        "request_model": "gemini-3.8-flash",
-                        "response_model": "gemini-3.8-flash",
-                        "serving_tier": "STANDARD",
-                        "server_traffic_type_present": True,
-                        "http_status_code": 429,
-                        "input_tokens": 9_000,
-                        "output_tokens": 1_000,
-                        "traffic_type": "production_inference",
-                    },
-                    "otel": {"resource": {"attributes": {"service.name": "agent-service"}}},
-                }
-            ],
-            extra_columns=BRONZE_LOG_EXTRA_COLS,
-            append=True,
-        )
-        runner.load_rows(
-            "silver_ref.app_registry",
-            [
-                {
-                    "app_id": "gov-rl1-app",
-                    "apphub_application_id": "gov-rl1-app",
-                    "allowed_landing_places": ["test-proj.obs_traces._AllSpans"],
-                    "owner": "rl1-owner",
-                    "business_unit": "core_banking",
-                    "risk_tier": "RL-1",
-                    "effective_from": "2025-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-                {
-                    "app_id": "gov-rl4-app",
-                    "apphub_application_id": "gov-rl4-app",
-                    "allowed_landing_places": ["test-proj.obs_traces._AllSpans"],
-                    "owner": "rl4-owner",
-                    "business_unit": "internal_ops",
-                    "risk_tier": "RL-4",
-                    "effective_from": "2025-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-            ],
-            append=True,
-        )
-        runner.load_rows(
-            "agent_eval.workload_thresholds",
-            [
-                {
-                    "apphub_application_id": "gov-rl1-app",
-                    "cost_center": "CC-RL1",
-                    "sla_latency_ms": 3000.0,
-                    "autonomy_tier": "SUPERVISED_AUTONOMOUS",
-                    "lifecycle_track_policy": "long_term_ga_only",
-                    "funded_gsus": 4.0,
-                    "spillover_tier": "priority",
-                    "pt_commitment_months": 12,
-                    "updated_at": "2026-11-01T00:00:00+00:00",
-                },
-                {
-                    "apphub_application_id": "gov-rl4-app",
-                    "cost_center": "CC-RL4",
-                    "sla_latency_ms": 5000.0,
-                    "autonomy_tier": "HUMAN_IN_LOOP",
-                    "lifecycle_track_policy": "short_term_ga_allowed",
-                    "funded_gsus": 0.0,
-                    "spillover_tier": "standard",
-                    "pt_commitment_months": 0,
-                    "updated_at": "2026-11-01T00:00:00+00:00",
-                },
-            ],
-        )
-        runner.load_rows(
-            "silver_ref.allowed_models",
-            [
-                {
-                    "app_id": "*",
-                    "model": "gemini-4-carbon",
-                    "is_allowed": True,
-                    "invokable_status": "active",
-                    "lifecycle_tier": "short_term_ga",
-                    "eol_date": "2027-06-30",
-                    "migration_target_model": "gemini-4-argon",
-                    "zdr_allowed": True,
-                    "effective_from": "2025-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                }
-            ],
-            append=True,
-        )
+        _seed_governance_and_reconciliation_tables(runner, base)
         sql_rec = {
             str(r["apphub_application_id"]): dict(r)
             for r in runner.query(
@@ -492,11 +508,8 @@ def test_clause_scoped_nfr_gate_sql_view() -> None:
     assert bool(nfr_sql_row["passes_nfr_gate"]) is True
 
 
-@pytest.mark.sql_runner
-def test_breaches_exclude_tool_spans_and_reconciliation_normalizes_model_suffixes() -> None:
-    """`v_live_slo_and_429_breaches` excludes tool/root spans; reconciliation & LOB strip version/`@region` suffixes."""
-    base = datetime(2026, 11, 22, 17, 5, 0, tzinfo=UTC)
-    spans = [
+def _build_breach_and_norm_spans(base: datetime) -> list[OTelGenAISpanRecord]:
+    return [
         make_span(
             "tr-norm-1",
             "sp-norm-root",
@@ -585,7 +598,12 @@ def test_breaches_exclude_tool_spans_and_reconciliation_normalizes_model_suffixe
         ),
     ]
 
-    with open_runner_for_spans(spans) as runner:
+
+@pytest.mark.sql_runner
+def test_breaches_exclude_tool_spans_and_reconciliation_normalizes_model_suffixes() -> None:
+    """`v_live_slo_and_429_breaches` excludes tool/root spans; reconciliation & LOB strip version/`@region` suffixes."""
+    base = datetime(2026, 11, 22, 17, 5, 0, tzinfo=UTC)
+    with open_runner_for_spans(_build_breach_and_norm_spans(base)) as runner:
         runner.load_rows(
             "platform_logs._AllLogs",
             [

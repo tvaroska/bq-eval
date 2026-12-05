@@ -95,7 +95,7 @@ WITH active_config AS (
   FROM `agent_eval.eval_daily_quota_config`
   WHERE quota_name = 'default_step2_daily_cap'
     AND apphub_application_id = '*'
-  QUALIFY ROW_NUMBER() OVER (ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (ORDER BY updated_at DESC, quota_name DESC, daily_judge_token_cap DESC) = 1
 ),
 today_billed_usage AS (
   SELECT
@@ -137,7 +137,7 @@ WITH global_cfg AS (
   FROM `agent_eval.eval_daily_quota_config`
   WHERE quota_name = 'default_step2_daily_cap'
     AND apphub_application_id = '*'
-  QUALIFY ROW_NUMBER() OVER (ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (ORDER BY updated_at DESC, quota_name DESC, daily_judge_token_cap DESC) = 1
 ),
 app_caps AS (
   SELECT
@@ -145,7 +145,10 @@ app_caps AS (
     daily_judge_token_cap AS app_token_cap
   FROM `agent_eval.eval_daily_quota_config`
   WHERE apphub_application_id != '*'
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY apphub_application_id
+    ORDER BY updated_at DESC, quota_name DESC, daily_judge_token_cap DESC
+  ) = 1
 ),
 app_billed_usage AS (
   SELECT
@@ -369,13 +372,16 @@ BEGIN
             FROM `agent_eval.eval_daily_quota_config`
             WHERE quota_name = 'default_step2_daily_cap'
               AND apphub_application_id = '*'
-            QUALIFY ROW_NUMBER() OVER (ORDER BY updated_at DESC) = 1
+            QUALIFY ROW_NUMBER() OVER (ORDER BY updated_at DESC, quota_name DESC, daily_judge_token_cap DESC) = 1
           ),
           app_caps AS (
             SELECT apphub_application_id, daily_judge_token_cap AS app_token_cap
             FROM `agent_eval.eval_daily_quota_config`
             WHERE apphub_application_id != '*'
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
+            QUALIFY ROW_NUMBER() OVER (
+              PARTITION BY apphub_application_id
+              ORDER BY updated_at DESC, quota_name DESC, daily_judge_token_cap DESC
+            ) = 1
           ),
           billed AS (
             SELECT
@@ -482,6 +488,7 @@ BEGIN
   END IF;
 
   BEGIN
+    -- Fail closed to REJECTED outside the 4-point ordinal scale (`specs/gold.md`) and pin deterministic temperature 0 + seed.
     EXECUTE IMMEDIATE CONCAT(
       """
       INSERT INTO `agent_eval.eval_results` (

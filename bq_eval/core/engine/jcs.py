@@ -10,12 +10,12 @@ MAX_JCS_INPUT_BYTES = 65_532
 MAX_JCS_DEPTH = 64
 
 
-def has_lone_surrogate(text: str) -> bool:
+def _has_lone_surrogate(text: str) -> bool:
     """Return True when `text` contains an unpaired UTF-16 surrogate code point."""
     return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
 
 
-def format_es6_number(value: int | float) -> str | None:
+def _format_es6_number(value: int | float) -> str | None:
     """Format an integer or IEEE-754 float per ECMAScript / RFC 8785 Section 3.2.2.3."""
     f = float(value)
     if not math.isfinite(f):
@@ -56,20 +56,20 @@ def _jcs_canonicalize_dict(mapping: dict[object, object], depth: int) -> str | N
     str_items: list[tuple[str, object]] = []
     for k, v in mapping.items():
         ks = str(k)
-        if has_lone_surrogate(ks):
+        if _has_lone_surrogate(ks):
             return None
         str_items.append((ks, v))
     items = sorted(str_items, key=lambda kv: kv[0].encode("utf-16-be"))
     pairs: list[str] = []
     for k, v in items:
-        cv = jcs_canonicalize_obj(v, depth + 1)
+        cv = _jcs_canonicalize_obj(v, depth + 1)
         if cv is None:
             return None
         pairs.append(f"{json.dumps(k, ensure_ascii=False)}:{cv}")
     return "{" + ",".join(pairs) + "}"
 
 
-def jcs_canonicalize_obj(value: object, depth: int = 0) -> str | None:
+def _jcs_canonicalize_obj(value: object, depth: int = 0) -> str | None:
     """Canonicalize a parsed Python JSON value under RFC 8785."""
     if depth > MAX_JCS_DEPTH:
         return None
@@ -79,11 +79,11 @@ def jcs_canonicalize_obj(value: object, depth: int = 0) -> str | None:
     elif isinstance(value, bool):
         result = "true" if value else "false"
     elif isinstance(value, (int, float)):
-        result = format_es6_number(value)
+        result = _format_es6_number(value)
     elif isinstance(value, str):
-        result = None if has_lone_surrogate(value) else json.dumps(value, ensure_ascii=False)
+        result = None if _has_lone_surrogate(value) else json.dumps(value, ensure_ascii=False)
     elif isinstance(value, list):
-        parts = [jcs_canonicalize_obj(item, depth + 1) for item in value]
+        parts = [_jcs_canonicalize_obj(item, depth + 1) for item in value]
         if all(p is not None for p in parts):
             result = "[" + ",".join(p for p in parts if p is not None) + "]"
     elif isinstance(value, dict):
@@ -94,9 +94,9 @@ def jcs_canonicalize_obj(value: object, depth: int = 0) -> str | None:
 def jcs_canonicalize_json(raw_json: str) -> str | None:
     """Parse and canonicalize a UTF-8 JSON string within the 65,532-byte BigQuery guard."""
     try:
-        if has_lone_surrogate(raw_json) or len(raw_json.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
+        if _has_lone_surrogate(raw_json) or len(raw_json.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
             return None
-        canon = jcs_canonicalize_obj(json.loads(raw_json))
+        canon = _jcs_canonicalize_obj(json.loads(raw_json))
         if canon is None or len(canon.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
             return None
         return canon
@@ -107,17 +107,17 @@ def jcs_canonicalize_json(raw_json: str) -> str | None:
 def jcs_tool_args_canonicalize(tool_name: str, arguments: object) -> str | None:
     """Canonicalize `{\"tool_name\": ..., \"args\": ...}` under RFC 8785 (`ADR-041`)."""
     try:
-        if has_lone_surrogate(tool_name):
+        if _has_lone_surrogate(tool_name):
             return None
         parsed_args: object = arguments
         if isinstance(arguments, str):
             if (
-                has_lone_surrogate(arguments)
+                _has_lone_surrogate(arguments)
                 or len(arguments.encode("utf-8")) > MAX_JCS_INPUT_BYTES
             ):
                 return None
             parsed_args = json.loads(arguments)
-        canon = jcs_canonicalize_obj({"tool_name": tool_name, "args": parsed_args})
+        canon = _jcs_canonicalize_obj({"tool_name": tool_name, "args": parsed_args})
         if canon is None or len(canon.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
             return None
         return canon

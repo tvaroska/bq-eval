@@ -57,3 +57,22 @@ output "shape3_source_uri" {
   description = "Hive-partitioned BigLake Shape-3 payload URI pattern."
   value       = local.shape3_source_uri
 }
+
+output "handoff_staleness_minutes" {
+  description = "Configured staleness threshold in minutes for v_hub_handoff_health and v_regional_handoff_staging_health."
+  value       = var.handoff_staleness_minutes
+}
+
+output "hub_expected_regions" {
+  description = "Configured list of expected source_region values for v_hub_handoff_health."
+  value       = var.hub_expected_regions
+}
+
+output "workflow_events_dataset_ids" {
+  description = "Effective landing dataset IDs for workflow_events_sor, workflow_events_platform, and workflow_events_app."
+  value = {
+    sor      = local.effective_workflow_events_sor_dataset_id
+    platform = local.effective_workflow_events_platform_dataset_id
+    app      = local.effective_workflow_events_app_dataset_id
+  }
+}

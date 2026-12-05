@@ -5,11 +5,12 @@ Deploy sends these statements to BigQuery; the offline runner registers the same
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from bq_eval.core.contract.deploy_settings import DeploySettings
-from bq_eval.core.contract.sql_manifest import manifest_entries_for_mode
-from bq_eval.core.engine.resources import resolve_packaged_data
+from bq_eval.core.contract.sql_manifest import SqlManifestEntry, manifest_entries_for_mode
+from bq_eval.core.engine.resources import package_version, resolve_packaged_data
 from bq_eval.core.engine.sql_eval import (
     OUTCOME_BINDING_HUB,
     SUMMARY_BINDING_HUB,
@@ -112,6 +113,10 @@ def placeholder_values(settings: DeploySettings) -> dict[str, str]:
         if rap_admin
         else ""
     )
+    expected_regions_sql = "".join(
+        f"\n  UNION DISTINCT\n  SELECT '{region}' AS source_region"
+        for region in settings.normalized_hub_expected_regions
+    )
     return {
         **_relation_placeholders(settings.effective_hub_mode),
         **summary_placeholders(SUMMARY_BINDING_HUB),
@@ -123,9 +128,14 @@ def placeholder_values(settings: DeploySettings) -> dict[str, str]:
         "SILVER_REF_DATASET": settings.silver_ref_dataset.strip(),
         "SILVER_OPEN_DATASET": settings.silver_open_dataset.strip(),
         "SILVER_RESTRICTED_DATASET": settings.silver_restricted_dataset.strip(),
+        "WORKFLOW_EVENTS_SOR_DATASET": settings.effective_workflow_events_sor_dataset,
+        "WORKFLOW_EVENTS_PLATFORM_DATASET": settings.effective_workflow_events_platform_dataset,
+        "WORKFLOW_EVENTS_APP_DATASET": settings.effective_workflow_events_app_dataset,
         "GOLD_INTERNAL_DATASET": settings.gold_internal_dataset.strip(),
         "GOLD_HANDOFF_DATASET": settings.gold_handoff_dataset.strip(),
         "SOURCE_REGION": settings.source_region.strip(),
+        "HANDOFF_STALENESS_MINUTES": str(settings.handoff_staleness_minutes),
+        "HUB_EXPECTED_REGIONS_SQL": expected_regions_sql,
         "TRACES_DATASET_ID": settings.traces_dataset_id.strip(),
         "PLATFORM_TRACES_DATASET_ID": settings.platform_traces_dataset_id.strip(),
         "PLATFORM_TRACES_TABLE_ID": settings.platform_traces_table_id.strip(),
@@ -146,6 +156,7 @@ def placeholder_values(settings: DeploySettings) -> dict[str, str]:
         "DATASET_ID": settings.dataset_id,
         "PREFIX": settings.normalized_payload_prefix,
         "GOLD_LOOKBACK_HOURS": str(settings.gold_lookback_hours),
+        "PACKAGE_VERSION": package_version(),
     }
 
 
@@ -179,11 +190,14 @@ def render_sql(sql: str, settings: DeploySettings) -> str:
 def bootstrap_statements(
     settings: DeploySettings,
     sql_dir: Path | None = None,
+    *,
+    entries: Sequence[SqlManifestEntry] | None = None,
 ) -> list[tuple[str, str]]:
     """Return the ordered `(label, statement)` list of `settings.mode`.
 
     Reads the manifest files of the mode from `sql_dir` (the packaged `sql/` folder when
     `None`), Silver before Gold, renders each with `render_sql` and splits it into statements.
+    Pass `entries` to render a custom manifest sequence instead of `SQL_MANIFEST`.
     The label is `<manifest path>#<statement number in that file>`. Relations follow the mode:
     hand-off tables for `gold-hub`, regional sources otherwise, whatever `settings.hub_mode`
     says. Raises `OSError` for a missing file and `ValueError` when the outcome roll-up file
@@ -191,11 +205,18 @@ def bootstrap_statements(
     """
     cfg = settings.model_copy(update={"hub_mode": settings.mode == "gold-hub"})
     resolved_sql_dir = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
+    if entries is None:
+        selected = (
+            *manifest_entries_for_mode(cfg.mode, layer="silver"),
+            *manifest_entries_for_mode(cfg.mode, layer="gold"),
+        )
+    else:
+        selected = (
+            *(e for e in entries if cfg.mode in e.modes and e.layer == "silver"),
+            *(e for e in entries if cfg.mode in e.modes and e.layer == "gold"),
+        )
     ordered: list[tuple[str, str]] = []
-    for entry in (
-        *manifest_entries_for_mode(cfg.mode, layer="silver"),
-        *manifest_entries_for_mode(cfg.mode, layer="gold"),
-    ):
+    for entry in selected:
         if entry.path == "silver/shape3.sql" and cfg.effective_shape3_format == "ICEBERG":
             raw = _ICEBERG_SHAPE3_SQL
         else:

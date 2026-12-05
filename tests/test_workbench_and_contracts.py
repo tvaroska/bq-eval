@@ -30,7 +30,7 @@ from bq_eval.demo.pipeline import (
     run_showcase_pipeline,
     verify_receipt_sha256,
 )
-from bq_eval.demo.render.renderer import render_html_scorecard, render_page_view_html
+from bq_eval.demo.render.renderer import _render_page_view_html, render_html_scorecard
 from bq_eval.demo.render.view import build_showcase_page_view
 from bq_eval.finops.contract.results import FocusChargebackRow
 from bq_eval.finops.engine.chargeback_three_pool import traffic_lane_for_finops_type
@@ -190,7 +190,7 @@ def test_m2_live_receipt_sha256_manifest_and_custom_scenario_replay(
     assert receipt.kyc_cohort.po_box_step1_traps_caught == 8
     assert receipt.kyc_cohort.ocr_step1_rejects == 8
 
-    workbench_html = render_page_view_html(build_showcase_page_view(m2_artifacts, live_api=False))
+    workbench_html = _render_page_view_html(build_showcase_page_view(m2_artifacts, live_api=False))
     assert "28 structural + 8 PO Box + 8 OCR" in workbench_html
     assert "44 of 280 cases rejected" in workbench_html
     assert "28/28" not in workbench_html
@@ -400,7 +400,7 @@ def test_docubridge_canonical_select_views_and_ci_only_optimizer_export() -> Non
     assert cand["optimizer_mode"] == "CI_ONLY"
     assert bool(cand["split_disjoint_verified"]) is True
     assert bool(cand["passes_prefix_cache_floor"]) is True
-    assert cand["calibrated_holdout_pass_rate"] is None
+    assert "calibrated_holdout_pass_rate" not in cand
 
 
 @pytest.mark.sql_runner
@@ -480,7 +480,7 @@ def test_true_valley_water_filling_cli_version_and_clean_error_exit(
 
 @pytest.mark.sql_runner
 def test_irr_line_fails_uncalibrated() -> None:
-    """`A-22`: All-`UNCALIBRATED` demo prints IRR `FAIL` (never `PASS`), and `build_calibration_result` suppresses `rogan_gladen`."""
+    """All-`UNCALIBRATED` demo prints IRR `FAIL` (never `PASS`), and `build_calibration_result` suppresses `rogan_gladen`."""
     from bq_eval.core.engine.calibration import build_calibration_result
     from bq_eval.demo.bundles import build_golden_4app_bundle
     from bq_eval.demo.pipeline import _evaluate_bundle
@@ -521,7 +521,7 @@ def test_irr_line_fails_uncalibrated() -> None:
 
 @pytest.mark.slow
 def test_ci_only_cold_subprocess_cpu_budget(tmp_path: Path) -> None:
-    """`T-23`: Cold subprocess `run_ci_only_eval` stays `< 5.0s` CPU with disk cache and completes uncached."""
+    """Cold subprocess `run_ci_only_eval` stays `< 5.0s` CPU with disk cache and completes uncached."""
     import os
     import subprocess
     import sys

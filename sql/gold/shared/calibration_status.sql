@@ -7,9 +7,17 @@
 -- out-of-window verdicts and failing closed on true orphan verdicts.
 
 CREATE OR REPLACE VIEW `agent_eval.v_hub_judge_calibration_status` AS
-WITH window_verdicts AS (
+WITH ci_constants AS (
+  -- Standard normal 95% two-sided quantile z, z^2, and z^2/2 for joint 95% Rogan-Gladen CIs (`ADR-004`, `ADR-033`, `specs/gold.md`).
+  SELECT
+    1.959963984540054 AS z_95,
+    3.841458820694124 AS z_95_sq,
+    1.920729410347062 AS half_z_95_sq
+),
+window_verdicts AS (
   SELECT
     source_region,
+    eval_id,
     apphub_application_id,
     rubric_id,
     rubric_version,
@@ -38,7 +46,7 @@ latest_scored_verdicts AS (
   WHERE is_scored AND (ordinal_score IS NULL OR ordinal_score BETWEEN 1 AND 4)
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY source_region, apphub_application_id, trace_id, rubric_id
-    ORDER BY evaluated_at DESC
+    ORDER BY evaluated_at DESC, eval_id DESC
   ) = 1
 ),
 verdict_cost_per_trace AS (
@@ -248,6 +256,8 @@ app_rubric_rows AS (
 with_calibration_metrics AS (
   SELECT
     m.*,
+    ci.z_95,
+    ci.z_95_sq,
     (m.tail_judged_count + m.healthy_judged_count) AS judged_samples,
     IF(
       m.active_rubric_id IS NULL,
@@ -264,12 +274,12 @@ with_calibration_metrics AS (
     SAFE_DIVIDE(m.healthy_weight, NULLIF(m.healthy_weight + m.tail_weight, 0.0)) AS healthy_weight_share,
     SAFE_DIVIDE(m.tail_weight, NULLIF(m.healthy_weight + m.tail_weight, 0.0)) AS tail_weight_share,
     SAFE_DIVIDE(
-      m.healthy_pass_rate * m.healthy_judged_count + 1.920729410347062,
-      m.healthy_judged_count + 3.841458820694124
+      m.healthy_pass_rate * m.healthy_judged_count + ci.half_z_95_sq,
+      m.healthy_judged_count + ci.z_95_sq
     ) AS healthy_pass_rate_adjusted,
     SAFE_DIVIDE(
-      m.tail_pass_rate * m.tail_judged_count + 1.920729410347062,
-      m.tail_judged_count + 3.841458820694124
+      m.tail_pass_rate * m.tail_judged_count + ci.half_z_95_sq,
+      m.tail_judged_count + ci.z_95_sq
     ) AS tail_pass_rate_adjusted,
     metrics.tp AS true_positives,
     metrics.fn AS false_negatives,
@@ -302,6 +312,7 @@ with_calibration_metrics AS (
     metrics.tv_sp AS tail_specificity_variance,
     COALESCE(metrics.tok, FALSE) AS tail_calibration_usable
   FROM app_rubric_rows AS m
+  CROSS JOIN ci_constants AS ci
   LEFT JOIN `agent_eval.v_eval_calibration_metrics` AS metrics
     ON m.source_region = metrics.source_region
     AND m.app_id = metrics.app_id
@@ -316,21 +327,20 @@ current_app_registry AS (
     validation_expiry_date
   FROM `${APP_REGISTRY_RELATION}`
   WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${APP_REGISTRY_SOURCE_REGION_EXPR}, app_id ORDER BY effective_from DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY ${APP_REGISTRY_SOURCE_REGION_EXPR}, app_id
+    ORDER BY effective_from DESC, COALESCE(risk_tier, '') DESC, COALESCE(apphub_application_id, '') DESC, COALESCE(service_name, '') DESC
+  ) = 1
 ),
 gate_inputs AS (
   SELECT
     jm.*,
     jm.trace_unpriced_spans + COALESCE(jm.app_unpriced_verdict_count, 0) AS unpriced_spans,
-    COALESCE(jm.trace_risk_tier, registry.risk_tier, 'RL-1') AS risk_tier,
-    IF(COALESCE(jm.trace_risk_tier, registry.risk_tier, 'RL-1') = 'RL-1', 100, 10) AS min_required_samples,
-    CASE COALESCE(jm.trace_risk_tier, registry.risk_tier, 'RL-1')
-      WHEN 'RL-1' THEN 0.85
-      WHEN 'RL-2' THEN 0.85
-      WHEN 'RL-4' THEN 0.75
-      WHEN 'RL-5' THEN 0.75
-      ELSE 0.80
-    END AS required_ac2_gate,
+    COALESCE(tier_gate.risk_tier, strictest_gate.risk_tier) AS risk_tier,
+    COALESCE(tier_gate.min_required_samples, strictest_gate.min_required_samples) AS min_required_samples,
+    COALESCE(tier_gate.required_ac2_gate, strictest_gate.required_ac2_gate) AS required_ac2_gate,
+    COALESCE(tier_gate.required_cutpoint_agreement, strictest_gate.required_cutpoint_agreement)
+      AS required_cutpoint_agreement,
     IF(
       jm.active_rubric_id IS NULL
       OR jm.has_incomplete_strata
@@ -425,6 +435,10 @@ gate_inputs AS (
     ) AS autorater_judge_usd
   FROM with_calibration_metrics AS jm
   LEFT JOIN current_app_registry AS registry ON jm.source_region = registry.source_region AND jm.app_id = registry.app_id
+  LEFT JOIN `agent_eval.v_risk_tier_agreement_gates` AS tier_gate
+    ON COALESCE(jm.trace_risk_tier, registry.risk_tier, 'RL-1') = tier_gate.risk_tier
+  INNER JOIN `agent_eval.v_risk_tier_agreement_gates` AS strictest_gate
+    ON strictest_gate.risk_tier = 'RL-1'
 ),
 with_agreement_gate AS (
   SELECT
@@ -434,7 +448,7 @@ with_agreement_gate AS (
       CAST(NULL AS BOOL),
       gate_inputs.judge_vs_sme_pairs >= gate_inputs.min_required_samples
       AND gate_inputs.gwet_ac2 >= gate_inputs.required_ac2_gate
-      AND COALESCE(gate_inputs.binary_cutpoint_agreement, 0.0) >= 0.85
+      AND COALESCE(gate_inputs.binary_cutpoint_agreement, 0.0) >= gate_inputs.required_cutpoint_agreement
       AND (
         gate_inputs.sme_vs_sme_pairs = 0
         OR (
@@ -463,6 +477,7 @@ with_status AS (
         OR g.specificity IS NULL
         OR (g.true_positives + g.false_negatives) < 5
         OR (g.true_negatives + g.false_positives) < 5
+        -- Fail closed when Youden's J <= 1e-6 so Rogan-Gladen never divides by near-zero (`ADR-004`, `CRITICAL.md`).
         OR g.youden_j <= 1e-6 THEN 'UNCALIBRATED'
       ELSE 'CALIBRATED'
     END AS calibration_status
@@ -475,7 +490,7 @@ with_interval AS (
     COALESCE(
       s.healthy_weight_share * (
         s.healthy_corrected_rate_adjusted
-        + 2.0 * 3.841458820694124 * (
+        + 2.0 * s.z_95_sq * (
           s.healthy_corrected_rate_adjusted * s.healthy_sensitivity_variance
           - (1.0 - s.healthy_corrected_rate_adjusted) * s.healthy_specificity_variance
         )
@@ -484,7 +499,7 @@ with_interval AS (
     ) + COALESCE(
       s.tail_weight_share * (
         s.tail_corrected_rate_adjusted
-        + 2.0 * 3.841458820694124 * (
+        + 2.0 * s.z_95_sq * (
           s.tail_corrected_rate_adjusted * s.tail_sensitivity_variance
           - (1.0 - s.tail_corrected_rate_adjusted) * s.tail_specificity_variance
         )
@@ -494,7 +509,7 @@ with_interval AS (
     SQRT(
       COALESCE(
         POW(s.healthy_weight_share, 2) * SAFE_DIVIDE(
-          SAFE_DIVIDE(s.healthy_pass_rate_adjusted * (1.0 - s.healthy_pass_rate_adjusted), s.healthy_judged_count + 3.841458820694124)
+          SAFE_DIVIDE(s.healthy_pass_rate_adjusted * (1.0 - s.healthy_pass_rate_adjusted), s.healthy_judged_count + s.z_95_sq)
             + POW(s.healthy_corrected_rate_adjusted, 2) * s.healthy_sensitivity_variance
             + POW(1.0 - s.healthy_corrected_rate_adjusted, 2) * s.healthy_specificity_variance,
           POW(s.healthy_sensitivity_adjusted + s.healthy_specificity_adjusted - 1.0, 2)
@@ -502,7 +517,7 @@ with_interval AS (
         0.0
       ) + COALESCE(
         POW(s.tail_weight_share, 2) * SAFE_DIVIDE(
-          SAFE_DIVIDE(s.tail_pass_rate_adjusted * (1.0 - s.tail_pass_rate_adjusted), s.tail_judged_count + 3.841458820694124)
+          SAFE_DIVIDE(s.tail_pass_rate_adjusted * (1.0 - s.tail_pass_rate_adjusted), s.tail_judged_count + s.z_95_sq)
             + POW(s.tail_corrected_rate_adjusted, 2) * s.tail_sensitivity_variance
             + POW(1.0 - s.tail_corrected_rate_adjusted, 2) * s.tail_specificity_variance,
           POW(s.tail_sensitivity_adjusted + s.tail_specificity_adjusted - 1.0, 2)
@@ -538,12 +553,12 @@ SELECT
   IF(
     c.calibration_status != 'CALIBRATED',
     CAST(NULL AS FLOAT64),
-    LEAST(1.0, GREATEST(0.0, c.interval_center - 1.959963984540054 * c.interval_standard_error))
+    LEAST(1.0, GREATEST(0.0, c.interval_center - c.z_95 * c.interval_standard_error))
   ) AS calibrated_ci_95_lower,
   IF(
     c.calibration_status != 'CALIBRATED',
     CAST(NULL AS FLOAT64),
-    LEAST(1.0, GREATEST(0.0, c.interval_center + 1.959963984540054 * c.interval_standard_error))
+    LEAST(1.0, GREATEST(0.0, c.interval_center + c.z_95 * c.interval_standard_error))
   ) AS calibrated_ci_95_upper,
   c.unpriced_spans,
   c.production_inference_usd,

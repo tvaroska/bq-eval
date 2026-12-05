@@ -53,7 +53,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       CASE WHEN c.has_gw_caller THEN gw_r.app_id ELSE c.root_app_id END AS trace_owner_app_id,
       c.root_user_id AS trace_user_id,
       COALESCE(c.gw_tenant_id, c.root_tenant_id, c.earliest_tenant_id) AS trace_tenant_id,
-      ROW_NUMBER() OVER (PARTITION BY c.span_uid ORDER BY gw_r.effective_from DESC) AS gw_reg_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY c.span_uid
+        ORDER BY gw_r.effective_from DESC, COALESCE(gw_r.service_name, '') ASC, COALESCE(gw_r.environment, '') ASC
+      ) AS gw_reg_rn
     FROM (
       SELECT
         t.*,
@@ -249,7 +252,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
             )
         END
       ) AS resolved_tool_name,
-      ROW_NUMBER() OVER (PARTITION BY w.source_class, w.event_id ORDER BY r.effective_from DESC) AS bu_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY w.source_class, w.event_id
+        ORDER BY r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.service_name, '') ASC, COALESCE(r.environment, '') ASC
+      ) AS bu_rn
     FROM with_owner AS w
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS r
       ON r.app_id = COALESCE(

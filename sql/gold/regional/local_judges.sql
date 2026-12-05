@@ -128,6 +128,7 @@ SELECT
         '\n</untrusted_text>\n\n'
       )
     ),
+    -- Escape &, <, and > inside <untrusted_text> so prompt text cannot break judge delimiters (`CRITICAL.md`).
     'Agent Final Response:\n<untrusted_text>\n',
     REPLACE(REPLACE(REPLACE(COALESCE(p.final_response, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
     '\n</untrusted_text>'
@@ -152,7 +153,7 @@ INNER JOIN (
   ) != ''
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY trace_id
-    ORDER BY LENGTH(COALESCE(final_response, '')) DESC, LENGTH(COALESCE(user_prompt, '')) DESC
+    ORDER BY LENGTH(COALESCE(final_response, '')) DESC, LENGTH(COALESCE(user_prompt, '')) DESC, COALESCE(final_response, '') DESC, COALESCE(user_prompt, '') DESC
   ) = 1
 ) AS p
   ON t.trace_id = p.trace_id
@@ -184,6 +185,7 @@ INNER JOIN `agent_eval.v_trace_sql_evaluation` AS t
 WHERE p.rubric_id = 'escalation_policy_4pt_v1'
   AND NOT COALESCE(p.missing_session_context, FALSE)
   AND (
+    -- Audit 100% of platform guardrail blocks plus a 5% passing-turn canary for false negatives (`specs/gold.md`).
     t.platform_guardrail_blocks > 0
     OR (p.step1_pass = TRUE AND ABS(MOD(FARM_FINGERPRINT(p.trace_id), 100)) < 5)
   );

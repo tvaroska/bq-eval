@@ -78,28 +78,42 @@ locals {
 
   effective_source_region = var.source_region != "" ? var.source_region : var.region
 
+  restricted_handoff_tables = [
+    "gold_handoff_trace_eval",
+    "gold_handoff_outcomes",
+    "gold_handoff_outcome_traces",
+    "gold_handoff_tombstones",
+    "gold_handoff_staging_runs",
+  ]
+
+  transferred_handoff_tables = [
+    "gold_handoff_trace_eval",
+    "gold_handoff_outcomes",
+    "gold_handoff_outcome_traces",
+    "gold_handoff_eval_verdicts",
+    "gold_handoff_sme_labels",
+    "gold_handoff_bq_query_jobs",
+    "gold_handoff_tombstones",
+    "gold_handoff_staging_runs",
+    "gold_handoff_open_waterfall",
+    "gold_handoff_open_kpi",
+    "gold_handoff_request_reconciliation",
+    "gold_handoff_nudge_events",
+    "gold_handoff_burst_metrics_1m",
+    "gold_handoff_app_registry",
+    "gold_handoff_capacity_pools",
+    "gold_handoff_capacity_allocations",
+    "gold_handoff_allowed_models",
+    "gold_handoff_workload_thresholds",
+  ]
+
+  open_handoff_tables = [
+    for tbl in local.transferred_handoff_tables : tbl
+    if !contains(local.restricted_handoff_tables, tbl)
+  ]
+
   handoff_cols = {
-    for tbl in [
-      "gold_handoff_trace_eval",
-      "gold_handoff_outcomes",
-      "gold_handoff_outcome_traces",
-      "gold_handoff_eval_verdicts",
-      "gold_handoff_sme_labels",
-      "gold_handoff_bq_query_jobs",
-      "gold_handoff_tombstones",
-      "gold_handoff_staging_runs",
-      "gold_handoff_open_waterfall",
-      "gold_handoff_open_kpi",
-      "gold_handoff_request_reconciliation",
-      "gold_handoff_nudge_events",
-      "gold_handoff_burst_metrics_1m",
-      "gold_handoff_app_registry",
-      "gold_handoff_capacity_pools",
-      "gold_handoff_capacity_allocations",
-      "gold_handoff_allowed_models",
-      "gold_handoff_workload_thresholds",
-      "gold_handoff_batches",
-    ] :
+    for tbl in concat(local.transferred_handoff_tables, ["gold_handoff_batches"]) :
     tbl => [for col in jsondecode(file("${path.module}/../sql/gold/schema/${tbl}.json")) : col.name]
   }
 
@@ -128,6 +142,40 @@ locals {
     ref        = { id = var.silver_ref_dataset_id, desc = "Silver SCD-2 reference tables (app_registry, tools, skill_registry, capacity pools, allowed_models)." }
     open       = { id = var.silver_open_dataset_id, desc = "Silver open text-free published TVFs, requests, burst_metrics_1m, and wrapper views." }
     restricted = { id = var.silver_restricted_dataset_id, desc = "Silver restricted caller-filtered TVFs and Shape-3 BigLake payloads." }
+  }
+
+  effective_workflow_events_sor_dataset_id = (
+    var.workflow_events_sor_dataset_id != "" ? var.workflow_events_sor_dataset_id : var.silver_internal_dataset_id
+  )
+  effective_workflow_events_platform_dataset_id = (
+    var.workflow_events_platform_dataset_id != "" ? var.workflow_events_platform_dataset_id : var.silver_internal_dataset_id
+  )
+  effective_workflow_events_app_dataset_id = (
+    var.workflow_events_app_dataset_id != "" ? var.workflow_events_app_dataset_id : var.silver_internal_dataset_id
+  )
+
+  # Provision separate event landing datasets only when configured outside the four core Silver datasets;
+  # operator grants writer IAM per dataset outside base Terraform.
+  workflow_events_landing_datasets = {
+    for ds_id in distinct([
+      local.effective_workflow_events_sor_dataset_id,
+      local.effective_workflow_events_platform_dataset_id,
+      local.effective_workflow_events_app_dataset_id,
+    ]) :
+    ds_id => {
+      id = ds_id
+      desc = join("; ", compact([
+        ds_id == local.effective_workflow_events_sor_dataset_id ? "workflow_events_sor (writers: trusted system-of-record pipelines only)" : "",
+        ds_id == local.effective_workflow_events_platform_dataset_id ? "workflow_events_platform (writers: platform/gateway controls only)" : "",
+        ds_id == local.effective_workflow_events_app_dataset_id ? "workflow_events_app (writers: application runtimes)" : "",
+      ]))
+    }
+    if !contains([
+      var.silver_internal_dataset_id,
+      var.silver_ref_dataset_id,
+      var.silver_open_dataset_id,
+      var.silver_restricted_dataset_id,
+    ], ds_id)
   }
 
   effective_labels = merge(var.labels, {
@@ -406,6 +454,27 @@ resource "google_bigquery_dataset" "silver" {
   depends_on = [google_project_service.apis]
 }
 
+resource "google_bigquery_dataset" "workflow_events_landing" {
+  for_each = var.create_silver_datasets ? local.workflow_events_landing_datasets : {}
+
+  project                    = var.project_id
+  dataset_id                 = each.value.id
+  friendly_name              = "BQ Eval Event Landing (${each.key})"
+  description                = "Isolated workflow_events landing dataset: ${each.value.desc}."
+  location                   = var.dataset_location
+  delete_contents_on_destroy = !var.deletion_protection
+  labels                     = local.effective_labels
+
+  dynamic "default_encryption_configuration" {
+    for_each = var.kms_key_name != "" ? [1] : []
+    content {
+      kms_key_name = var.kms_key_name
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
 resource "time_sleep" "biglake_iam_propagation" {
   count = var.create_silver_datasets && (var.create_vertex_connection || var.vertex_connection_service_account_email != "") ? 1 : 0
 
@@ -575,8 +644,10 @@ resource "google_bigquery_data_transfer_config" "hub_handoff_transfer" {
       from_expr                   = "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR)"
       to_expr                     = "CURRENT_TIMESTAMP()"
       batch_expr                  = "CONCAT('xfer-${local.effective_source_region}-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_from), '-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_to))"
-      active_window_hours         = tostring(var.handoff_active_window_hours)
-      cols_trace_eval             = join(", ", local.handoff_cols["gold_handoff_trace_eval"])
+      active_window_hours             = tostring(var.handoff_active_window_hours)
+      open_writer_watermark_sql       = join("\n            UNION ALL ", [for tbl in local.open_handoff_tables : "SELECT MAX(staged_at) AS ts FROM _xfer_${tbl}"])
+      restricted_writer_watermark_sql = join("\n            UNION ALL ", [for tbl in local.restricted_handoff_tables : "SELECT MAX(staged_at) AS ts FROM _xfer_${tbl}"])
+      cols_trace_eval                 = join(", ", local.handoff_cols["gold_handoff_trace_eval"])
       cols_outcomes               = join(", ", local.handoff_cols["gold_handoff_outcomes"])
       cols_outcome_traces         = join(", ", local.handoff_cols["gold_handoff_outcome_traces"])
       cols_eval_verdicts          = join(", ", local.handoff_cols["gold_handoff_eval_verdicts"])

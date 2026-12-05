@@ -1,4 +1,4 @@
-"""Gold-on-Silver SQL pricing matches Python `DEFAULT_MODEL_SKUS`, unpriced guards (`S-6`), and catalog overlap (`S-7`)."""
+"""Gold-on-Silver SQL pricing matches Python `DEFAULT_MODEL_SKUS`, unpriced guards, and catalog overlap."""
 
 from __future__ import annotations
 
@@ -216,7 +216,7 @@ def test_sql_pricing_constants_match_python_default_model_skus() -> None:
 
 
 def test_unpriced_flagged() -> None:
-    """Unknown model and token-bearing `none` model spans surface `unpriced_spans` and NULL costs (`S-6`)."""
+    """Unknown model and token-bearing `none` model spans surface `unpriced_spans` and NULL costs."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -366,7 +366,7 @@ def test_unpriced_flagged() -> None:
 
 
 def test_price_row_overlap() -> None:
-    """Overlapping effective-dated catalog rows take the latest `effective_start` without duplicating spans (`S-7`)."""
+    """Overlapping effective-dated catalog rows take the latest `effective_start` without duplicating spans."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -488,8 +488,150 @@ def test_price_row_overlap() -> None:
     assert float(str(cpvo_row["measured_judge_cost_usd"])) == pytest.approx(0.35, abs=1e-12)
 
 
+def _seed_per_attempt_pools_and_logs(runner: object) -> None:
+    runner.load_rows(  # type: ignore[attr-defined]
+        "silver_ref.capacity_pools",
+        [
+            {
+                "pool_id": "pool-a",
+                "runtime_pool_id": "rt-pool-a",
+                "provider": "google",
+                "model_family": "gemini-3.8-flash",
+                "region": "us-central1",
+                "committed_units": 10.0,
+                "unit_type": "GSU",
+                "hourly_commit_usd": 20.0,
+                "effective_from": "2026-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+            {
+                "pool_id": "pool-b",
+                "runtime_pool_id": "rt-pool-b",
+                "provider": "google",
+                "model_family": "gemini-3.8-flash",
+                "region": "europe-west4",
+                "committed_units": 90.0,
+                "unit_type": "GSU",
+                "hourly_commit_usd": 180.0,
+                "effective_from": "2026-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+        ],
+        append=False,
+    )
+    runner.load_rows(  # type: ignore[attr-defined]
+        "silver_ref.capacity_allocations",
+        [
+            {
+                "allocation_id": "alloc-a",
+                "pool_id": "pool-a",
+                "runtime_pool_id": "rt-pool-a",
+                "app_id": "app-pool-a",
+                "business_unit": "retail",
+                "cost_center": "CC-A",
+                "funded_units": 10.0,
+                "effective_from": "2026-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+            {
+                "allocation_id": "alloc-b",
+                "pool_id": "pool-b",
+                "runtime_pool_id": "rt-pool-b",
+                "app_id": "app-pool-b",
+                "business_unit": "wealth",
+                "cost_center": "CC-B",
+                "funded_units": 90.0,
+                "effective_from": "2026-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+        ],
+        append=False,
+    )
+    attempt_specs = (
+        (
+            "req-att-cliff",
+            "tr-att-cliff",
+            "sp-att-cliff",
+            "app-pool-a",
+            "pool-a",
+            "rt-pool-a",
+            1,
+            "STANDARD",
+        ),
+        (
+            "req-att-cliff",
+            "tr-att-cliff",
+            "sp-att-cliff",
+            "app-pool-a",
+            "pool-a",
+            "rt-pool-a",
+            2,
+            "STANDARD",
+        ),
+        (
+            "req-att-tier",
+            "tr-att-tier",
+            "sp-att-tier",
+            "app-pool-b",
+            "pool-b",
+            "rt-pool-b",
+            1,
+            "PRIORITY",
+        ),
+        (
+            "req-att-tier",
+            "tr-att-tier",
+            "sp-att-tier",
+            "app-pool-b",
+            "pool-b",
+            "rt-pool-b",
+            2,
+            "STANDARD",
+        ),
+    )
+    runner.load_rows(  # type: ignore[attr-defined]
+        "platform_logs._AllLogs",
+        [
+            {
+                "insert_id": f"gw:{req_id}:{att}",
+                "timestamp": "2026-11-21T14:10:00+00:00",
+                "receive_timestamp": "2026-11-21T14:10:01+00:00",
+                "log_id": "inference_request",
+                "log_name": "projects/showcase-project/logs/inference_request",
+                "trace": tid,
+                "span_id": sid,
+                "labels": {},
+                "json_payload": {
+                    "client_request_id": req_id,
+                    "trace_id": tid,
+                    "span_id": sid,
+                    "attempt_index": att,
+                    "caller_app_id": app_id,
+                    "request_model": "gemini-3.8-flash",
+                    "response_model": "gemini-3.8-flash",
+                    "serving_tier": tier,
+                    "server_traffic_type_present": True,
+                    "pool_id": pid,
+                    "runtime_pool_id": rt_pool,
+                    "http_status_code": 429 if att == 1 else 200,
+                    "input_tokens": 150_000,
+                    "cache_read_tokens": 0,
+                    "cache_write_5m_tokens": 0,
+                    "cache_write_1h_tokens": 0,
+                    "output_tokens": 1_000,
+                    "reasoning_tokens": 0,
+                    "traffic_type": "production_inference",
+                },
+                "otel": {"resource": {"attributes": {"service.name": "gw"}}},
+            }
+            for req_id, tid, sid, app_id, pid, rt_pool, att, tier in attempt_specs
+        ],
+        append=False,
+    )
+
+
 def test_per_attempt_price_and_pool_shares() -> None:
-    """`S-29` / `S-39`: Price each gateway attempt individually before summing; partition shares by `runtime_pool_id`."""
+    """Price each gateway attempt individually before summing; partition shares by `runtime_pool_id`."""
     base = datetime(2026, 11, 21, 14, 10, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -519,144 +661,7 @@ def test_per_attempt_price_and_pool_shares() -> None:
         ),
     ]
     with open_runner_for_spans(spans) as runner:
-        runner.load_rows(
-            "silver_ref.capacity_pools",
-            [
-                {
-                    "pool_id": "pool-a",
-                    "runtime_pool_id": "rt-pool-a",
-                    "provider": "google",
-                    "model_family": "gemini-3.8-flash",
-                    "region": "us-central1",
-                    "committed_units": 10.0,
-                    "unit_type": "GSU",
-                    "hourly_commit_usd": 20.0,
-                    "effective_from": "2026-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-                {
-                    "pool_id": "pool-b",
-                    "runtime_pool_id": "rt-pool-b",
-                    "provider": "google",
-                    "model_family": "gemini-3.8-flash",
-                    "region": "europe-west4",
-                    "committed_units": 90.0,
-                    "unit_type": "GSU",
-                    "hourly_commit_usd": 180.0,
-                    "effective_from": "2026-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "silver_ref.capacity_allocations",
-            [
-                {
-                    "allocation_id": "alloc-a",
-                    "pool_id": "pool-a",
-                    "runtime_pool_id": "rt-pool-a",
-                    "app_id": "app-pool-a",
-                    "business_unit": "retail",
-                    "cost_center": "CC-A",
-                    "funded_units": 10.0,
-                    "effective_from": "2026-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-                {
-                    "allocation_id": "alloc-b",
-                    "pool_id": "pool-b",
-                    "runtime_pool_id": "rt-pool-b",
-                    "app_id": "app-pool-b",
-                    "business_unit": "wealth",
-                    "cost_center": "CC-B",
-                    "funded_units": 90.0,
-                    "effective_from": "2026-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "platform_logs._AllLogs",
-            [
-                {
-                    "insert_id": f"gw:{req_id}:{att}",
-                    "timestamp": "2026-11-21T14:10:00+00:00",
-                    "receive_timestamp": "2026-11-21T14:10:01+00:00",
-                    "log_id": "inference_request",
-                    "log_name": "projects/showcase-project/logs/inference_request",
-                    "trace": tid,
-                    "span_id": sid,
-                    "labels": {},
-                    "json_payload": {
-                        "client_request_id": req_id,
-                        "trace_id": tid,
-                        "span_id": sid,
-                        "attempt_index": att,
-                        "caller_app_id": app_id,
-                        "request_model": "gemini-3.8-flash",
-                        "response_model": "gemini-3.8-flash",
-                        "serving_tier": tier,
-                        "server_traffic_type_present": True,
-                        "pool_id": pid,
-                        "runtime_pool_id": rt_pool,
-                        "http_status_code": 429 if att == 1 else 200,
-                        "input_tokens": 150_000,
-                        "cache_read_tokens": 0,
-                        "cache_write_5m_tokens": 0,
-                        "cache_write_1h_tokens": 0,
-                        "output_tokens": 1_000,
-                        "reasoning_tokens": 0,
-                        "traffic_type": "production_inference",
-                    },
-                    "otel": {"resource": {"attributes": {"service.name": "gw"}}},
-                }
-                for req_id, tid, sid, app_id, pid, rt_pool, att, tier in (
-                    (
-                        "req-att-cliff",
-                        "tr-att-cliff",
-                        "sp-att-cliff",
-                        "app-pool-a",
-                        "pool-a",
-                        "rt-pool-a",
-                        1,
-                        "STANDARD",
-                    ),
-                    (
-                        "req-att-cliff",
-                        "tr-att-cliff",
-                        "sp-att-cliff",
-                        "app-pool-a",
-                        "pool-a",
-                        "rt-pool-a",
-                        2,
-                        "STANDARD",
-                    ),
-                    (
-                        "req-att-tier",
-                        "tr-att-tier",
-                        "sp-att-tier",
-                        "app-pool-b",
-                        "pool-b",
-                        "rt-pool-b",
-                        1,
-                        "PRIORITY",
-                    ),
-                    (
-                        "req-att-tier",
-                        "tr-att-tier",
-                        "sp-att-tier",
-                        "app-pool-b",
-                        "pool-b",
-                        "rt-pool-b",
-                        2,
-                        "STANDARD",
-                    ),
-                )
-            ],
-            append=False,
-        )
+        _seed_per_attempt_pools_and_logs(runner)
         wf = {
             str(r["trace_id"]): r
             for r in runner.query(

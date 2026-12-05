@@ -24,6 +24,7 @@ from bq_eval.core.contract.results import (
     ConfusionMatrix,
     SQLTraceEvalSummary,
 )
+from bq_eval.core.engine.ports import TraceEvalOptions
 from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.finops.contract.results import HourlyBurndownExportRow
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
@@ -299,17 +300,20 @@ def eval_traces(  # noqa: PLR0913
     bq_query_jobs: Sequence[BqQueryCostRow] = (),
 ) -> dict[str, SQLTraceEvalSummary]:
     """Evaluate `spans` through `OfflineEvalBackend` over Silver + Gold SQL."""
-    return OfflineEvalBackend().evaluate_traces(
+    by_key = OfflineEvalBackend().evaluate_traces(
         spans=spans,
-        judge_outcomes=judge_outcomes,
-        sme_confusion=sme_confusion,
-        rubric_id=rubric_id,
-        judge_cost_per_call_usd=judge_cost_per_call_usd,
-        sme_ordinal_pairs=sme_ordinal_pairs,
-        sampling_strata=sampling_strata,
-        sla_latency_ms=sla_latency_ms,
-        bq_query_jobs=bq_query_jobs,
+        options=TraceEvalOptions(
+            judge_outcomes=judge_outcomes,
+            sme_confusion=sme_confusion,
+            rubric_id=rubric_id,
+            judge_cost_per_call_usd=judge_cost_per_call_usd,
+            sme_ordinal_pairs=sme_ordinal_pairs,
+            sampling_strata=sampling_strata,
+            sla_latency_ms=sla_latency_ms,
+            bq_query_jobs=bq_query_jobs,
+        ),
     )
+    return {app_id: summary for (region, app_id), summary in by_key.items() if region == "local"}
 
 
 def eval_all_rubrics(  # noqa: PLR0913
@@ -335,15 +339,17 @@ def eval_all_rubrics(  # noqa: PLR0913
     """Evaluate `spans` across multiple rubrics through `OfflineEvalBackend`."""
     return OfflineEvalBackend().evaluate_all_rubrics(
         spans=spans,
-        judge_outcomes=judge_outcomes,
-        rubric_outcomes_by_id=rubric_outcomes_by_id,
-        sme_confusion=sme_confusion,
-        rubric_id=rubric_id,
-        judge_cost_per_call_usd=judge_cost_per_call_usd,
-        sme_ordinal_pairs=sme_ordinal_pairs,
-        sampling_strata=sampling_strata,
-        sla_latency_ms=sla_latency_ms,
-        bq_query_jobs=bq_query_jobs,
+        options=TraceEvalOptions(
+            judge_outcomes=judge_outcomes,
+            rubric_outcomes_by_id=rubric_outcomes_by_id,
+            sme_confusion=sme_confusion,
+            rubric_id=rubric_id,
+            judge_cost_per_call_usd=judge_cost_per_call_usd,
+            sme_ordinal_pairs=sme_ordinal_pairs,
+            sampling_strata=sampling_strata,
+            sla_latency_ms=sla_latency_ms,
+            bq_query_jobs=bq_query_jobs,
+        ),
     )
 
 

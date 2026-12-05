@@ -22,8 +22,12 @@ from bq_eval.deploy.engine.bootstrap import (
     substitute_sql_parameters,
     validate_bootstrap_offline,
 )
-from bq_eval.deploy.engine.bq_client import DEFAULT_MAX_BYTES_BILLED, bq_cli_query_runner
-from bq_eval.deploy.engine.silver_deploy import validate_view_columns_ordered
+from bq_eval.deploy.engine.bq_client import (
+    DEFAULT_MAX_BYTES_BILLED,
+    CliProcessHooks,
+    bq_cli_query_runner,
+)
+from bq_eval.deploy.engine.silver_deploy import _validate_view_columns_ordered
 from scripts.empirical_proof import (
     BlindHumanLabelRow,
     analyze_unconfounded_context_cliff_arms,
@@ -54,12 +58,14 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
     """`bq-eval bootstrap` validates all 4 modes (`silver|regional-eval|gold-hub|gold`) and enforces open-only boundaries."""
     for mode in ("silver", "regional-eval", "gold-hub", "gold"):
         report, stmts = validate_bootstrap_offline(
-            mode=mode,
-            project_id="cold-proj-01",
-            dataset_id="agent_eval",
-            connection_id="us.vertex_ai_connection",
-            payload_bucket="cold-proj-01",
-            payload_prefix="bq-eval",
+            DeploySettings(
+                mode=mode,
+                project_id="cold-proj-01",
+                dataset_id="agent_eval",
+                connection_id="us.vertex_ai_connection",
+                payload_bucket="cold-proj-01",
+                payload_prefix="bq-eval",
+            )
         )
         assert report.passed, f"{mode} validation errors: {report.errors}"
         assert report.unresolved_placeholders == ()
@@ -143,14 +149,14 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
     assert DeploySettings(payload_prefix="/bq-eval").normalized_payload_prefix == "bq-eval/"
     assert DeploySettings(payload_prefix="").normalized_payload_prefix == ""
     with pytest.raises(ValueError, match="Invalid"):
-        substitute_sql_parameters("SELECT 1", project_id="bad; DROP TABLE x")
+        substitute_sql_parameters("SELECT 1", DeploySettings(project_id="bad; DROP TABLE x"))
     with pytest.raises(ValueError, match="Invalid payload_prefix"):
         DeploySettings(payload_prefix="../escape")
 
 
 @pytest.mark.sql_runner
 def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:
-    """`S-25` ordered SELECT alias check catches renamed Silver columns and open-only Gold boundary leaks."""
+    """ordered SELECT alias check catches renamed Silver columns and open-only Gold boundary leaks."""
     mutated_sql = tmp_path / "sql"
     shutil.copytree(SQL_DIR, mutated_sql)
 
@@ -163,27 +169,26 @@ def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     leak_report, _ = validate_bootstrap_offline(
-        mode="gold",
-        project_id="cold-proj-01",
+        DeploySettings(mode="gold", project_id="cold-proj-01"),
         sql_dir=mutated_sql,
     )
     assert not leak_report.passed
     assert any("open-only Gold file" in err for err in leak_report.errors), leak_report.errors
     cost_file.write_text(orig_cost, encoding="utf-8")
 
-    swapped_errors = validate_view_columns_ordered(
+    swapped_errors = _validate_view_columns_ordered(
         "CREATE OR REPLACE VIEW v AS SELECT b AS col_b, a AS col_a FROM t",
         ("col_a", "col_b"),
         view_name="v",
     )
     assert any("out of schema order" in err for err in swapped_errors), swapped_errors
-    dup_errors = validate_view_columns_ordered(
+    dup_errors = _validate_view_columns_ordered(
         "CREATE OR REPLACE VIEW v AS SELECT b AS col_b, a AS col_a, c AS col_b FROM t",
         ("col_a", "col_b"),
         view_name="v",
     )
     assert any("duplicate" in err for err in dup_errors), dup_errors
-    extra_errors = validate_view_columns_ordered(
+    extra_errors = _validate_view_columns_ordered(
         "CREATE OR REPLACE VIEW v AS SELECT a AS col_a, b AS col_b, c AS col_extra FROM t",
         ("col_a", "col_b"),
         view_name="v",
@@ -199,8 +204,7 @@ def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     bad_silver_report, _ = validate_bootstrap_offline(
-        mode="silver",
-        project_id="cold-proj-01",
+        DeploySettings(mode="silver", project_id="cold-proj-01"),
         sql_dir=mutated_sql,
     )
     assert not bad_silver_report.passed
@@ -272,7 +276,7 @@ def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
 
 @pytest.mark.slow
 def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
-    """Built wheel ships bundled Silver + Gold SQL & receipt data and runs `demo` + `bootstrap --mode gold` outside checkout (`T-7`)."""
+    """Built wheel ships bundled Silver + Gold SQL & receipt data and runs `demo` + `bootstrap --mode gold` outside checkout."""
     uv_bin = shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
     assert Path(uv_bin).is_file(), "uv binary required to build wheel offline"
 
@@ -607,8 +611,7 @@ def test_bq_cli_query_runner_max_bytes_billed_and_lakehouse_params() -> None:
 
     default_runner = bq_cli_query_runner(
         "demo-proj",
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=_fake_run,
+        hooks=CliProcessHooks(which_fn=lambda _: "/usr/bin/bq", run_cmd=_fake_run),
     )
     assert default_runner("SELECT 1") == [{"ok": 1}]
     assert f"--maximum_bytes_billed={DEFAULT_MAX_BYTES_BILLED}" in seen_cmds[-1]
@@ -616,18 +619,19 @@ def test_bq_cli_query_runner_max_bytes_billed_and_lakehouse_params() -> None:
     unbounded_runner = bq_cli_query_runner(
         "demo-proj",
         maximum_bytes_billed=0,
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=_fake_run,
+        hooks=CliProcessHooks(which_fn=lambda _: "/usr/bin/bq", run_cmd=_fake_run),
     )
     unbounded_runner("SELECT 1")
     assert not any(arg.startswith("--maximum_bytes_billed=") for arg in seen_cmds[-1])
 
     report, stmts = validate_bootstrap_offline(
-        mode="silver",
-        project_id="cold-proj-01",
-        traces_dataset_id="aws_glue_catalog.otel_bronze",
-        shape3_format="ICEBERG",
-        shape3_iceberg_metadata_uri="gs://cold-proj-01/iceberg/metadata/v1.metadata.json",
+        DeploySettings(
+            mode="silver",
+            project_id="cold-proj-01",
+            traces_dataset_id="aws_glue_catalog.otel_bronze",
+            shape3_format="ICEBERG",
+            shape3_iceberg_metadata_uri="gs://cold-proj-01/iceberg/metadata/v1.metadata.json",
+        )
     )
     assert report.passed, report.errors
     joined = "\n;\n".join(s for _, s in stmts)

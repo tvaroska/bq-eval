@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -63,26 +64,19 @@ def compute_sql_file_sha256(
     }
 
 
-def qualify_project_datasets(  # noqa: PLR0913
+def qualify_project_datasets(
     sql: str,
-    project_id: str,
+    project_id: str | DeploySettings,
     *,
-    dataset_id: str = "agent_eval",
     location: str = "US",
-    connection_id: str = "us.vertex_ai_connection",
-    payload_bucket: str | None = None,
-    payload_prefix: str = "bq-eval/",
 ) -> str:
     """Substitute bootstrap placeholders and prefix bare dataset refs via `substitute_sql_parameters`."""
-    return substitute_sql_parameters(
-        sql,
-        project_id=project_id,
-        dataset_id=dataset_id,
-        location=location,
-        connection_id=connection_id,
-        payload_bucket=payload_bucket,
-        payload_prefix=payload_prefix,
+    settings = (
+        project_id
+        if isinstance(project_id, DeploySettings)
+        else DeploySettings(project_id=project_id, location=location)
     )
+    return substitute_sql_parameters(sql, settings)
 
 
 def should_skip_dry_run(statement: str) -> bool:
@@ -261,26 +255,27 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _dry_run_single_file(  # noqa: PLR0913
-    *,
+@dataclass(frozen=True)
+class _LiveDryRunScope:
+    files: Sequence[str] | None = None
+    skip_generated: bool = False
+    receipt_out: Path | None = None
+
+
+def _dry_run_single_file(
     bq_bin: str,
     sql_file: Path,
-    project_id: str,
-    location: str,
-    regional_settings: DeploySettings | None,
-    hub_settings: DeploySettings | None,
+    regional_settings: DeploySettings,
+    *,
+    hub_settings: DeploySettings | None = None,
 ) -> tuple[str, int, int, list[str]]:
     rel_path = sql_file.relative_to(SQL_DIR).as_posix()
     raw = sql_file.read_text(encoding="utf-8")
     if hub_settings is not None and rel_path in _HUB_DRY_RUN_FILES:
-        target_project = hub_settings.project_id
-        qualified = substitute_sql_parameters(raw, settings=hub_settings)
-    elif regional_settings is not None:
-        target_project = regional_settings.project_id
-        qualified = substitute_sql_parameters(raw, settings=regional_settings)
+        target_settings = hub_settings
     else:
-        target_project = project_id
-        qualified = qualify_project_datasets(raw, project_id, location=location)
+        target_settings = regional_settings
+    qualified = substitute_sql_parameters(raw, target_settings)
     file_checked = 0
     file_skipped = 0
     file_failures: list[str] = []
@@ -288,7 +283,9 @@ def _dry_run_single_file(  # noqa: PLR0913
         if should_skip_dry_run(stmt):
             file_skipped += 1
             continue
-        ok, output = dry_run_statement(bq_bin, target_project, stmt, location=location)
+        ok, output = dry_run_statement(
+            bq_bin, target_settings.project_id, stmt, location=target_settings.location
+        )
         file_checked += 1
         if ok:
             print(f"PASS {rel_path}#{idx}")
@@ -298,18 +295,19 @@ def _dry_run_single_file(  # noqa: PLR0913
     return rel_path, file_checked, file_skipped, file_failures
 
 
-def _run_live_dry_run(  # noqa: PLR0913
-    *,
+def _run_live_dry_run(
     bq_bin: str,
-    project_id: str,
-    location: str = "US",
-    files: Sequence[str] | None,
-    skip_generated: bool,
-    receipt_out: Path | None,
-    regional_settings: DeploySettings | None = None,
+    regional_settings: DeploySettings,
+    *,
     hub_settings: DeploySettings | None = None,
+    scope: _LiveDryRunScope | None = None,
 ) -> int:
-    sql_files = [SQL_DIR / name for name in files] if files else sorted(SQL_DIR.rglob("*.sql"))
+    eff_scope = scope or _LiveDryRunScope()
+    sql_files = (
+        [SQL_DIR / name for name in eff_scope.files]
+        if eff_scope.files
+        else sorted(SQL_DIR.rglob("*.sql"))
+    )
     failures: list[str] = []
     per_file: dict[str, dict[str, int]] = {}
     checked = 0
@@ -317,11 +315,9 @@ def _run_live_dry_run(  # noqa: PLR0913
 
     for sql_file in sql_files:
         rel_path, f_chk, f_skp, f_fail = _dry_run_single_file(
-            bq_bin=bq_bin,
-            sql_file=sql_file,
-            project_id=project_id,
-            location=location,
-            regional_settings=regional_settings,
+            bq_bin,
+            sql_file,
+            regional_settings,
             hub_settings=hub_settings,
         )
         checked += f_chk
@@ -331,22 +327,17 @@ def _run_live_dry_run(  # noqa: PLR0913
 
     generated_labels: list[str] = []
     preview_tvf_unavailable: list[dict[str, str]] = []
-    if not skip_generated:
-        gen_dataset = regional_settings.dataset_id if regional_settings else "agent_eval"
-        gen_restricted = (
-            regional_settings.silver_restricted_dataset
-            if regional_settings
-            else "silver_restricted"
-        )
-        gen_ref = regional_settings.silver_ref_dataset if regional_settings else "silver_ref"
+    if not eff_scope.skip_generated:
         for label, sql in _generated_sql_cases(
-            project_id,
-            dataset_id=gen_dataset,
-            silver_restricted_dataset=gen_restricted,
-            silver_ref_dataset=gen_ref,
+            regional_settings.project_id,
+            dataset_id=regional_settings.dataset_id,
+            silver_restricted_dataset=regional_settings.silver_restricted_dataset,
+            silver_ref_dataset=regional_settings.silver_ref_dataset,
         ):
             generated_labels.append(label)
-            ok, output = dry_run_statement(bq_bin, project_id, sql, location=location)
+            ok, output = dry_run_statement(
+                bq_bin, regional_settings.project_id, sql, location=regional_settings.location
+            )
             checked += 1
             if ok:
                 print(f"PASS {label}")
@@ -368,10 +359,10 @@ def _run_live_dry_run(  # noqa: PLR0913
                 print(f"FAIL {label}: {output}", file=sys.stderr)
                 failures.append(label)
 
-    if receipt_out is not None:
-        hash_targets = sql_files if files else collect_sql_and_template_files()
+    if eff_scope.receipt_out is not None:
+        hash_targets = sql_files if eff_scope.files else collect_sql_and_template_files()
         _write_json(
-            receipt_out,
+            eff_scope.receipt_out,
             {
                 "schema_version": "1.1",
                 "mode": "live_bq_dry_run",
@@ -450,14 +441,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     return _run_live_dry_run(
-        bq_bin=bq_bin,
-        project_id=args.project_id,
-        location=args.location,
-        files=args.files,
-        skip_generated=args.skip_generated,
-        receipt_out=args.receipt_out,
-        regional_settings=regional_settings,
+        bq_bin,
+        regional_settings,
         hub_settings=hub_settings,
+        scope=_LiveDryRunScope(
+            files=args.files,
+            skip_generated=args.skip_generated,
+            receipt_out=args.receipt_out,
+        ),
     )
 
 

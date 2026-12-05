@@ -1,4 +1,4 @@
-"""V8 JavaScript RFC 8785 JCS UDF parity tests (`M20-0`, `ADR-041`, `ADR-048`)."""
+"""V8 JavaScript RFC 8785 JCS UDF parity tests (`ADR-041`, `ADR-048`)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from pathlib import Path
 import pytest
 
 from bq_eval.runner.engine.silver_udfs import (
-    jcs_canonicalize_str,
-    jcs_sha256_str,
-    jcs_tool_args_canonicalize_str,
-    jcs_tool_args_sha256_str,
+    _jcs_canonicalize_str,
+    _jcs_sha256_str,
+    _jcs_tool_args_canonicalize_str,
+    _jcs_tool_args_sha256_str,
 )
 
 pytestmark = pytest.mark.unit
@@ -52,15 +52,15 @@ def test_jcs_js_bodies_match_python_runner_in_v8() -> None:
 
     evil_name = 'evil"tool\\name\n'
     assert (
-        jcs_tool_args_canonicalize_str(evil_name, '{"b": 1, "a": 2.0}')
+        _jcs_tool_args_canonicalize_str(evil_name, '{"b": 1, "a": 2.0}')
         == '{"args":{"a":2,"b":1},"tool_name":"evil\\"tool\\\\name\\n"}'
     )
-    assert jcs_tool_args_sha256_str(evil_name, '{"b": 1, "a": 2.0}') == jcs_sha256_str(
+    assert _jcs_tool_args_sha256_str(evil_name, '{"b": 1, "a": 2.0}') == _jcs_sha256_str(
         '{"args":{"a":2,"b":1},"tool_name":"evil\\"tool\\\\name\\n"}'
     )
-    assert jcs_canonicalize_str('{"__proto__":{"x":1},"a":1}') == '{"__proto__":{"x":1},"a":1}'
-    assert jcs_canonicalize_str('{"x":1e400}') is None
-    assert jcs_canonicalize_str('{"ok":"😀"}') == '{"ok":"😀"}'
+    assert _jcs_canonicalize_str('{"__proto__":{"x":1},"a":1}') == '{"__proto__":{"x":1},"a":1}'
+    assert _jcs_canonicalize_str('{"x":1e400}') is None
+    assert _jcs_canonicalize_str('{"ok":"😀"}') == '{"ok":"😀"}'
 
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -76,5 +76,5 @@ def test_jcs_js_bodies_match_python_runner_in_v8() -> None:
     summary = json.loads(proc.stdout.strip().splitlines()[-1])
     assert summary["status"] == "PASS"
     assert summary["vectors_checked"] >= 11
-    assert jcs_tool_args_canonicalize_str("d", "[" * 63 + "1" + "]" * 63) is not None
-    assert jcs_tool_args_canonicalize_str("d", "[" * 64 + "1" + "]" * 64) is None
+    assert _jcs_tool_args_canonicalize_str("d", "[" * 63 + "1" + "]" * 63) is not None
+    assert _jcs_tool_args_canonicalize_str("d", "[" * 64 + "1" + "]" * 64) is None

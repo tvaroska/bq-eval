@@ -9,11 +9,15 @@ from pathlib import Path
 import pytest
 
 from bq_eval.cli.app import main as cli_main
-from bq_eval.core.contract.otel import FinOpsTrafficType, TracePayloadRecord
+from bq_eval.core.contract.otel import (
+    FinOpsTrafficType,
+    OTelGenAISpanRecord,
+    TracePayloadRecord,
+)
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.engine.sql_eval import (
+    _escape_sql_xml_expr,
     build_ai_generate_table_judge_sql,
-    escape_sql_xml_expr,
 )
 from bq_eval.core.engine.sql_text import split_sql_statements
 from scripts import bq_dry_run
@@ -133,20 +137,9 @@ def test_generate_table_judge_sql_rule0_failure_mode() -> None:
     assert len(parsed) == 1
 
 
-@pytest.mark.sql_runner
-def test_judge_sql_requires_payload_and_status() -> None:
-    """Judge SQL requires whole Silver payloads, enforces `allowed_models.zdr_allowed`, and ignores NULL verdicts."""
-    sql = build_ai_generate_table_judge_sql(project_id="test-proj")
-    assert "INNER JOIN deduped_payloads" in sql
-    assert "LEFT JOIN" not in sql
-    assert "COALESCE(status, '') = ''" in sql
-    assert "ordinal_score BETWEEN 1 AND 4" in sql
-    assert "usageMetadata.thoughtsTokenCount" in sql
-
-    assert cli_main(["judge-sql", "--project-id", "test-proj"]) == 0
-    assert cli_main(["judge-sql", "--project-id", "test-proj", "--include-rule0-failures"]) == 0
-
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+def _build_judge_payload_spans_and_payloads(
+    base: datetime,
+) -> tuple[list[OTelGenAISpanRecord], list[TracePayloadRecord]]:
     spans = [
         make_span(
             "tr-ok-1", "sp-a5-1", app_id="a5-app", status_code="OK", rule0_pass=True, base_time=base
@@ -213,6 +206,24 @@ def test_judge_sql_requires_payload_and_status() -> None:
             final_response="resp",
         ),
     ]
+    return spans, payloads
+
+
+@pytest.mark.sql_runner
+def test_judge_sql_requires_payload_and_status() -> None:
+    """Judge SQL requires whole Silver payloads, enforces `allowed_models.zdr_allowed`, and ignores NULL verdicts."""
+    sql = build_ai_generate_table_judge_sql(project_id="test-proj")
+    assert "INNER JOIN deduped_payloads" in sql
+    assert "LEFT JOIN" not in sql
+    assert "COALESCE(status, '') = ''" in sql
+    assert "ordinal_score BETWEEN 1 AND 4" in sql
+    assert "usageMetadata.thoughtsTokenCount" in sql
+
+    assert cli_main(["judge-sql", "--project-id", "test-proj"]) == 0
+    assert cli_main(["judge-sql", "--project-id", "test-proj", "--include-rule0-failures"]) == 0
+
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    spans, payloads = _build_judge_payload_spans_and_payloads(base)
 
     cand_prefix = build_ai_generate_table_judge_sql(
         project_id="test-proj", canary_sample_pct=100
@@ -287,27 +298,8 @@ def test_judge_sql_requires_payload_and_status() -> None:
         assert int(str(nv_row["judged_samples"])) == 4
 
 
-@pytest.mark.sql_runner
-def test_step_outputs_canary_and_tail_drift_alignment() -> None:
-    """`step_outputs` feeds Step-2 & `sql_eval` prompts, 5% slice uses completeness, and 429/escalation tails match `summary_views`."""
-    default_sql = build_ai_generate_table_judge_sql(project_id="test-proj")
-    no_slow_sql = build_ai_generate_table_judge_sql(
-        project_id="test-proj", include_healthy_slow_in_tail=False
-    )
-    assert escape_sql_xml_expr("p.step_outputs") in default_sql
-    assert "t.trace_latency_ms > t.sla_latency_ms" in default_sql
-    assert "t.trace_latency_ms > t.sla_latency_ms" not in no_slow_sql
-    assert "HEALTHY_SLOW_CANARY_5PCT" in no_slow_sql
-    assert "t.repeated_tool_call_count > 0" in no_slow_sql
-    assert "t.silent_empty_rag_count > 0" in no_slow_sql
-
-    step2_sql = (SQL_DIR / "gold" / "regional" / "local_judges.sql").read_text(encoding="utf-8")
-    assert "v_step2_5_example_" not in step2_sql
-    assert "v_step2_example_" not in step2_sql
-    assert "v_step2_trace_rubric_prompts" in step2_sql
-
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
-    spans = [
+def _build_tail_alignment_spans(base: datetime) -> list[OTelGenAISpanRecord]:
+    return [
         make_span(
             "tr-steps-ok",
             "sp-steps-ok",
@@ -336,9 +328,7 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
             output_tokens=100,
             latency_ms=400.0,
             offset_s=1,
-            attributes={
-                "gen_ai.output.messages_ref": "gs://missing-bucket/steps-missing.json",
-            },
+            attributes={"gen_ai.output.messages_ref": "gs://missing-bucket/steps-missing.json"},
             base_time=base,
         ),
         make_span(
@@ -393,7 +383,29 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
             for i in range(7)
         ],
     ]
-    with open_runner_for_spans(spans, sla_latency_ms=5_000.0) as runner:
+
+
+@pytest.mark.sql_runner
+def test_step_outputs_feed_prompts_and_escape_untrusted_text() -> None:
+    """`step_outputs` feeds Step-2 & `sql_eval` prompts, escapes XML tags, and drops missing refs."""
+    default_sql = build_ai_generate_table_judge_sql(project_id="test-proj")
+    no_slow_sql = build_ai_generate_table_judge_sql(
+        project_id="test-proj", include_healthy_slow_in_tail=False
+    )
+    assert _escape_sql_xml_expr("p.step_outputs") in default_sql
+    assert "t.trace_latency_ms > t.sla_latency_ms" in default_sql
+    assert "t.trace_latency_ms > t.sla_latency_ms" not in no_slow_sql
+    assert "HEALTHY_SLOW_CANARY_5PCT" in no_slow_sql
+    assert "t.repeated_tool_call_count > 0" in no_slow_sql
+    assert "t.silent_empty_rag_count > 0" in no_slow_sql
+
+    step2_sql = (SQL_DIR / "gold" / "regional" / "local_judges.sql").read_text(encoding="utf-8")
+    assert "v_step2_5_example_" not in step2_sql
+    assert "v_step2_example_" not in step2_sql
+    assert "v_step2_trace_rubric_prompts" in step2_sql
+
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    with open_runner_for_spans(_build_tail_alignment_spans(base), sla_latency_ms=5_000.0) as runner:
         agent_turn_ids = {
             str(r["trace_id"])
             for r in runner.query("SELECT trace_id FROM `agent_eval.v_eval_agent_turns`").rows
@@ -420,6 +432,12 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
             == ()
         )
 
+
+@pytest.mark.sql_runner
+def test_tail_sampling_and_summary_strata_alignment() -> None:
+    """429/escalation/slow tails classify identically across candidate SQL and `summary_views`."""
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    with open_runner_for_spans(_build_tail_alignment_spans(base), sla_latency_ms=5_000.0) as runner:
         cand_prefix = build_ai_generate_table_judge_sql(
             project_id="test-proj", canary_sample_pct=1
         ).split("SELECT\n  GENERATE_UUID()")[0]
@@ -458,6 +476,13 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
         assert {"tr-steps-ok", "tr-esc-fast"} <= no_slow_ids
         assert "tr-healthy-slow" not in no_slow_ids
 
+        tail_ids = (
+            "tr-steps-ok",
+            "tr-esc-fast",
+            "tr-healthy-slow",
+            "tr-healthy-slow-extra-0",
+            "tr-healthy-slow-extra-1",
+        )
         runner.load_rows(
             "agent_eval.eval_results",
             [
@@ -478,15 +503,7 @@ def test_step_outputs_canary_and_tail_drift_alignment() -> None:
                     "judge_thinking_tokens": 0,
                     "evaluated_at": "2026-11-21T12:10:00+00:00",
                 }
-                for idx, tid in enumerate(
-                    (
-                        "tr-steps-ok",
-                        "tr-esc-fast",
-                        "tr-healthy-slow",
-                        "tr-healthy-slow-extra-0",
-                        "tr-healthy-slow-extra-1",
-                    )
-                )
+                for idx, tid in enumerate(tail_ids)
             ]
             + [
                 {

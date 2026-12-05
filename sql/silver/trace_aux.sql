@@ -15,16 +15,16 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.trace
     FROM (
       SELECT
         sc, event_id, event_type, trace_id,
-        ROW_NUMBER() OVER (PARTITION BY sc, event_id ORDER BY event_time ASC) AS rn
+        ROW_NUMBER() OVER (PARTITION BY sc, event_id ORDER BY event_time ASC, event_type ASC, trace_id ASC) AS rn
       FROM (
         SELECT 'system_of_record' AS sc, event_id, event_time, event_type, trace_id
-        FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_sor`
+        FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_SOR_DATASET}.workflow_events_sor`
         UNION ALL
         SELECT 'platform' AS sc, event_id, event_time, event_type, trace_id
-        FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_platform`
+        FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_PLATFORM_DATASET}.workflow_events_platform`
         UNION ALL
         SELECT 'application' AS sc, event_id, event_time, event_type, trace_id
-        FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_app`
+        FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_APP_DATASET}.workflow_events_app`
       )
       WHERE event_time >= from_time
         AND event_time < TIMESTAMP_ADD(to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
@@ -83,11 +83,11 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.trace
             SAFE.PARSE_JSON(NULLIF(TO_JSON_STRING(JSON_QUERY(r.attributes, '$."gcp.vertex.agent.llm_request"')), 'null'))
           ), '$.contents')), 'null'))
       ) AS input_msgs,
-      ROW_NUMBER() OVER (PARTITION BY r.raw_source, r.trace_id, r.span_id ORDER BY r.receive_time DESC, r.end_time DESC) AS place_rn,
+      ROW_NUMBER() OVER (PARTITION BY r.raw_source, r.trace_id, r.span_id ORDER BY r.receive_time DESC, r.end_time DESC, COALESCE(TO_JSON_STRING(r.attributes), '') DESC) AS place_rn,
       ROW_NUMBER() OVER (
         PARTITION BY r.trace_id, r.span_id
         ORDER BY CASE WHEN r.source_class = 'platform' THEN 0 WHEN r.source_class = 'application' THEN 1 ELSE 2 END,
-          r.receive_time DESC, r.end_time DESC, r.span_id ASC
+          r.receive_time DESC, r.end_time DESC, COALESCE(TO_JSON_STRING(r.attributes), '') DESC, r.span_id ASC
       ) AS cross_rn
     FROM raw_union AS r
   ),

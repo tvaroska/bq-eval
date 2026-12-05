@@ -1,4 +1,4 @@
-"""Silver `M19-0` capacity and governance objects (`requests`, `burst_metrics_1m`, SCD-2 tables)."""
+"""Silver capacity and governance objects (`requests`, `burst_metrics_1m`, SCD-2 tables)."""
 
 from __future__ import annotations
 
@@ -151,7 +151,7 @@ def _cap_bronze_span(  # noqa: PLR0913
 
 
 def test_reconciliation_uses_span_tokens() -> None:
-    """`S-32`: `v_inference_request_reconciliation` compares raw `model_calls` span tokens vs gateway `requests`."""
+    """`v_inference_request_reconciliation` compares raw `model_calls` span tokens vs gateway `requests`."""
     from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
 
     with open_silver_gold_runner(
@@ -216,81 +216,39 @@ def test_reconciliation_uses_span_tokens() -> None:
             ],
             append=False,
         )
+        log_specs = (
+            ("gw-rec-1", "10:05:00", "10:05:02", "drift", "rec-drift-app", 300_000, 2_000),
+            ("gw-rec-2", "11:05:00", "11:05:02", "zero", "rec-zero-app", 0, 0),
+            ("gw-rec-3", "12:00:01", "12:00:02", "hour", "rec-hour-app", 10_000, 500),
+        )
         runner.load_rows(
             "platform_logs._AllLogs",
             [
                 {
-                    "insert_id": "gw-rec-1",
-                    "timestamp": "2026-11-21T10:05:00+00:00",
-                    "receive_timestamp": "2026-11-21T10:05:02+00:00",
+                    "insert_id": iid,
+                    "timestamp": f"2026-11-21T{ts}+00:00",
+                    "receive_timestamp": f"2026-11-21T{rts}+00:00",
                     "log_id": "inference_request",
                     "log_name": "projects/showcase-project/logs/inference_request",
-                    "trace": "projects/showcase-project/traces/tr-rec-drift",
-                    "span_id": "sp-rec-drift",
+                    "trace": f"projects/showcase-project/traces/tr-rec-{tag}",
+                    "span_id": f"sp-rec-{tag}",
                     "labels": "{}",
                     "json_payload": json.dumps(
                         {
-                            "client_request_id": "req-rec-drift",
+                            "client_request_id": f"req-rec-{tag}",
                             "attempt_index": 1,
-                            "trace_owner_app_id": "rec-drift-app",
+                            "trace_owner_app_id": app_id,
                             "request_model": "gemini-3.8-flash",
                             "response_model": "gemini-3.8-flash",
                             "provider": "google",
                             "serving_tier": "STANDARD",
                             "http_status_code": 200,
-                            "input_tokens": 300_000,
-                            "output_tokens": 2_000,
+                            "input_tokens": in_tok,
+                            "output_tokens": out_tok,
                         }
                     ),
-                },
-                {
-                    "insert_id": "gw-rec-2",
-                    "timestamp": "2026-11-21T11:05:00+00:00",
-                    "receive_timestamp": "2026-11-21T11:05:02+00:00",
-                    "log_id": "inference_request",
-                    "log_name": "projects/showcase-project/logs/inference_request",
-                    "trace": "projects/showcase-project/traces/tr-rec-zero",
-                    "span_id": "sp-rec-zero",
-                    "labels": "{}",
-                    "json_payload": json.dumps(
-                        {
-                            "client_request_id": "req-rec-zero",
-                            "attempt_index": 1,
-                            "trace_owner_app_id": "rec-zero-app",
-                            "request_model": "gemini-3.8-flash",
-                            "response_model": "gemini-3.8-flash",
-                            "provider": "google",
-                            "serving_tier": "STANDARD",
-                            "http_status_code": 200,
-                            "input_tokens": 0,
-                            "output_tokens": 0,
-                        }
-                    ),
-                },
-                {
-                    "insert_id": "gw-rec-3",
-                    "timestamp": "2026-11-21T12:00:01+00:00",
-                    "receive_timestamp": "2026-11-21T12:00:02+00:00",
-                    "log_id": "inference_request",
-                    "log_name": "projects/showcase-project/logs/inference_request",
-                    "trace": "projects/showcase-project/traces/tr-rec-hour",
-                    "span_id": "sp-rec-hour",
-                    "labels": "{}",
-                    "json_payload": json.dumps(
-                        {
-                            "client_request_id": "req-rec-hour",
-                            "attempt_index": 1,
-                            "trace_owner_app_id": "rec-hour-app",
-                            "request_model": "gemini-3.8-flash",
-                            "response_model": "gemini-3.8-flash",
-                            "provider": "google",
-                            "serving_tier": "STANDARD",
-                            "http_status_code": 200,
-                            "input_tokens": 10_000,
-                            "output_tokens": 500,
-                        }
-                    ),
-                },
+                }
+                for iid, ts, rts, tag, app_id, in_tok, out_tok in log_specs
             ],
             append=True,
         )
@@ -318,7 +276,7 @@ def test_reconciliation_uses_span_tokens() -> None:
 
 
 def test_last_of_eleven_attempts_wins() -> None:
-    """`A-23`: Typed numeric & per-key `ORDER BY`, non-zero offsets, `STRING_AGG`, and `BQ_JSON_ARRAY_AGG`."""
+    """Typed numeric & per-key `ORDER BY`, non-zero offsets, `STRING_AGG`, and `BQ_JSON_ARRAY_AGG`."""
     from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
 
     with open_silver_gold_runner(
@@ -413,7 +371,7 @@ def test_last_of_eleven_attempts_wins() -> None:
 
 
 def test_requests_margin() -> None:
-    """`S-37`: `requests` reads only platform logs, applies `${READ_MARGIN_MINUTES}`, and separates unindexed attempts."""
+    """`requests` reads only platform logs, applies `${READ_MARGIN_MINUTES}`, and separates unindexed attempts."""
     from bq_eval.runner.engine.bronze_bridge import BRONZE_LOG_EXTRA_COLS, open_silver_gold_runner
 
     with open_silver_gold_runner(

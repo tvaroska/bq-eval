@@ -50,7 +50,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.spans
       ROW_NUMBER() OVER (
         PARTITION BY r.trace_id, r.span_id
         ORDER BY CASE WHEN r.source_class = 'platform' THEN 0 WHEN r.source_class = 'application' THEN 1 ELSE 2 END,
-          r.receive_time DESC, r.end_time DESC, r.span_id ASC
+          r.receive_time DESC, r.end_time DESC, COALESCE(TO_JSON_STRING(r.attributes), '') DESC, r.span_id ASC
       ) AS cross_rn
     FROM raw_union AS r
   ),
@@ -307,7 +307,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.spans
         ORDER BY
           CASE WHEN f.apphub_app_id IS NOT NULL AND r.apphub_application_id = f.apphub_app_id THEN 0 ELSE 1 END,
           CASE WHEN f.agent_id IS NOT NULL AND r.agent_id = f.agent_id THEN 0 WHEN r.agent_id IS NULL THEN 1 ELSE 2 END,
-          r.effective_from DESC, r.app_id ASC
+          r.effective_from DESC, r.app_id ASC, COALESCE(r.service_name, '') ASC
       ) AS match_rn
     FROM parsed AS f
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS r

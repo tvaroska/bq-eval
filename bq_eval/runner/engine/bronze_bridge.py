@@ -22,11 +22,14 @@ from bq_eval.core.contract.sql_manifest import (
 )
 from bq_eval.core.engine.manifest_validator import validate_manifest_invariants
 from bq_eval.core.engine.resources import resolve_packaged_data
-from bq_eval.core.engine.sql_render import bootstrap_statements
+from bq_eval.core.engine.sql_render import bootstrap_statements, placeholder_values
 from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig
 from bq_eval.runner.engine.cache import (
+    compute_manifest_validation_fingerprint,
     compute_sql_tree_fingerprint,
+    is_manifest_validation_cached,
     load_warehouse_template_disk,
+    save_manifest_validation_cached,
     save_warehouse_template_disk,
 )
 from bq_eval.runner.engine.loader import OfflineSqlRunner
@@ -95,9 +98,12 @@ def _ensure_manifest_validated(sql_dir: Path) -> None:
     resolved = sql_dir.resolve()
     if resolved in _VALIDATED_SQL_DIRS:
         return
-    errs = validate_manifest_invariants(resolved)
-    if errs:
-        raise ValueError(f"Offline runner refused invalid SQL manifest: {'; '.join(errs)}")
+    manifest_fp = compute_manifest_validation_fingerprint(resolved)
+    if not is_manifest_validation_cached(manifest_fp):
+        errs = validate_manifest_invariants(resolved)
+        if errs:
+            raise ValueError(f"Offline runner refused invalid SQL manifest: {'; '.join(errs)}")
+        save_manifest_validation_cached(manifest_fp)
     _VALIDATED_SQL_DIRS.add(resolved)
 
 
@@ -120,8 +126,11 @@ def register_bootstrap(
 def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTemplate:
     sql_dir = Path(resolve_packaged_data("sql"))
     _ensure_manifest_validated(sql_dir)
-    # Every settings field is part of the key: any of them can change the rendered SQL.
-    settings_key = {k: str(v) for k, v in OFFLINE_DEPLOY_SETTINGS.model_dump().items()}
+    # Hash both settings fields and derived placeholder values so derived properties invalidate the cache.
+    settings_key = {
+        **{f"field:{k}": str(v) for k, v in OFFLINE_DEPLOY_SETTINGS.model_dump().items()},
+        **{f"ph:{k}": v for k, v in placeholder_values(OFFLINE_DEPLOY_SETTINGS).items()},
+    }
     template_fp = compute_sql_tree_fingerprint(sql_dir, boot_files, settings_key)
     disk_meta = load_warehouse_template_disk(template_fp)
     if disk_meta is not None:
@@ -351,30 +360,44 @@ def _build_gateway_log_row(
     }
 
 
-def _build_bronze_envelope(  # noqa: PLR0913
+@dataclass(frozen=True)
+class _BronzeEnvelopeFields:
+    eff_span_id: str
+    eff_parent: str | None
+    name: str
+    kind: int
+    is_err: bool
+    attrs: dict[str, object]
+    res_attrs: dict[str, object]
+
+
+@dataclass(frozen=True)
+class _BronzeRowOptions:
+    span_id_override: str | None = None
+    parent_override: str | None = None
+    keep_parent_override: bool = False
+    zero_out_tokens: bool = False
+    force_chat_leaf: bool = False
+    payload: TracePayloadRecord | None = None
+
+
+def _build_bronze_envelope(
     span: OTelGenAISpanRecord,
-    *,
-    eff_span_id: str,
-    eff_parent: str | None,
-    name: str,
-    kind: int,
-    is_err: bool,
-    attrs: dict[str, object],
-    res_attrs: dict[str, object],
+    fields: _BronzeEnvelopeFields,
 ) -> dict[str, object]:
     return {
         "trace_id": span.trace_id,
-        "span_id": eff_span_id,
-        "parent_span_id": eff_parent,
-        "name": name,
-        "kind": kind,
+        "span_id": fields.eff_span_id,
+        "parent_span_id": fields.eff_parent,
+        "name": fields.name,
+        "kind": fields.kind,
         "start_time": span.start_time.astimezone(UTC).isoformat(),
         "end_time": span.end_time.astimezone(UTC).isoformat(),
         "receive_time": (span.receive_time or span.end_time).astimezone(UTC).isoformat(),
-        "status": {"code": 2 if is_err else 1},
+        "status": {"code": 2 if fields.is_err else 1},
         "trace_state": None,
-        "attributes": attrs,
-        "resource": {"attributes": res_attrs},
+        "attributes": fields.attrs,
+        "resource": {"attributes": fields.res_attrs},
         "instrumentation_scope": {"name": "bq_eval.offline"},
         "events": [],
         "links": [],
@@ -467,18 +490,13 @@ def _populate_standard_span_attrs(
     return is_err
 
 
-def _build_bronze_span_row(  # noqa: PLR0913
+def _build_bronze_span_row(
     span: OTelGenAISpanRecord,
-    *,
-    span_id_override: str | None = None,
-    parent_override: str | None = None,
-    keep_parent_override: bool = False,
-    zero_out_tokens: bool = False,
-    force_chat_leaf: bool = False,
-    payload: TracePayloadRecord | None = None,
+    options: _BronzeRowOptions | None = None,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
-    eff_span_id = span_id_override or span.span_id
-    eff_parent = parent_override if keep_parent_override else span.parent_span_id
+    opts = options or _BronzeRowOptions()
+    eff_span_id = opts.span_id_override or span.span_id
+    eff_parent = opts.parent_override if opts.keep_parent_override else span.parent_span_id
     attrs: dict[str, object] = dict(span.attributes)
     resolved_app = span.resolved_application_id
     res_pairs = (
@@ -518,13 +536,15 @@ def _build_bronze_span_row(  # noqa: PLR0913
         return (
             _build_bronze_envelope(
                 span,
-                eff_span_id=eff_span_id,
-                eff_parent=eff_parent,
-                name="outcome.closed",
-                kind=_otel_kind_int(span.otel_span_kind),
-                is_err=span.status_code == "ERROR",
-                attrs=attrs,
-                res_attrs=res_attrs,
+                _BronzeEnvelopeFields(
+                    eff_span_id=eff_span_id,
+                    eff_parent=eff_parent,
+                    name="outcome.closed",
+                    kind=_otel_kind_int(span.otel_span_kind),
+                    is_err=span.status_code == "ERROR",
+                    attrs=attrs,
+                    res_attrs=res_attrs,
+                ),
             ),
             eval_log,
         )
@@ -532,8 +552,8 @@ def _build_bronze_span_row(  # noqa: PLR0913
     is_err = _populate_standard_span_attrs(
         span,
         attrs,
-        force_chat_leaf=force_chat_leaf,
-        payload=payload,
+        force_chat_leaf=opts.force_chat_leaf,
+        payload=opts.payload,
     )
     gateway_log: dict[str, object] | None = None
     is_llm = _has_positive_tokens(span) or (
@@ -541,25 +561,27 @@ def _build_bronze_span_row(  # noqa: PLR0913
         and span.model_name != "none"
         and span.span_kind != GenAISpanKind.EXECUTE_TOOL
     )
-    if not zero_out_tokens and is_llm:
+    if not opts.zero_out_tokens and is_llm:
         gateway_log = _populate_llm_bronze_attrs(
             span,
             attrs,
             eff_span_id=eff_span_id,
             is_err=is_err,
-            payload=payload,
+            payload=opts.payload,
         )
 
     return (
         _build_bronze_envelope(
             span,
-            eff_span_id=eff_span_id,
-            eff_parent=eff_parent,
-            name="chat" if force_chat_leaf else span.span_name,
-            kind=3 if force_chat_leaf else _otel_kind_int(span.otel_span_kind),
-            is_err=is_err,
-            attrs=attrs,
-            res_attrs=res_attrs,
+            _BronzeEnvelopeFields(
+                eff_span_id=eff_span_id,
+                eff_parent=eff_parent,
+                name="chat" if opts.force_chat_leaf else span.span_name,
+                kind=3 if opts.force_chat_leaf else _otel_kind_int(span.otel_span_kind),
+                is_err=is_err,
+                attrs=attrs,
+                res_attrs=res_attrs,
+            ),
         ),
         gateway_log,
     )
@@ -621,20 +643,24 @@ def spans_to_bronze_bundle(
 
         pl = payload_by_trace.get(sp.trace_id)
         if (sp.trace_id, sp.span_id) in enclosing_tok_parents:
-            wrap_row, _ = _build_bronze_span_row(sp, zero_out_tokens=True, payload=pl)
+            wrap_row, _ = _build_bronze_span_row(
+                sp, _BronzeRowOptions(zero_out_tokens=True, payload=pl)
+            )
             leaf_row, gw_log = _build_bronze_span_row(
                 sp,
-                span_id_override=f"{sp.span_id}__llm",
-                parent_override=sp.span_id,
-                keep_parent_override=True,
-                force_chat_leaf=True,
-                payload=pl,
+                _BronzeRowOptions(
+                    span_id_override=f"{sp.span_id}__llm",
+                    parent_override=sp.span_id,
+                    keep_parent_override=True,
+                    force_chat_leaf=True,
+                    payload=pl,
+                ),
             )
             bronze_spans.extend((wrap_row, leaf_row))
             if gw_log is not None:
                 bronze_logs.append(gw_log)
         else:
-            row, gw_log = _build_bronze_span_row(sp, payload=pl)
+            row, gw_log = _build_bronze_span_row(sp, _BronzeRowOptions(payload=pl))
             bronze_spans.append(row)
             if gw_log is not None:
                 bronze_logs.append(gw_log)

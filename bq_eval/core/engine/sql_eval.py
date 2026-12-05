@@ -26,8 +26,6 @@ __all__ = [
     "SummaryViewBinding",
     "build_ai_evaluate_agent_sql",
     "build_ai_generate_table_judge_sql",
-    "escape_sql_xml_expr",
-    "outcome_rollup_bindings_for_mode",
     "outcome_rollup_placeholders",
     "render_calibrated_summary_sql",
     "render_outcome_rollup_sql_variants",
@@ -39,7 +37,7 @@ __all__ = [
 _COLUMN_EXPR_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$")
 
 
-def escape_sql_xml_expr(column_expr: str) -> str:
+def _escape_sql_xml_expr(column_expr: str) -> str:
     """Return BigQuery SQL expression that XML-escapes `&`, `<`, and `>` in untrusted columns."""
     cleaned = column_expr.strip()
     if not cleaned or not _COLUMN_EXPR_RE.fullmatch(cleaned):
@@ -177,10 +175,10 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
     prompt_sha256 = hashlib.sha256(raw_system_prompt.encode("utf-8")).hexdigest()
     system_prompt = _escape_googlesql_string_literal(raw_system_prompt)
 
-    escaped_prompt = escape_sql_xml_expr("p.user_prompt")
-    escaped_context = escape_sql_xml_expr("p.retrieved_context")
-    escaped_step_outputs = escape_sql_xml_expr("p.step_outputs")
-    escaped_response = escape_sql_xml_expr("p.final_response")
+    escaped_prompt = _escape_sql_xml_expr("p.user_prompt")
+    escaped_context = _escape_sql_xml_expr("p.retrieved_context")
+    escaped_step_outputs = _escape_sql_xml_expr("p.step_outputs")
+    escaped_response = _escape_sql_xml_expr("p.final_response")
 
     run_filter = (
         f"\n    AND t.outcome_id IN (\n"  # noqa: S608
@@ -558,7 +556,7 @@ OUTCOME_BINDING_STAGED = OutcomeRollupBinding(
 )
 
 
-def outcome_rollup_bindings_for_mode(mode: str) -> tuple[OutcomeRollupBinding, ...]:
+def _outcome_rollup_bindings_for_mode(mode: str) -> tuple[OutcomeRollupBinding, ...]:
     """Return ordered outcome-rollup bindings rendered from the single outcome roll-up SQL file."""
     if mode == "gold-hub":
         return (OUTCOME_BINDING_HUB,)
@@ -608,7 +606,7 @@ def render_outcome_rollup_sql_variants(raw_sql: str, mode: str) -> list[str]:
             f"(found {sorted(templates)})."
         )
     variants: list[str] = []
-    for binding in outcome_rollup_bindings_for_mode(mode):
+    for binding in _outcome_rollup_bindings_for_mode(mode):
         bound_rollup = rollup_tpl.replace(
             "CREATE OR REPLACE VIEW `agent_eval.v_hub_outcome_rollup`",
             f"CREATE OR REPLACE VIEW `{binding.rollup_view_name}`",

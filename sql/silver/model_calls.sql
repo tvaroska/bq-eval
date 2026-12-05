@@ -72,7 +72,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_cal
       g.gw_traffic_type,
       g.anc_spans,
       g.model_spans,
-      ROW_NUMBER() OVER (PARTITION BY g.trace_id ORDER BY r.effective_from DESC) AS reg_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY g.trace_id
+        ORDER BY r.effective_from DESC, COALESCE(r.service_name, '') ASC, COALESCE(r.environment, '') ASC
+      ) AS reg_rn
     FROM by_trace AS g
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS r
       ON g.gw_caller_app_id IS NOT NULL

@@ -12,7 +12,6 @@ from pydantic import ValidationError
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix, SQLTraceEvalSummary
-from bq_eval.core.engine.ports import mapping_to_summary
 from bq_eval.core.engine.sql_eval import (
     OUTCOME_BINDING_HUB,
     OUTCOME_BINDING_LIVE,
@@ -22,6 +21,7 @@ from bq_eval.core.engine.sql_eval import (
     SUMMARY_BINDING_STAGED,
     outcome_rollup_placeholders,
 )
+from bq_eval.core.engine.summary_rows import mapping_to_summary
 from bq_eval.runner.engine.bronze_bridge import populate_runner_from_spans
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
 from bq_eval.runner.engine.loader import OfflineSqlRunner

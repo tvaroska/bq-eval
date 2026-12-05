@@ -127,7 +127,7 @@ def is_bool_ast_expr(expr: exp.Expr) -> bool:
     return is_bool
 
 
-def is_json_ast_expr(expr: exp.Expr) -> bool:
+def _is_json_ast_expr(expr: exp.Expr) -> bool:
     """Return True when a BigQuery AST expression holds encoded JSON rather than a scalar string."""
     if isinstance(expr, _JSON_LEAF_EXPRS) or (
         isinstance(expr, exp.Anonymous) and expr.name.upper() in _JSON_RETURNING_ANONYMOUS
@@ -141,15 +141,15 @@ def is_json_ast_expr(expr: exp.Expr) -> bool:
     elif isinstance(expr, (exp.Paren, exp.Max, exp.Min, exp.AnyValue)) and isinstance(
         expr.this, exp.Expr
     ):
-        is_json = is_json_ast_expr(expr.this)
+        is_json = _is_json_ast_expr(expr.this)
     elif isinstance(expr, exp.If):
         is_json = any(
-            isinstance(expr.args.get(k), exp.Expr) and is_json_ast_expr(expr.args[k])
+            isinstance(expr.args.get(k), exp.Expr) and _is_json_ast_expr(expr.args[k])
             for k in ("true", "false")
         )
     elif isinstance(expr, exp.Coalesce):
         is_json = any(
-            isinstance(a, exp.Expr) and is_json_ast_expr(a) for a in (expr.this, *expr.expressions)
+            isinstance(a, exp.Expr) and _is_json_ast_expr(a) for a in (expr.this, *expr.expressions)
         )
     return is_json
 
@@ -279,7 +279,7 @@ def _is_standalone_array_agg(node: exp.Expr) -> bool:
 
 
 def _rewrite_to_json_string_target(inner: exp.Expr) -> exp.Expr:
-    if is_json_ast_expr(inner):
+    if _is_json_ast_expr(inner):
         return exp.Anonymous(this="BQ_TO_JSON_RAW", expressions=[inner.copy()])
     if is_bool_ast_expr(inner):
         return exp.Case(

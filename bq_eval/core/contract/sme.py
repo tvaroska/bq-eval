@@ -1,4 +1,4 @@
-"""Blind dual-human SME calibration contracts (`M19-3`, `T-11`, `T-16`, `ADR-056`)."""
+"""Blind dual-human SME calibration contracts (`M19-3`, `ADR-056`)."""
 
 from __future__ import annotations
 

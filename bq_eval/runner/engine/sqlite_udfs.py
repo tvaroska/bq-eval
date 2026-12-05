@@ -1,4 +1,4 @@
-"""SQLite scalar runtime shims matching BigQuery dialect semantics (`A-28`)."""
+"""SQLite scalar runtime shims matching BigQuery dialect semantics."""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def _json_scalar_to_str(val: object) -> str | None:
     return str(val)
 
 
-def parse_json_path_tokens(path: str) -> list[str | int]:
+def _parse_json_path_tokens(path: str) -> list[str | int]:
     """Parse a BigQuery JSONPath selector into nested dict keys and list subscripts."""
     body = path[1:] if path.startswith("$") else path
     if not body:
@@ -138,7 +138,7 @@ def parse_json_path_tokens(path: str) -> list[str | int]:
     return tokens if pos == len(body) else []
 
 
-def walk_json_tokens(data: object, tokens: list[str | int]) -> tuple[bool, object]:
+def _walk_json_tokens(data: object, tokens: list[str | int]) -> tuple[bool, object]:
     """Traverse parsed JSON strictly along nested tokens without flat dotted-key fallback."""
     cur: object = data
     for tok in tokens:
@@ -162,10 +162,10 @@ def _cached_json_value(raw_json: str, path: str) -> str | None:
         return None
     if path.strip() == "$":
         return _json_scalar_to_str(data)
-    tokens = parse_json_path_tokens(path)
+    tokens = _parse_json_path_tokens(path)
     if not tokens:
         return None
-    matched, cur = walk_json_tokens(data, tokens)
+    matched, cur = _walk_json_tokens(data, tokens)
     return _json_scalar_to_str(cur) if matched else None
 
 
@@ -734,7 +734,7 @@ def new_sqlite_bq_conn(
     conn.create_aggregate("BQ_STRING_AGG", -1, SQLiteStringAgg)  # type: ignore[arg-type]
     register_silver_sqlite_udfs(
         conn,
-        parse_tokens=parse_json_path_tokens,
-        walk_tokens=walk_json_tokens,
+        parse_tokens=_parse_json_path_tokens,
+        walk_tokens=_walk_json_tokens,
     )
     return conn

@@ -57,6 +57,7 @@ class ModelPricingSKU(BaseModel):
 
     @property
     def effective_cache_write_5m_usd_per_1m(self) -> float:
+        """Return 5m cache-write USD/1M rate (explicit field if set, else `input_usd_per_1m * burndown_cache_write_5m_weight`)."""
         return (
             self.cache_write_5m_usd_per_1m
             if self.cache_write_5m_usd_per_1m is not None
@@ -65,6 +66,7 @@ class ModelPricingSKU(BaseModel):
 
     @property
     def effective_cache_write_1h_usd_per_1m(self) -> float:
+        """Return 1h cache-write USD/1M rate (explicit field if set, else `input_usd_per_1m * burndown_cache_write_1h_weight`)."""
         return (
             self.cache_write_1h_usd_per_1m
             if self.cache_write_1h_usd_per_1m is not None
@@ -283,7 +285,11 @@ MANAGED_EVALUATE_AGENT_METRICS: tuple[str, ...] = (
 
 
 def normalize_model_name(model_name: str) -> str:
-    """Strip publisher prefixes, `@region`, and release/version suffixes before pricing lookup."""
+    """Normalize a raw model identifier for SKU lookup.
+
+    Inputs: `model_name` string (may include publisher path prefix, `@region`, or version suffix).
+    Returns: canonical SKU key string; never raises.
+    """
     cleaned = model_name.strip()
     if "@" in cleaned:
         cleaned = cleaned.split("@", 1)[0]

@@ -349,7 +349,7 @@ def test_rubric_count_and_names_match_docs_csv_and_code() -> None:
     assert len(csv_rows) == expected_count
 
     agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    # Pin EVERY mention of canonical rubric count in AGENTS.md so editing the first cannot be masked by the second (`T-22`).
+    # Pin EVERY mention of canonical rubric count in AGENTS.md so editing the first cannot be masked by the second.
     rubric_mentions = re.findall(r"`(\d+)` canonical 4-point ordinal rubrics", agents_md)
     assert len(rubric_mentions) >= 2 and all(int(n) == expected_count for n in rubric_mentions)
     assert f"`{expected_count}` `CANONICAL_RUBRICS`" in agents_md
@@ -473,7 +473,7 @@ def _assert_live_receipt_and_proof(res_dir: Path, tmp_path: Path) -> None:
 
 @pytest.mark.slow
 def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) -> None:
-    """`T-22`: Derive and pin published figures in `README.md`, `AGENTS.md`, and live receipts."""
+    """Derive and pin published figures in `README.md`, `AGENTS.md`, and live receipts."""
     collected = _collect_pytest_count()
     counts = _derive_repo_counts()
     readme_md = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
@@ -481,8 +481,8 @@ def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) ->
 
     # Pin README.md figures (editing `22 -> 23` in README.md or any other figure MUST fail).
     assert f"`{counts['schemas']}` JSON schemas" in readme_md
-    assert "`< 10` base scans/view" in readme_md
-    assert "`< 10`-scan rollups" in readme_md
+    assert "outcome_rollup.sql" in readme_md
+    assert "calibration_status.sql" in readme_md
     assert "`< 5s` CPU warm/disk-cached offline BigQuery-SQL runner" in readme_md
     assert f"`ADR-001`\u2013`ADR-{counts['max_adr']:03d}`" in readme_md
     assert f"`{counts['jcs_vectors']}` spec vectors + `15` edge guards" in readme_md

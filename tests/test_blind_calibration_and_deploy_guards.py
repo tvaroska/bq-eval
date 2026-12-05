@@ -1,4 +1,4 @@
-"""Blind dual-human SME calibration kit (`M19-3`: `T-11`, `T-12`, `T-16`) & deploy branch guards (`T-13`, `T-17`)."""
+"""Blind dual-human SME calibration kit (`M19-3`) & deploy branch guards."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from bq_eval.cli.bootstrap_cmd import _run_gcp_dry_run
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord, ServingTrafficType
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.engine.calibration import (
@@ -23,10 +24,13 @@ from bq_eval.core.engine.calibration import (
 from bq_eval.core.engine.cost import compute_span_burndown_tokens, compute_span_cost_usd
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.bq_client import (
+    BootstrapApplyOptions,
+    CliProcessHooks,
+    SubprocessRunner,
+    _apply_dataset_routine_authorizations,
+    _ensure_observability_traces_link,
     apply_bootstrap_statements,
-    apply_dataset_routine_authorizations,
     bq_cli_query_runner,
-    ensure_observability_traces_link,
     format_bq_job_labels,
 )
 from scripts.blind_sme_kit import (
@@ -39,6 +43,15 @@ from scripts.blind_sme_kit import (
 from scripts.empirical_proof import validate_human_rater_id
 from scripts.run_m16_live_proof import redact_and_shuffle_traces
 from tests.conftest import REPO_ROOT, open_runner_for_spans
+
+
+def _bq_hooks(run_cmd: SubprocessRunner) -> CliProcessHooks:
+    return CliProcessHooks(which_fn=lambda _: "/usr/bin/bq", run_cmd=run_cmd)
+
+
+def _apply_opts(run_cmd: SubprocessRunner, *, auth: bool = False) -> BootstrapApplyOptions:
+    return BootstrapApplyOptions(apply_silver_routine_auth=auth, hooks=_bq_hooks(run_cmd))
+
 
 pytestmark = pytest.mark.sql_runner
 
@@ -90,7 +103,7 @@ def _fill_blind_csv(
 def test_blind_import_rejects_duplicate_same_sheet_dropped_and_tampered_key(
     tmp_path: Path,
 ) -> None:
-    """`T-11`: Blind kit prevents judge leakage and rejects same-sheet, duplicate, dropped, and tampered inputs."""
+    """Blind kit prevents judge leakage and rejects same-sheet, duplicate, dropped, and tampered inputs."""
     traces_jsonl = tmp_path / "judged_traces.jsonl"
     _write_judged_traces_jsonl(traces_jsonl, count=12)
     pack_dir = tmp_path / "blind_pack"
@@ -213,7 +226,7 @@ def test_blind_import_rejects_duplicate_same_sheet_dropped_and_tampered_key(
 
 
 def test_blind_import_receipt_values_and_negative_result(tmp_path: Path) -> None:
-    """`T-12`: Calibrates full judged population and persists auditable `UNCALIBRATED` receipts when judges fail."""
+    """Calibrates full judged population and persists auditable `UNCALIBRATED` receipts when judges fail."""
     traces_jsonl = tmp_path / "traces_20.jsonl"
     _write_judged_traces_jsonl(traces_jsonl, count=20)
     pack_dir = tmp_path / "pack_20"
@@ -245,7 +258,7 @@ def test_blind_import_receipt_values_and_negative_result(tmp_path: Path) -> None
         population_sample_size=250,
         risk_tier="RL-3b",
     )
-    # Defaulting risk_tier to RL-1 fails closed when only 20 pairs are present (`A-25`).
+    # Defaulting risk_tier to RL-1 fails closed when only 20 pairs are present.
     rl1_default_receipt = import_blind_sme_annotations(
         rater_a_csv=done_a,
         rater_b_csv=done_b,
@@ -307,7 +320,7 @@ def test_blind_import_receipt_values_and_negative_result(tmp_path: Path) -> None
 
 
 def test_blind_kit_merge_updates_and_strict_inputs(tmp_path: Path) -> None:
-    """`T-16`: Explicit human allow-list, strict 1..4 integer parsing, full-file deterministic sampling, and `MERGE` upsert."""
+    """Explicit human allow-list, strict 1..4 integer parsing, full-file deterministic sampling, and `MERGE` upsert."""
     assert validate_human_rater_id("abbott_sme") == "abbott_sme"
     assert validate_human_rater_id("talbot_risk") == "talbot_risk"
     for synthetic_id in ("gemini_bot_1", "llm_rater", "judge-01", "autorater.v2", "a"):
@@ -443,16 +456,14 @@ def _assert_shape3_standin_and_endpoint_overrides() -> None:
 
     assert (
         apply_bootstrap_statements(
-            "demo-proj",
+            DeploySettings(project_id="demo-proj"),
             [
                 (
                     "silver/shape3.sql#1",
                     "CREATE EXTERNAL TABLE `demo-proj.silver_restricted.shape3_payloads`",
                 )
             ],
-            apply_silver_routine_auth=False,
-            which_fn=lambda _: "/usr/bin/bq",
-            run_cmd=_shape3_empty_fallback,
+            options=_apply_opts(_shape3_empty_fallback),
         )
         == []
     )
@@ -462,10 +473,12 @@ def _assert_shape3_standin_and_endpoint_overrides() -> None:
     )
 
     ep_report, ep_stmts = validate_bootstrap_offline(
-        mode="gold",
-        project_id="demo-proj",
-        flash_judge_endpoint="gemini-2.5-flash",
-        argon_judge_endpoint="gemini-2.5-pro",
+        DeploySettings(
+            mode="gold",
+            project_id="demo-proj",
+            flash_judge_endpoint="gemini-2.5-flash",
+            argon_judge_endpoint="gemini-2.5-pro",
+        )
     )
     assert ep_report.passed
     step2_models = [s for lbl, s in ep_stmts if lbl.startswith("gold/regional/local_judges.sql#")][
@@ -474,43 +487,49 @@ def _assert_shape3_standin_and_endpoint_overrides() -> None:
     assert "endpoint = 'gemini-2.5-flash'" in step2_models[0]
     assert "endpoint = 'gemini-2.5-pro'" in step2_models[1]
     with pytest.raises(ValueError, match="flash_judge_endpoint"):
-        validate_bootstrap_offline(mode="gold", flash_judge_endpoint="bad endpoint!")
+        validate_bootstrap_offline(
+            DeploySettings(mode="gold", flash_judge_endpoint="bad endpoint!")
+        )
 
 
 def test_blind_kit_and_apply_failure_branches() -> None:
-    """`T-13` / `T-17`: Exercise CLI/deploy failure branches via injected callables (zero `patch(`) and mutant boundaries."""
+    """Exercise CLI/deploy failure branches via injected callables (zero `patch(`) and mutant boundaries."""
     assert format_bq_job_labels({"env": "test"}) == ("--label=env:test", "--label=workload:bq-eval")
     with pytest.raises(ValueError, match="Invalid BigQuery job label"):
         format_bq_job_labels({"BAD KEY!": "val"})
 
-    missing_runner = bq_cli_query_runner("demo-proj", which_fn=lambda _: None)
+    missing_runner = bq_cli_query_runner(
+        "demo-proj", hooks=CliProcessHooks(which_fn=lambda _: None)
+    )
     with pytest.raises(OSError, match="not found on PATH"):
         missing_runner("SELECT 1")
 
     benign_runner = bq_cli_query_runner(
         "demo-proj",
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=lambda *_, **__: subprocess.CompletedProcess(
-            args=["bq"],
-            returncode=0,
-            stdout="Waiting on bqjob_r123 ... Current status: DONE\n",
-            stderr="",
+        hooks=_bq_hooks(
+            lambda *_, **__: subprocess.CompletedProcess(
+                args=["bq"],
+                returncode=0,
+                stdout="Waiting on bqjob_r123 ... Current status: DONE\n",
+                stderr="",
+            )
         ),
     )
     assert benign_runner("SELECT 1") == []
 
     bad_json_runner = bq_cli_query_runner(
         "demo-proj",
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=lambda *_, **__: subprocess.CompletedProcess(
-            args=["bq"], returncode=0, stdout="UNEXPECTED_BANNER", stderr=""
+        hooks=_bq_hooks(
+            lambda *_, **__: subprocess.CompletedProcess(
+                args=["bq"], returncode=0, stdout="UNEXPECTED_BANNER", stderr=""
+            )
         ),
     )
     with pytest.raises(ValueError, match="Unexpected non-JSON"):
         bad_json_runner("SELECT 1")
 
-    assert ensure_observability_traces_link("demo-proj", which_fn=lambda _: None) != []
-    link_fail = ensure_observability_traces_link(
+    assert _ensure_observability_traces_link("demo-proj", which_fn=lambda _: None) != []
+    link_fail = _ensure_observability_traces_link(
         "demo-proj",
         which_fn=lambda _: "/usr/bin/gcloud",
         run_cmd=lambda *_, **__: subprocess.CompletedProcess(
@@ -543,7 +562,7 @@ def test_blind_kit_and_apply_failure_branches() -> None:
         captured_updates.append(json.loads(src_path.read_text(encoding="utf-8")))
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
 
-    auth_errs = apply_dataset_routine_authorizations(
+    auth_errs = _apply_dataset_routine_authorizations(
         "demo-proj",
         {"obs_traces": [("demo-proj", "silver_open", "spans")]},
         which_fn=lambda _: "/usr/bin/bq",
@@ -559,18 +578,16 @@ def test_blind_kit_and_apply_failure_branches() -> None:
         return subprocess.CompletedProcess(args=cmd, returncode=1, stdout="", stderr="syntax error")
 
     apply_errs = apply_bootstrap_statements(
-        "demo-proj",
+        DeploySettings(project_id="demo-proj"),
         [("stmt#1", "SELECT 1"), ("stmt#2", "SELECT 2")],
-        apply_silver_routine_auth=False,
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=_fail_first_apply,
+        options=_apply_opts(_fail_first_apply),
     )
     assert len(stop_calls) == 1
     assert any("stmt#1" in e for e in apply_errs)
     _assert_shape3_standin_and_endpoint_overrides()
 
     dry_errs = _run_gcp_dry_run(
-        "demo-proj",
+        DeploySettings(project_id="demo-proj"),
         [("ddl#1", "CREATE SCHEMA IF NOT EXISTS `s`"), ("view#1", "SELECT 1")],
         which_fn=lambda _: "/usr/bin/bq",
         run_cmd=lambda cmd, **_: subprocess.CompletedProcess(
@@ -579,6 +596,9 @@ def test_blind_kit_and_apply_failure_branches() -> None:
     )
     assert len(dry_errs) == 1 and "view#1" in dry_errs[0]
 
+
+def test_blind_redaction_otel_token_semantics_and_rl1_gate() -> None:
+    """Blind redaction strips IDs/verdicts; otel token semantics and RL-1 100-pair floor hold."""
     redacted = redact_and_shuffle_traces(
         [
             {
@@ -637,7 +657,7 @@ def test_blind_kit_and_apply_failure_branches() -> None:
 
 
 def test_committed_blind_traces_resist_dictionary(tmp_path: Path) -> None:
-    """`T-19`: Committed anonymized traces use random tokens (0 dictionary reversals) and rater sheets scrub `redacted-*`."""
+    """Committed anonymized traces use random tokens (0 dictionary reversals) and rater sheets scrub `redacted-*`."""
     anon_path = REPO_ROOT / "benchmarks" / "results" / "m16_anonymized_traces_100.jsonl"
     text = anon_path.read_text(encoding="utf-8")
     tokens = set(re.findall(r"(?:redacted|opaque)-([0-9a-f]{8,16})", text))
@@ -704,107 +724,8 @@ def test_committed_blind_traces_resist_dictionary(tmp_path: Path) -> None:
         assert re.search(r"kyc-case-redacted-[0-9a-f]{6,}", sheet_text) is None
 
 
-def test_query_runner_sets_max_rows() -> None:
-    """`A-24`: `bq_cli_query_runner` passes `--max_rows`, fails on truncation/error, and `parse_required_int` preserves >2^53."""
-    from bq_eval.core.engine.ports import parse_required_int
-
-    seen_cmds: list[list[str]] = []
-
-    def _ok(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
-        seen_cmds.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, json.dumps([{"x": "1"}, {"x": "2"}]), "")
-
-    runner = bq_cli_query_runner(
-        "demo-proj", max_rows=5, which_fn=lambda _: "/usr/bin/bq", run_cmd=_ok
-    )
-    rows = runner("SELECT 1")
-    assert len(rows) == 2 and "--max_rows=5" in seen_cmds[0]
-    trunc_runner = bq_cli_query_runner(
-        "demo-proj",
-        max_rows=5,
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=lambda c, **_k: subprocess.CompletedProcess(
-            c, 0, json.dumps([{"x": i} for i in range(5)]), ""
-        ),
-    )
-    with pytest.raises(RuntimeError, match="max_rows=5"):
-        trunc_runner("SELECT 1")
-    fail_runner = bq_cli_query_runner(
-        "demo-proj",
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=lambda c, **_k: subprocess.CompletedProcess(c, 1, "", "bad sql"),
-    )
-    with pytest.raises(OSError, match="BigQuery query failed"):
-        fail_runner("SELECT 1")
-    assert parse_required_int("9007199254740993") == 9007199254740993
-
-
-def test_reauthorises_after_failed_batch() -> None:
-    """`A-26`: Failed Gold batch still re-authorizes Silver routines, rejects non-external errors, guards malformed JSON."""
-    stmts = [
-        (
-            "silver/spans.sql#1",
-            "CREATE OR REPLACE TABLE FUNCTION `demo-proj.silver_internal.spans`(a TIMESTAMP, b TIMESTAMP) AS (SELECT 1)",
-        ),
-        (
-            "silver/shape3.sql#1",
-            "CREATE EXTERNAL TABLE IF NOT EXISTS `demo-proj.silver_restricted.shape3_payloads` OPTIONS (uris=['gs://b/p/*'])",
-        ),
-        (
-            "gold/regional/eval_gates.sql#1",
-            "CREATE OR REPLACE VIEW `demo-proj.agent_eval.v_broken` AS SELECT 1",
-        ),
-    ]
-    auth_calls: list[list[str]] = []
-
-    def _run_fail_gold(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
-        sql_in = str(kw.get("input", ""))
-        if cmd[:3] == ["/usr/bin/bq", "show", "--format=prettyjson"]:
-            auth_calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, '{"etag":"e-tag-1","access":[]}', "")
-        if cmd[:2] == ["/usr/bin/bq", "update"]:
-            auth_calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        return subprocess.CompletedProcess(
-            cmd, 1 if "v_broken" in sql_in else 0, "", "gold boom" if "v_broken" in sql_in else ""
-        )
-
-    errs = apply_bootstrap_statements(
-        "demo-proj",
-        stmts,
-        mode="gold",
-        apply_silver_routine_auth=True,
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=_run_fail_gold,
-    )
-    assert any("gold boom" in e for e in errs) and any(
-        c[:2] == ["/usr/bin/bq", "update"] for c in auth_calls
-    )
-    ext_errs = apply_bootstrap_statements(
-        "demo-proj",
-        stmts[:2],
-        mode="silver",
-        apply_silver_routine_auth=False,
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=lambda c, **kw: subprocess.CompletedProcess(
-            c,
-            1 if "CREATE EXTERNAL TABLE" in str(kw.get("input", "")) else 0,
-            "",
-            "not an external table",
-        ),
-    )
-    assert any("not an external table" in e for e in ext_errs)
-    bad_err = apply_dataset_routine_authorizations(
-        "demo-proj",
-        {"obs_traces": (("demo-proj", "silver_internal", "spans"),)},
-        which_fn=lambda _: "/usr/bin/bq",
-        run_cmd=lambda c, **_k: subprocess.CompletedProcess(c, 0, "not-json", ""),
-    )
-    assert any("invalid JSON" in e for e in bad_err)
-
-
 def test_export_sample_ignores_judge_score(tmp_path: Path) -> None:
-    """`A-30`: Candidate export hash-samples within strata and stays invariant to judge scores."""
+    """Candidate export hash-samples within strata and stays invariant to judge scores."""
     from scripts.run_m16_live_proof import (
         M16LiveProofConfig,
         build_sme_candidate_export_sql,

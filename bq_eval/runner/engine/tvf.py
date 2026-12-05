@@ -28,7 +28,6 @@ __all__ = [
     "parse_qualified_parts",
     "sqlite_table_name",
     "transpile_bigquery_ast",
-    "transpile_bigquery_sql",
     "transpile_bigquery_staged",
 ]
 
@@ -711,7 +710,7 @@ def transpile_bigquery_ast(
     )
 
 
-def transpile_bigquery_sql(
+def _transpile_bigquery_sql(
     sql: str,
     *,
     registry: TableFunctionRegistry | None = None,

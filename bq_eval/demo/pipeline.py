@@ -11,7 +11,7 @@ from typing import Any, Literal
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix, SQLTraceEvalSummary
 from bq_eval.core.engine.cost import compute_span_cost_usd
-from bq_eval.core.engine.ports import EvalBackend
+from bq_eval.core.engine.ports import EvalBackend, TraceEvalOptions
 from bq_eval.demo.bundles import (
     DEFAULT_M2_RECEIPT_PATH as DEFAULT_M2_RECEIPT_PATH,
 )
@@ -56,7 +56,7 @@ from bq_eval.finops.contract.results import (
     OffPeakSchedulePlan,
     ParetoEvalResult,
 )
-from bq_eval.finops.engine.capacity_export import hourly_burndown_rows, mapping_to_hourly_row
+from bq_eval.finops.engine.capacity_export import mapping_to_hourly_row
 from bq_eval.finops.engine.chargeback_three_pool import (
     TrafficLane,
     allocate_focus_three_pool_hourly_chargeback,
@@ -306,26 +306,23 @@ def _evaluate_bundle(
     sme_conf_arg: dict[str, ConfusionMatrix] | None = (
         dict(bundle.sme_confusion_by_app) if bundle.sme_confusion_by_app else None
     )
-    precomputed_hourly: list[HourlyBurndownExportRow] | None = None
-    if isinstance(active_backend, OfflineEvalBackend):
-        summaries, raw_hourly = active_backend.evaluate_traces_and_burndown(
-            spans=bundle.spans,
-            judge_outcomes=bundle.judge_outcomes,
-            sme_confusion=sme_conf_arg,
-            sme_ordinal_pairs=sme_pairs_arg,
-            sampling_strata=bundle.sampling_strata or None,
-            rubric_id=bundle.rubric_id,
-        )
-        precomputed_hourly = [mapping_to_hourly_row(r) for r in raw_hourly]
-    else:
-        summaries = active_backend.evaluate_traces(
-            spans=bundle.spans,
-            judge_outcomes=bundle.judge_outcomes,
-            sme_confusion=sme_conf_arg,
-            sme_ordinal_pairs=sme_pairs_arg,
-            sampling_strata=bundle.sampling_strata or None,
-            rubric_id=bundle.rubric_id,
-        )
+    eval_options = TraceEvalOptions(
+        judge_outcomes=bundle.judge_outcomes,
+        sme_confusion=sme_conf_arg,
+        sme_ordinal_pairs=sme_pairs_arg,
+        sampling_strata=bundle.sampling_strata or None,
+        rubric_id=bundle.rubric_id,
+    )
+    summaries_by_key, raw_hourly = active_backend.evaluate_traces_and_burndown(
+        bundle.spans,
+        options=eval_options,
+    )
+    summaries = {
+        app_id: summary
+        for (region, app_id), summary in summaries_by_key.items()
+        if region == "local"
+    }
+    hourly_rows = [mapping_to_hourly_row(r) for r in raw_hourly]
     if not summaries:
         raise ValueError(
             f"Scenario bundle {bundle.corpus_id!r} produced zero application summaries."
@@ -371,11 +368,6 @@ def _evaluate_bundle(
         target_cache_hit_ratio=0.75,
     )
 
-    hourly_rows = (
-        precomputed_hourly
-        if precomputed_hourly is not None
-        else hourly_burndown_rows(active_backend, bundle.spans)
-    )
     focus_rows, three_pool, off_peak_plan = _compute_hourly_chargeback_and_schedule(
         bundle, summaries, hourly_rows
     )

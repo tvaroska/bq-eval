@@ -156,15 +156,24 @@ def _commit_usd_for(tokens: float, hourly_commit_usd: float, capacity_tokens: fl
     return hourly_commit_usd * (tokens / capacity_tokens)
 
 
-def _allocate_hour(  # noqa: PLR0913
+@dataclass(frozen=True)
+class _HourAllocationSpec:
+    capacity_tokens: float
+    hourly_commit_usd: float
+    funded_gsus_by_app: Mapping[str, float]
+    paygo_rates: Mapping[str, float] | float
+
+
+def _allocate_hour(
     ledger: _PoolLedger,
     padded: Mapping[tuple[str, TrafficLane], Sequence[float]],
     hour: int,
-    capacity_tokens: float,
-    hourly_commit_usd: float,
-    funded_gsus_by_app: Mapping[str, float],
-    paygo_rates: Mapping[str, float] | float,
+    spec: _HourAllocationSpec,
 ) -> None:
+    capacity_tokens = spec.capacity_tokens
+    hourly_commit_usd = spec.hourly_commit_usd
+    funded_gsus_by_app = spec.funded_gsus_by_app
+    paygo_rates = spec.paygo_rates
     prod_keys = [k for k in ledger.keys if k[1] == "prod"]
     wf_keys = [k for k in ledger.keys if k[1] in ("eval", "optimize")]
     prod_total = sum(padded[k][hour] for k in prod_keys)
@@ -247,16 +256,14 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
     padded, max_hours = _normalize_hourly_lane_matrix(hourly_demand_by_app_lane)
     hourly_commit_usd = reserved_pt_fixed_cost_usd / max_hours
     ledger = _PoolLedger(keys=sorted(padded))
+    hour_spec = _HourAllocationSpec(
+        capacity_tokens=hourly_reserved_pt_capacity_tokens,
+        hourly_commit_usd=hourly_commit_usd,
+        funded_gsus_by_app=funded_gsus_by_app,
+        paygo_rates=paygo_spillover_usd_per_1m_by_app,
+    )
     for hour in range(max_hours):
-        _allocate_hour(
-            ledger,
-            padded,
-            hour,
-            hourly_reserved_pt_capacity_tokens,
-            hourly_commit_usd,
-            funded_gsus_by_app,
-            paygo_spillover_usd_per_1m_by_app,
-        )
+        _allocate_hour(ledger, padded, hour, hour_spec)
 
     rows = [
         ThreePoolFocusRow(

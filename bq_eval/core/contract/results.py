@@ -56,10 +56,12 @@ class ConfusionMatrix(BaseModel):
 
     @property
     def total(self) -> int:
+        """Return total labeled sample count (`tp + fn + tn + fp`)."""
         return self.tp + self.fn + self.tn + self.fp
 
     @property
     def sensitivity_tpr(self) -> float:
+        """Return true positive rate `tp / (tp + fn)`. Raises `ValueError` when `tp + fn == 0`."""
         denom = self.tp + self.fn
         if denom == 0:
             raise ValueError("Cannot compute sensitivity (TPR) with zero positive human labels.")
@@ -67,6 +69,7 @@ class ConfusionMatrix(BaseModel):
 
     @property
     def specificity_tnr(self) -> float:
+        """Return true negative rate `tn / (tn + fp)`. Raises `ValueError` when `tn + fp == 0`."""
         denom = self.tn + self.fp
         if denom == 0:
             raise ValueError("Cannot compute specificity (TNR) with zero negative human labels.")
@@ -74,6 +77,7 @@ class ConfusionMatrix(BaseModel):
 
     @property
     def youden_j(self) -> float:
+        """Return Youden's J (`sensitivity_tpr + specificity_tnr - 1.0`). Raises `ValueError` if either class count is 0."""
         return self.sensitivity_tpr + self.specificity_tnr - 1.0
 
 

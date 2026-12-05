@@ -1,41 +1,58 @@
 # BQ Eval
 
-Evaluate, govern, and meter AI agent unit costs across clouds without moving raw prompts. Agents fail with HTTP 200 OK, and without real numbers, cost, quality, and availability turn into guesswork. Keep prompts, outputs, and PII inside each regional perimeter while consolidating text-free metrics and scores in BigQuery to make decisions with data.
+Evaluate, govern, and meter AI agent unit costs across clouds without moving raw prompts. Agents fail with HTTP 200 OK; keeping prompts, outputs, and PII inside each regional perimeter while consolidating text-free metrics and scores in BigQuery turns cost, quality, and safety into measurable facts.
 
 ![BQ Eval Architecture Overview](docs/assets/architecture_overview.svg)
 
-## Architecture Across Per-Region Perimeters and Gold Hubs
+## What Runs Where
 
-1. **Your Systems & Bronze (in place):** Agents, inline gateways, and approvals stay where they run. Gateways enforce local safety, access rules, and `1s/10s` `429` shedding (`Preventive Request-Path Enforcement Port`). **Traces** (`_AllSpans`, `_AllLogs`, BigLake Hive Parquet/Iceberg payloads) and **Events** (three isolated 20-column `workflow_events` tables where landing sets authority) stay in native cloud stores across GCP, AWS, Azure, and on-prem (`presets/` + open Bronze **Ports, Adapters and Contracts**).
-2. **Silver Core (in-region neutral facts):** One BigQuery SQL contract (`sql/silver/`, `22` JSON schemas) runs `< 10` base scans/view with inline V8 `LANGUAGE js` RFC 8785 JCS canonicalizers and `< 10`-scan rollups. Four datasets (`silver_internal`, `silver_ref`, `silver_open`, `silver_restricted`) split **Open Metrics** from unit-filtered **Restricted Data** via 2-hop routine auth, with zero prices or pass flags.
-3. **Local Judges, Blind SME Review & Offline CI:** Inside each region (`--mode regional-eval`), deterministic SQL rules check every settled turn before sampled local judges (`AI.GENERATE_TABLE` or Preview `AI.EVALUATE_AGENT`) and blind dual-human SME spot-checks (`bq-eval sme-kit`) inspect Restricted Data locally. Pre-merge checks run in a `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`bq_eval/runner/`, `CI_ONLY`).
-4. **Consolidated Regional Gold Hubs (BigQuery):** Separate `US` or `EU` Hubs (`--mode gold-hub`, empty-project ready with zero stand-ins, or co-located `--mode gold`) ingest `18` text-free hand-off tables plus `gold_handoff_batches` (`19` schemas) in `agent_eval_handoff` via one shared template (`sql/gold/templates/gold_hub_transfer.sql.tpl`). All `27` non-pricing Hub views and all `6` outward contracts (`capacity` `v1.3`, optimizer, audit) key on `source_region` so regions sharing an `apphub_application_id` never pool.
+1. **Bronze (in place):** Agents, inline gateways, and approvals stay where they run. Gateways handle live blocking and `429` shedding. Traces (`_AllSpans`, `_AllLogs`, BigLake Shape-3 payloads) and three isolated `workflow_events` tables stay in native cloud stores (`presets/` + Bronze **Ports, Adapters and Contracts**).
+2. **Silver (per region):** `17` BigQuery SQL files (`22` JSON schemas) normalize traces into neutral facts with single-pass routing and inline V8 JS RFC 8785 hashing. Four datasets (`silver_internal`, `silver_ref`, `silver_open`, `silver_restricted`) isolate open metrics from unit-filtered restricted data via 2-hop routine auth, with zero prices or pass flags.
+3. **Regional Gold & Local Judges (per region):** `--mode regional-eval` runs deterministic SQL rules on 100% of settled turns before local judges (`AI.GENERATE_TABLE` / `AI.EVALUATE_AGENT`) and blind dual-human SME review (`bq-eval sme-kit`) inspect restricted text locally.
+4. **Consolidated Gold Hub (BigQuery):** `--mode gold-hub` (`US`/`EU`, zero stand-ins, or co-located `--mode gold`) ingests `18` text-free hand-off tables plus `gold_handoff_batches` (`19` schemas) from regional `agent_eval_handoff` via `sql/gold/templates/gold_hub_transfer.sql.tpl`. All `27` region-keyed Hub views (plus `2` static lookup views) and `6` outward contracts (`capacity` `v1.3`, optimizer, WORM) isolate regions sharing an app ID.
+5. **Where "Verified" Is Decided:** `sql/gold/shared/calibration_status.sql` determines whether each region, app, and rubric is `CALIBRATED`. `sql/gold/shared/outcome_rollup.sql` sets `is_verified`: outcomes pass only when rules pass and no calibrated judge fails; uncalibrated judges fail closed to `NULL` so verified counts and CPVO stay blank.
 
 ## Why Not Copy Traces Into an Eval Silo?
 
-Copying raw prompts, tool arguments, and PII into an external eval SaaS duplicates sensitive data across perimeters and detaches quality scores from Cloud Billing rates, retries, and business outcomes. Trusting uncalibrated LLM judges masks systematic bias during model risk audits, while overloading gateways with billing queries couples uptime to catalog lag. BQ Eval keeps raw text in-region, separates sub-second gateway admission from `>= 5m` warehouse audits, and prices every attempt against verified outcomes.
+Copying raw prompts, tool arguments, and PII into an external SaaS duplicates sensitive data across perimeters and detaches quality scores from billing rates, retries, and business outcomes. Uncalibrated judges hide bias during model risk audits, while billing queries on gateways couple uptime to catalog lag. BQ Eval keeps raw text in-region, separates live gateway admission from `>= 5m` warehouse audits, and prices every attempt against verified outcomes.
 
 ## Built Today vs. Current Limits (`v0.7.0-rc1`)
 
-- **Historical BigQuery proof (`3a1f689`, pre-`ADR-057`, `benchmarks/results/m20_silver_gold_live_receipt.json`):** Captured live on 2026-12-01 across two US BigQuery projects (`--mode regional-eval` + empty-project `--mode gold-hub`, `0` stand-ins), verifying `18`-table `bq_same_location` and `gcs_bridge` Parquet transfers, `37`-column summary and `CPVO` parity, 2-hop Authorized View isolation (`403`/`200`), Shape-3 uploads (`bq_eval/upload/`), and V8 JS JCS (`11` spec vectors + `15` edge guards). Dashboards read staged (`~1.6s`) and Hub (`~1.2s`) summaries because unmaterialized live `v_agent_eval_and_finops_summary` hits BigQuery's planner ceiling. After `ADR-057` reorganized Gold SQL and added `source_region` keys, the receipt is marked `sql_changed_since_live_capture: true` until the next live run.
-- **Verified offline in CI (current tree):** Content-enforced `SQL_MANIFEST` across `sql/gold/{shared,regional,hub,outward}/`, single executed `gold_hub_transfer.sql.tpl` across CLI/GCS bridge/Terraform/offline runner, backfill-safe staging, deduped thresholds, two-region shared-app isolation across all `27` non-pricing Hub views, `19` hand-off + `6` outward schemas, readable `eval_gates.sql` (`<= 32,768 B`), `bq-eval sme-kit`, `capacity` `v1.3` splitting one reservation between regions (`ADR-059`), a short-code check on `12` open Silver strings (`ADR-060`), a hand-off the transfer reads from one regional dataset (`ADR-061`), one SQL renderer for deploy and the offline runner (`ADR-062`), and fast `-m unit` tier.
-- **Disclosed synthetic and unverified limits:** `15` of `17` Silver manifest fixtures (`requests`, `burst_metrics_1m`, `workflow_events_*`, `platform_spans`, registries; leaving `outcomes*` synthetic-only) remain `SYNTHETIC_UNTIL_RECORDED`; **`0` blind dual-human SME sheets collected yet** (`m2-live` uses proxy labels; production `passes_irr_gate` fails closed until sheets import); the text check covers `12` of `117` application-written strings in open Silver objects; `ADR-059`–`ADR-062` have not run on BigQuery or Terraform; org VPC-SC, live KMS CMEK, non-GCP Iceberg spokes (`ADR-046`), and `enterprise` compaction stay open ([open questions](specs/open-questions.md)).
+- **Two-project live BigQuery proof (`benchmarks/results/region_hub_live_receipt.json`, 2026-12-05, `sql_changed_since_live_capture: false`):** Ran `scripts/run_region_hub_live_proof.py` across two US projects (`regional-eval` `182` stmts + empty `gold-hub` `56` stmts, `0` stand-ins), verifying 3 live probes, impersonated `bq_same_location` + `gcs_bridge` transfers (`AccessDenied` on regional Gold/restricted Silver), `0` free-text leaks across `18` Hub tables, `29/29` Hub views (`13` equal, `15` Hub-only populated, `1` regional `PlanError` on unmaterialized `v_agent_eval_and_finops_summary` while Hub returned `2` rows), and auto-teardown. Prior `3a1f689` receipt (`m20_silver_gold_live_receipt.json`, V8 JS JCS `11` spec vectors + `15` edge guards) stays preserved with `sql_changed_since_live_capture: true`.
+- **Verified offline (`744` tests):** Rendered read/write-set checked across all four modes (`489` statements, `0` findings, `19` of `20` boundary mutations rejected), one SQL renderer for deploy and the `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`CI_ONLY`), low-water watermark with `STALLED`/`NEVER_STAGED` health, `63` hand-off string checks, fail-closed `is_verified`, as-of-call allow-lists, and `capacity` `v1.3` reservation splits.
+- **Disclosed limits:** `15` of `17` Silver manifest fixtures remain `SYNTHETIC_UNTIL_RECORDED`; **`0` blind dual-human SME sheets collected yet** (production fails closed until sheets import); VPC-SC, live CMEK, non-GCP spokes, and `enterprise` compaction stay open ([open questions](specs/open-questions.md)).
+
+## Which Tests to Run
+
+- **Python / docs:** `uv run --offline --no-sync pytest -m unit -q`
+- **SQL / runner:** `uv run --offline --no-sync pytest -m "not slow" -q`
+- **Full gate:** `bash scripts/gate.sh` (lint, types, AST, all `744` tests, 14 CLI smokes)
 
 ## Documentation
 
-- **Requirements (`specs/`):** [Layers](specs/layers.md) · [Silver](specs/silver.md) · [Gold](specs/gold.md) · [Features](specs/features.md) · [Shapes](specs/shapes.md) · [Attributes](specs/attributes.md) · [Use cases (`UC1`–`UC8`)](specs/use-cases.md) · [Clouds](specs/clouds.md) · [Capacity](specs/capacity.md) · [Open questions](specs/open-questions.md)
-- **Design & Ops (`design/`):** [Overview](design/bq-eval.md) · [Layers](design/layers.md) · [Silver](design/silver.md) · [Gold](design/gold.md) · [Capacity](design/capacity.md) · [Clouds](design/clouds.md) · [Operations](design/operations.md)
-- **Paved Road & Governance:** [Presets (`presets/`)](presets/README.md) ([Agents](presets/agents/README.md) · [Gateways](presets/gateways/README.md) · [Events](presets/events/README.md)) · [Examples (`examples/`)](examples/README.md) · [Critical rules](CRITICAL.md) · [Decisions (`ADR-001`–`ADR-067`)](DECISIONS.md)
+- **Start here:** [Overview](design/bq-eval.md) · [Operations](design/operations.md) · [Critical rules](CRITICAL.md) · [Decisions (`ADR-001`–`ADR-072`)](DECISIONS.md)
+- **Specs:** [Layers](specs/layers.md) · [Silver](specs/silver.md) · [Gold](specs/gold.md) · [Features](specs/features.md) · [Shapes](specs/shapes.md) · [Attributes](specs/attributes.md) · [Use cases](specs/use-cases.md) · [Clouds](specs/clouds.md) · [Capacity](specs/capacity.md) · [Open questions](specs/open-questions.md)
+- **Design:** [Layers](design/layers.md) · [Silver](design/silver.md) · [Gold](design/gold.md) · [Capacity](design/capacity.md) · [Clouds](design/clouds.md) · [Presets](presets/README.md) · [Examples](examples/README.md)
 
 ## Quick Start
 
+Base install (`uv sync --frozen`) runs all product CLI commands; add `--extra runner`, `--extra demo`, or `--extra dev` for offline SQL, demo workbench, or tests.
+
 ```bash
+# Install full dev environment (base + runner + demo + tests)
 uv sync --frozen --extra dev
+# Run full lint, type, AST, test, and CLI smoke gate
 bash scripts/gate.sh
+# Verify V8 JS vs Python RFC 8785 JCS parity
 node scripts/verify_jcs_js_parity.mjs
+# Validate rendered regional Silver + Gold SQL offline
 uv run bq-eval bootstrap --mode regional-eval --project-id demo-proj
+# Validate rendered standalone Gold Hub SQL offline
 uv run bq-eval bootstrap --mode gold-hub --project-id demo-proj
+# Preview rendered Hub transfer SQL
 uv run bq-eval transfer-handoff --source-region us-central1 --from-time 2026-11-25T09:00:00Z --to-time 2026-11-25T11:00:00Z --source-project demo-region --hub-project demo-hub
+# Build offline scorecard HTML from bundled m2-live corpus
 uv run bq-eval demo --html-out /tmp/bq_eval_scorecard.html
+# Launch local scorecard UI on loopback port 8080
 uv run bq-eval serve --port 8080
 ```

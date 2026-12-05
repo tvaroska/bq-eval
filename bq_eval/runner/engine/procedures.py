@@ -1,4 +1,4 @@
-"""BigQuery stored-procedure parser and offline SQLite executor (`T-21`, `S-35`)."""
+"""BigQuery stored-procedure parser and offline SQLite executor."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING
 
 import sqlglot
 from sqlglot import exp
@@ -23,10 +23,12 @@ from bq_eval.runner.engine.dml import (
     execute_merge_statement,
 )
 from bq_eval.runner.engine.tvf import (
-    TableFunctionRegistry,
     parse_qualified_parts,
     transpile_bigquery_staged,
 )
+
+if TYPE_CHECKING:
+    from bq_eval.runner.engine.loader import OfflineSqlRunner
 
 _PROC_HEADER_RE = re.compile(
     r"^CREATE\s+(?:OR\s+REPLACE\s+)?PROCEDURE\s+([`A-Za-z0-9_.-]+)\s*\(([\s\S]*?)\)\s*BEGIN\b([\s\S]*?)\bEND\s*$",
@@ -67,22 +69,6 @@ AiGenerateTableHandler = Callable[
 
 class _ProcReturn(Exception):
     """Internal control-flow signal for BigQuery `RETURN;` inside a stored procedure."""
-
-
-class ProcedureRunnerPort(Protocol):
-    """Minimal runner interface required to execute stored procedures offline."""
-
-    conn: sqlite3.Connection
-    registry: TableFunctionRegistry
-    _table_columns: dict[str, tuple[str, ...]]
-
-    def _ensure_registry_hydrated(self) -> None: ...
-    def _resolve_sqlite_table_name(self, raw_name: str) -> str: ...
-    def clear_temp_stages(self) -> None: ...
-    def query(self, sql: str) -> object: ...
-
-    @property
-    def default_dataset(self) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -437,7 +423,7 @@ def _savepoint_sql(verb: str, depth: int) -> str:
 
 
 def _materialize_rows_temp_table(
-    runner: ProcedureRunnerPort,
+    runner: OfflineSqlRunner,
     table_name: str,
     cols: Sequence[str],
     rows: Sequence[Mapping[str, SqliteValue]],
@@ -483,7 +469,7 @@ def _materialize_rows_temp_table(
     runner._table_columns[sqlite_tbl] = tuple(cols)
 
 
-def _execute_bq_dml(runner: ProcedureRunnerPort, sql: str) -> None:
+def _execute_bq_dml(runner: OfflineSqlRunner, sql: str) -> None:
     runner._ensure_registry_hydrated()
     stmt = sqlglot.parse_one(sql, read="bigquery")
     stages, sqlite_sql = transpile_bigquery_staged(
@@ -499,7 +485,7 @@ def _execute_bq_dml(runner: ProcedureRunnerPort, sql: str) -> None:
 
 
 def _query_dicts(
-    runner: ProcedureRunnerPort, sql: str
+    runner: OfflineSqlRunner, sql: str
 ) -> tuple[tuple[str, ...], list[dict[str, SqliteValue]]]:
     res = runner.query(sql)
     cols = getattr(res, "columns", ())
@@ -528,7 +514,7 @@ def _default_ai_generate_table_handler(
 class _ProcedureExecutor:
     def __init__(
         self,
-        runner: ProcedureRunnerPort,
+        runner: OfflineSqlRunner,
         pdef: StoredProcedureDef,
         args: Sequence[object],
         ai_handler: AiGenerateTableHandler | None,
@@ -758,13 +744,13 @@ class _ProcedureExecutor:
 
 
 def execute_stored_procedure(
-    runner: ProcedureRunnerPort,
+    runner: OfflineSqlRunner,
     pdef: StoredProcedureDef,
     args: Sequence[object],
     *,
     ai_generate_table_handler: AiGenerateTableHandler | None = None,
 ) -> None:
-    """Execute a registered BigQuery stored procedure offline against SQLite (`T-21`)."""
+    """Execute a registered BigQuery stored procedure offline against SQLite."""
     executor = _ProcedureExecutor(runner, pdef, args, ai_generate_table_handler)
     try:
         executor.exec_block(pdef.body_sql)

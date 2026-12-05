@@ -22,7 +22,7 @@ BEGIN
   DECLARE v_refusal_reason STRING DEFAULT NULL;
 
   BEGIN
-    -- Guard 1 & 2: fail closed unless caller holds full-unit (tenant_id = '*') entitlements.
+    -- Guard 1 & 2: zero-entitlement or tenant-scoped callers would publish partial-unit slices or wipe peer tenants (`ADR-055`, `ADR-056`).
     CREATE OR REPLACE TEMP TABLE _tmp_caller_ent AS
     SELECT business_unit, has_full_unit_access
     FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.caller_entitlements`();
@@ -55,7 +55,7 @@ BEGIN
     SELECT trace_id, raw_business_unit, tenant_id
     FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_restricted_trace_units`(v_trace_scan_from, p_to_time);
 
-    -- Guard 3: fail closed if silver_open and silver_restricted disagree on settled turn counts for entitled units.
+    -- Guard 3: an open-vs-restricted settled-turn mismatch exposes missing entitlements or hidden traces before hand-off (`ADR-055`).
     CREATE OR REPLACE TEMP TABLE _tmp_open_settled AS
     SELECT trace_id, bu_key
     FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_open_trace_units`(v_trace_scan_from, p_to_time)
@@ -196,7 +196,7 @@ BEGIN
     LEFT JOIN _tmp_full_units AS u ON o.bu_key = u.business_unit
     GROUP BY o.outcome_id;
 
-    -- Guard 4: refuse if any active outcome spans business units outside caller entitlements.
+    -- Guard 4: staging an outcome spanning unentitled units would publish partial cross-unit slices (`ADR-055`, `ADR-056`).
     SET v_cross_bu_cnt = (SELECT COUNT(*) FROM _tmp_outcome_scope WHERE entitled_bu_cnt > 0 AND other_bu_cnt > 0);
     IF v_cross_bu_cnt > 0 THEN
       SET v_refusal_reason = CONCAT(
@@ -221,7 +221,7 @@ BEGIN
     FROM _tmp_outcome_scope
     WHERE entitled_bu_cnt > 0 AND other_bu_cnt = 0;
 
-    -- Guard 5: refuse if any settled look-back outcome trace visible in silver_open is missing from silver_restricted.
+    -- Guard 5: missing look-back traces in restricted Silver would skew multi-day outcome verification and cost (`ADR-055`).
     SET v_lb_missing_cnt = (
       SELECT COUNT(DISTINCT ot.trace_id)
       FROM _tmp_eff_ot_all AS ot

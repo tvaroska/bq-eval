@@ -8,6 +8,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Mapping
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.engine.jcs import (
     MAX_JCS_DEPTH as MAX_JCS_DEPTH,
 )
@@ -18,6 +19,7 @@ from bq_eval.core.engine.jcs import (
     jcs_canonicalize_json,
     jcs_tool_args_canonicalize,
 )
+from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS
 from bq_eval.runner.engine.aggregates import SQLiteJsonArrayAgg
 
 JsonWalkFn = Callable[[str], list[str | int]]
@@ -26,19 +28,26 @@ JsonStepFn = Callable[[object, list[str | int]], tuple[bool, object]]
 BQ_JSON_BOOL_TRUE = "__BQ_JSON_BOOL_TRUE__"
 BQ_JSON_BOOL_FALSE = "__BQ_JSON_BOOL_FALSE__"
 
-SILVER_MANIFEST_TABLE_MAP: Mapping[str, str] = {
-    "app_registry": "silver_ref.app_registry",
-    "tools": "silver_ref.tools",
-    "skill_registry": "silver_ref.skill_registry",
-    "capacity_pools": "silver_ref.capacity_pools",
-    "capacity_allocations": "silver_ref.capacity_allocations",
-    "allowed_models": "silver_ref.allowed_models",
-    "burst_metrics_1m": "silver_open.burst_metrics_1m",
-    "unit_entitlements": "silver_internal.unit_entitlements",
-    "workflow_events_sor": "silver_internal.workflow_events_sor",
-    "workflow_events_platform": "silver_internal.workflow_events_platform",
-    "workflow_events_app": "silver_internal.workflow_events_app",
-}
+
+def silver_manifest_table_map(settings: DeploySettings | None = None) -> dict[str, str]:
+    """Map Silver fixture table short names to `<dataset>.<table>` for `settings` (or offline defaults)."""
+    cfg = settings or OFFLINE_DEPLOY_SETTINGS
+    return {
+        "app_registry": f"{cfg.silver_ref_dataset}.app_registry",
+        "tools": f"{cfg.silver_ref_dataset}.tools",
+        "skill_registry": f"{cfg.silver_ref_dataset}.skill_registry",
+        "capacity_pools": f"{cfg.silver_ref_dataset}.capacity_pools",
+        "capacity_allocations": f"{cfg.silver_ref_dataset}.capacity_allocations",
+        "allowed_models": f"{cfg.silver_ref_dataset}.allowed_models",
+        "burst_metrics_1m": f"{cfg.silver_open_dataset}.burst_metrics_1m",
+        "unit_entitlements": f"{cfg.silver_internal_dataset}.unit_entitlements",
+        "workflow_events_sor": f"{cfg.effective_workflow_events_sor_dataset}.workflow_events_sor",
+        "workflow_events_platform": f"{cfg.effective_workflow_events_platform_dataset}.workflow_events_platform",
+        "workflow_events_app": f"{cfg.effective_workflow_events_app_dataset}.workflow_events_app",
+    }
+
+
+SILVER_MANIFEST_TABLE_MAP: Mapping[str, str] = silver_manifest_table_map(OFFLINE_DEPLOY_SETTINGS)
 
 _SCALAR_UDF_MAP: Mapping[str, str] = {
     "jcs_canonicalize": "BQ_JCS_CANONICALIZE",
@@ -57,7 +66,7 @@ def _cached_jcs_canonicalize(raw_json: str) -> str | None:
     return jcs_canonicalize_json(raw_json)
 
 
-def jcs_canonicalize_str(raw_json: object) -> str | None:
+def _jcs_canonicalize_str(raw_json: object) -> str | None:
     """RFC 8785 JCS canonicalization with 65,532-byte UTF-8, depth, and surrogate guards (`ADR-041`)."""
     if raw_json is None or not isinstance(raw_json, str):
         return None
@@ -70,7 +79,7 @@ def _cached_jcs_sha256(raw_json: str) -> str | None:
     return None if canon is None else hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
-def jcs_sha256_str(raw_json: object) -> str | None:
+def _jcs_sha256_str(raw_json: object) -> str | None:
     """RFC 8785 JCS SHA-256 hex digest with 65,532-byte, depth, and surrogate guards (`ADR-041`)."""
     if raw_json is None or not isinstance(raw_json, str):
         return None
@@ -82,7 +91,7 @@ def _cached_jcs_tool_args_canonicalize(tool_name: str, raw_args: str) -> str | N
     return jcs_tool_args_canonicalize(tool_name, raw_args)
 
 
-def jcs_tool_args_canonicalize_str(tool_name: object, raw_args: object) -> str | None:
+def _jcs_tool_args_canonicalize_str(tool_name: object, raw_args: object) -> str | None:
     """RFC 8785 JCS canonical JSON of `{\"tool_name\": ..., \"args\": ...}` (`ADR-041`)."""
     if not isinstance(tool_name, str) or not isinstance(raw_args, str):
         return None
@@ -95,14 +104,14 @@ def _cached_jcs_tool_args_sha256(tool_name: str, raw_args: str) -> str | None:
     return None if canon is None else hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
-def jcs_tool_args_sha256_str(tool_name: object, raw_args: object) -> str | None:
+def _jcs_tool_args_sha256_str(tool_name: object, raw_args: object) -> str | None:
     """RFC 8785 JCS SHA-256 of `{\"tool_name\": ..., \"args\": ...}` (`ADR-041`)."""
     if not isinstance(tool_name, str) or not isinstance(raw_args, str):
         return None
     return _cached_jcs_tool_args_sha256(tool_name, raw_args)
 
 
-def make_json_query_fn(
+def _make_json_query_fn(
     parse_tokens: JsonWalkFn,
     walk_tokens: JsonStepFn,
 ) -> Callable[[str | None, str], str | None]:
@@ -305,7 +314,7 @@ def register_silver_sqlite_udfs(
     walk_tokens: JsonStepFn,
 ) -> None:
     """Register Silver JSON, JCS, array, and scalar compatibility UDFs on a SQLite connection."""
-    json_query_fn = make_json_query_fn(parse_tokens, walk_tokens)
+    json_query_fn = _make_json_query_fn(parse_tokens, walk_tokens)
     conn.create_function("JSON_QUERY", 2, json_query_fn)
     conn.create_function("BQ_JSON_QUERY", 2, json_query_fn)
     conn.create_function("BQ_PARSE_JSON", 1, _sqlite_parse_json)
@@ -320,10 +329,10 @@ def register_silver_sqlite_udfs(
     conn.create_function("BQ_JSON_ENSURE_ARRAY", 1, _sqlite_json_ensure_array)
     conn.create_function("BQ_GREATEST", -1, _sqlite_greatest)
     conn.create_function("BQ_LEAST", -1, _sqlite_least)
-    conn.create_function("BQ_JCS_CANONICALIZE", 1, jcs_canonicalize_str)
-    conn.create_function("BQ_JCS_TOOL_ARGS_CANONICALIZE", 2, jcs_tool_args_canonicalize_str)
-    conn.create_function("BQ_JCS_SHA256", 1, jcs_sha256_str)
-    conn.create_function("BQ_JCS_TOOL_ARGS_SHA256", 2, jcs_tool_args_sha256_str)
+    conn.create_function("BQ_JCS_CANONICALIZE", 1, _jcs_canonicalize_str)
+    conn.create_function("BQ_JCS_TOOL_ARGS_CANONICALIZE", 2, _jcs_tool_args_canonicalize_str)
+    conn.create_function("BQ_JCS_SHA256", 1, _jcs_sha256_str)
+    conn.create_function("BQ_JCS_TOOL_ARGS_SHA256", 2, _jcs_tool_args_sha256_str)
     conn.create_function("BQ_SHA256_HEX", 1, _sqlite_sha256_hex)
     conn.create_function("LPAD", 3, _sqlite_lpad)
     conn.create_function("LPAD", 2, _sqlite_lpad)

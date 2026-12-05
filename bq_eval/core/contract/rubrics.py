@@ -37,7 +37,11 @@ class RubricSpec(BaseModel):
 
 
 def build_autorater_system_prompt(rubric: RubricSpec) -> str:
-    """Build deterministic system prompt for a 4-point ordinal autorater."""
+    """Build the deterministic system prompt for a 4-point ordinal autorater.
+
+    Inputs: validated `RubricSpec` with 4 ordinal levels, passing threshold, and judge model settings.
+    Returns: prompt string embedding untrusted-text isolation rules and scale anchors; never raises.
+    """
     scale_lines = "\n".join(
         f"  - Score {lvl.score} ({lvl.label}): {lvl.anchor_description}" for lvl in rubric.levels
     )

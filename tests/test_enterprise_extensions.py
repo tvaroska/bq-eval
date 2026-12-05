@@ -12,7 +12,6 @@ from bq_eval.core.contract.otel import (
     FinOpsTrafficType,
     OTelGenAISpanRecord,
     ServingTrafficType,
-    normalize_serving_traffic_type,
 )
 from bq_eval.core.contract.pricing import DEFAULT_MODEL_SKUS, normalize_model_name
 from bq_eval.core.engine.cost import compute_span_burndown_tokens, compute_span_cost_usd
@@ -27,11 +26,6 @@ from tests.conftest import eval_hourly_burndown, make_span, open_runner_for_span
 @pytest.mark.sql_runner
 def test_3p_claude_cache_write_paygo_multipliers_sql_python_parity() -> None:
     """3P Claude cache-write (`1.25x` 5m / `2.0x` 1h), `5.0x` output & PayGo (`1.8x` / `0.5x`) match `< 1e-12`."""
-    assert normalize_serving_traffic_type("PROVISIONED_THROUGHPUT") == (
-        ServingTrafficType.PROVISIONED_THROUGHPUT
-    )
-    assert normalize_serving_traffic_type("priority_paygo") == ServingTrafficType.PRIORITY
-    assert normalize_serving_traffic_type("flex_paygo") == ServingTrafficType.FLEX
     assert normalize_model_name("publishers/anthropic/models/claude-sonnet-4-6@20260501") == (
         "claude-sonnet-4-6"
     )
@@ -111,33 +105,9 @@ def test_3p_claude_cache_write_paygo_multipliers_sql_python_parity() -> None:
         )
 
 
-@pytest.mark.sql_runner
-def test_three_pool_focus_chargeback_and_capacity_bq_g1_wire_contract() -> None:
-    """3-Pool FOCUS (`prod|eval|optimize`, `< 1e-12` drift, Involuntary vs TenantBurst) & `capacity` payload."""
-    summary = allocate_focus_three_pool_hourly_chargeback(
-        hourly_demand_by_app_lane={
-            ("app-funded", "prod"): [40_000.0, 20_000.0],
-            ("app-burst", "prod"): [80_000.0, 10_000.0],
-            ("app-funded", "eval"): [0.0, 30_000.0],
-            ("app-funded", "optimize"): [0.0, 20_000.0],
-        },
-        app_cost_centers={"app-funded": "CC-FUNDED", "app-burst": "CC-BURST"},
-        funded_gsus_by_app={"app-funded": 5.0, "app-burst": 5.0},
-        hourly_reserved_pt_capacity_tokens=100_000.0,
-        reserved_pt_fixed_cost_usd=200.0,
-        paygo_spillover_usd_per_1m_by_app=1.0,
-    )
-    assert summary.reconciliation_drift_usd < 1e-12
-    assert summary.eval_total_usd == pytest.approx(30.0, abs=1e-12)
-    assert summary.optimize_total_usd == pytest.approx(20.0, abs=1e-12)
-    assert summary.platform_idle_usd == pytest.approx(20.0, abs=1e-12)
-
-    by_key = {(r.apphub_application_id, r.traffic_lane): r for r in summary.rows}
-    assert by_key[("app-funded", "prod")].pool3_involuntary_spillover_usd > 0.0
-    assert by_key[("app-burst", "prod")].pool3_tenant_burst_spillover_usd > 0.0
-
+def _three_pool_wire_spans() -> list[OTelGenAISpanRecord]:
     t0 = datetime(2026, 11, 22, 10, 10, 0, tzinfo=UTC)
-    spans = [
+    return [
         make_span(
             "trace-3p-01",
             "sp-3p-01",
@@ -179,7 +149,34 @@ def test_three_pool_focus_chargeback_and_capacity_bq_g1_wire_contract() -> None:
             base_time=t0 + timedelta(hours=1),
         ),
     ]
-    hourly_rows = eval_hourly_burndown(spans)
+
+
+@pytest.mark.unit
+def test_three_pool_focus_chargeback_python_and_capacity_wire_contract() -> None:
+    """3-Pool FOCUS (`prod|eval|optimize`, `< 1e-12` drift, Involuntary vs TenantBurst) & `capacity` payload."""
+    summary = allocate_focus_three_pool_hourly_chargeback(
+        hourly_demand_by_app_lane={
+            ("app-funded", "prod"): [40_000.0, 20_000.0],
+            ("app-burst", "prod"): [80_000.0, 10_000.0],
+            ("app-funded", "eval"): [0.0, 30_000.0],
+            ("app-funded", "optimize"): [0.0, 20_000.0],
+        },
+        app_cost_centers={"app-funded": "CC-FUNDED", "app-burst": "CC-BURST"},
+        funded_gsus_by_app={"app-funded": 5.0, "app-burst": 5.0},
+        hourly_reserved_pt_capacity_tokens=100_000.0,
+        reserved_pt_fixed_cost_usd=200.0,
+        paygo_spillover_usd_per_1m_by_app=1.0,
+    )
+    assert summary.reconciliation_drift_usd < 1e-12
+    assert summary.eval_total_usd == pytest.approx(30.0, abs=1e-12)
+    assert summary.optimize_total_usd == pytest.approx(20.0, abs=1e-12)
+    assert summary.platform_idle_usd == pytest.approx(20.0, abs=1e-12)
+
+    by_key = {(r.apphub_application_id, r.traffic_lane): r for r in summary.rows}
+    assert by_key[("app-funded", "prod")].pool3_involuntary_spillover_usd > 0.0
+    assert by_key[("app-burst", "prod")].pool3_tenant_burst_spillover_usd > 0.0
+
+    hourly_rows = eval_hourly_burndown(_three_pool_wire_spans())
     assert any(r.http_429_count == 1 for r in hourly_rows)
     assert any(r.finops_traffic_type == "optimize" for r in hourly_rows)
 
@@ -202,7 +199,11 @@ def test_three_pool_focus_chargeback_and_capacity_bq_g1_wire_contract() -> None:
     assert len(req_json["revenue_tpm_by_hour"]) == 2
     assert req_json["evergreen_backfill_tokens"] > 0.0
 
-    with open_runner_for_spans(spans) as runner:
+
+@pytest.mark.sql_runner
+def test_three_pool_focus_chargeback_sql_view_order_share_and_spillover() -> None:
+    """SQL `v_focus_three_pool_hourly_chargeback` computes fixed-term order share and spillover splits."""
+    with open_runner_for_spans(_three_pool_wire_spans()) as runner:
         runner.load_rows(
             "silver_ref.capacity_pools",
             [
@@ -269,7 +270,7 @@ def test_three_pool_focus_chargeback_and_capacity_bq_g1_wire_contract() -> None:
 
 @pytest.mark.sql_runner
 def test_three_pool_multi_lane() -> None:
-    """Three-pool SQL & Python classify spillover at the app level across lanes and include idle funded apps (`S-2`)."""
+    """Three-pool SQL & Python classify spillover at the app level across lanes and include idle funded apps."""
     t0 = datetime(2026, 11, 22, 14, 0, 0, tzinfo=UTC)
     t1 = t0 + timedelta(hours=1)
     spans = [
@@ -415,7 +416,7 @@ def test_three_pool_multi_lane() -> None:
 
 @pytest.mark.sql_runner
 def test_clause_gate_exact_and_session_lineage_and_nudge_feedback() -> None:
-    """Clause gate matches exact IDs (`S-11`), session turns rank by trace, and nudge feedback aggregates."""
+    """Clause gate matches exact IDs, session turns rank by trace, and nudge feedback aggregates."""
     base = datetime(2026, 11, 22, 12, 0, 0, tzinfo=UTC)
     session_spans: list[OTelGenAISpanRecord] = []
     for t_idx in range(2):

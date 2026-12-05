@@ -148,7 +148,7 @@ def test_counterparty_classification_uses_explicit_flag_not_app_id_substring() -
 
 
 def test_nfr_gate_needs_all_cases() -> None:
-    """`S-33`: Missing or `REJECTED` candidate cases fail `passes_nfr_gate`, and pairing stays app-scoped."""
+    """Missing or `REJECTED` candidate cases fail `passes_nfr_gate`, and pairing stays app-scoped."""
     base = datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
     spans = [make_span("tr-s33-base", "sp-s33-1", app_id="app-nfr", base_time=base)]
     with open_runner_for_spans(spans, current_date_utc="2026-11-21") as runner:

@@ -1,4 +1,4 @@
-"""Thin compatibility CLI shim delegating to packaged `bq_eval.core.engine.sme_kit`."""
+"""Thin compatibility CLI shim delegating to packaged `bq_eval.cli.sme_io` and `sme_kit`."""
 
 from __future__ import annotations
 
@@ -6,13 +6,15 @@ import argparse
 from collections.abc import Sequence
 
 from bq_eval.cli.sme_cmd import register_sme_kit_subparser, run_sme_kit_command
-from bq_eval.core.engine.sme_kit import (
+from bq_eval.cli.sme_io import (
     _BLIND_HTML_TEMPLATE_PATH,
+    export_blind_sme_kit,
+    import_blind_sme_annotations,
+)
+from bq_eval.core.engine.sme_kit import (
     BLIND_CSV_COLUMNS,
     _parse_strict_ordinal_score,
     _scrub_blind_text,
-    export_blind_sme_kit,
-    import_blind_sme_annotations,
 )
 
 __all__ = [

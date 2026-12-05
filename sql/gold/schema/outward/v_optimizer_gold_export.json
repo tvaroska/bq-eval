@@ -12,7 +12,6 @@
   {"name": "split_disjoint_verified", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when zero case_id values overlap between train and holdout splits in eval_run_id."},
   {"name": "nudge_id", "type": "STRING", "mode": "NULLABLE", "description": "Earliest associated nudge identifier observed on candidate traces."},
   {"name": "ci_only_pareto_score", "type": "FLOAT64", "mode": "NULLABLE", "description": "Deterministic Rule-0 pass-rate Pareto proxy score for CI_ONLY filtering."},
-  {"name": "calibrated_holdout_pass_rate", "type": "FLOAT64", "mode": "NULLABLE", "description": "Optional calibrated holdout pass rate populated only from SME-calibrated production evaluations."},
   {"name": "min_cache_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Maximum minimum-prefix-cache token floor across models used by this candidate."},
   {"name": "passes_prefix_cache_floor", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE when all candidate traces satisfy the model prefix-cache floor requirement."}
 ]

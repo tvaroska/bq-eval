@@ -10,7 +10,14 @@ from typing import Any
 import pytest
 
 from bq_eval.cli.app import main as cli_main
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import HandoffTransferSpec
+from bq_eval.core.engine.handoff_parity import (
+    ViewQueryData,
+    compare_hub_and_region_view,
+    extract_view_names,
+)
+from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
 from bq_eval.deploy.engine.handoff_transfer import (
     compute_transfer_manifest_sha256,
     execute_bigquery_handoff_transfer,
@@ -424,7 +431,8 @@ def test_bigquery_transfer_adapters_and_cli_rendering(
 
     def _mock_hub(sql: str) -> Sequence[Mapping[str, object]]:
         executed.append(("hub", sql))
-        if sql.startswith("SELECT MAX(watermark_to_time)"):
+        if sql.startswith("SELECT ") and "MAX(watermark_to_time)" in sql:
+            assert "FORMAT_TIMESTAMP(" in sql
             return ({"watermark_to_time": "2026-11-25T08:45:00+00:00"},)
         if sql.startswith("SELECT * FROM"):
             return (
@@ -556,3 +564,94 @@ def test_gcs_bridge_rendered_sql_executes_offline_and_blocks_tampering() -> None
         assert (
             tamper_hub.query("SELECT * FROM `agent_eval_handoff.gold_handoff_batches`").rows == ()
         )
+
+
+@pytest.mark.sql_runner
+def test_gcs_bridge_load_matches_all_comparable_hub_and_region_views_and_surfaces_refused_staging() -> (
+    None
+):
+    """After a two-session Mode-3 GCS bridge load, every shared Hub view matches the region and refused staging surfaces."""
+    hub_views = set(
+        extract_view_names(
+            render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj"))
+        )
+    )
+    region_views = set(
+        extract_view_names(
+            render_bootstrap_statements(DeploySettings(mode="gold", project_id="test-proj"))
+        )
+    )
+    shared_views = sorted((hub_views & region_views) - {"v_hub_handoff_health"})
+    assert len(shared_views) >= 20, shared_views
+
+    spec = HandoffTransferSpec(
+        source_region="us-central1",
+        from_time=WINDOW_FROM,
+        to_time=WINDOW_TO,
+        source_project="test-proj",
+        hub_project="hub-proj",
+        transport="gcs_bridge",
+        staging_gcs_uri="gs://hub-us-bridge/handoff",
+        batch_id="xfer-us-central1-bridge-parity",
+    )
+    export_sql, load_sql = render_gcs_bridge_transfer_sql(spec)
+
+    with (
+        open_regional_runner(source_region="us-central1") as region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        seed_region_workload(
+            region, prefix="brg", app_id="bridge-app", business_unit="retail", bq_cost_usd=0.05
+        )
+        region.set_current_timestamp("2026-11-25T10:20:00+00:00")
+        region.call_procedure("agent_eval.refresh_gold_open_staging", WINDOW_FROM, WINDOW_TO)
+        region.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging", WINDOW_FROM, WINDOW_TO
+        )
+        run_rendered_gcs_bridge_offline(region, hub, export_sql, load_sql)
+
+        mismatches: list[str] = []
+        compared_equal = 0
+        for view_name in shared_views:
+            hub_res = hub.query(f"SELECT * FROM `agent_eval.{view_name}`")  # noqa: S608
+            reg_res = region.query(f"SELECT * FROM `agent_eval.{view_name}`")  # noqa: S608
+            rec = compare_hub_and_region_view(
+                view_name,
+                source_region="us-central1",
+                hub=ViewQueryData(hub_res.columns, hub_res.rows),
+                region=ViewQueryData(reg_res.columns, reg_res.rows),
+            )
+            if rec.status == "equal":
+                compared_equal += 1
+            elif rec.status != "not_comparable":
+                mismatches.append(f"{view_name}: {rec.status} ({rec.reason}, {rec.diff_columns})")
+        assert mismatches == [], f"Hub-vs-region bridge parity mismatches: {mismatches}"
+        assert compared_equal == len(shared_views)
+
+        # A refused staging run in the region must still surface as STAGING_REFUSED across the GCS bridge.
+        region.set_session_user("unentitled-sa@example.invalid")
+        region.set_current_timestamp("2026-11-25T11:45:00+00:00")
+        with pytest.raises(RuntimeError, match="zero unit_entitlements"):
+            region.call_procedure(
+                "agent_eval_internal.refresh_gold_restricted_staging",
+                "2026-11-25T11:00:00+00:00",
+                "2026-11-25T12:00:00+00:00",
+            )
+        refused_spec = spec.model_copy(
+            update={
+                "from_time": "2026-11-25T11:00:00+00:00",
+                "to_time": "2026-11-25T12:00:00+00:00",
+                "batch_id": "xfer-us-central1-bridge-refused",
+            }
+        )
+        exp2, load2 = render_gcs_bridge_transfer_sql(
+            refused_spec, watermark_from_time="2026-11-25T10:20:00+00:00"
+        )
+        run_rendered_gcs_bridge_offline(region, hub, exp2, load2)
+        health = hub.query(
+            "SELECT health_status, last_staging_status, last_refusal_reason "
+            "FROM `agent_eval.v_hub_handoff_health` WHERE source_region = 'us-central1'"
+        ).rows[0]
+        assert health["health_status"] == "STAGING_REFUSED"
+        assert health["last_staging_status"] == "REFUSED"
+        assert "zero unit_entitlements" in str(health["last_refusal_reason"])

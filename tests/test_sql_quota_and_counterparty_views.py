@@ -1,4 +1,4 @@
-"""Gold quota guard (`S-18`, `S-19`, `S-23`, `S-26`), traffic priority, and counterparty SQL tests."""
+"""Gold quota guard, traffic priority, and counterparty SQL tests."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from tests.conftest import (
     open_runner_for_spans,
     parse_bigquery_sql,
 )
-from tests.support_sql_guards import extract_selected_candidates_query
+from tests.support import extract_selected_candidates_query
 
 pytestmark = pytest.mark.sql_runner
 
@@ -44,10 +44,9 @@ def _extract_quota_exceeded_query(
     )
 
 
-def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
-    """`v_step2_daily_quota_status` ignores extra config rows, retains billed retries, and trips on Engine B."""
-    quota_path = SQL_DIR / "gold" / "regional" / "quota_guard.sql"
-    quota_sql = quota_path.read_text(encoding="utf-8")
+def test_quota_guard_and_engine_b_sql_contract() -> None:
+    """Quota guard procedure SQL and Engine B persist SQL enforce cap, transaction, and scoring rules."""
+    quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     assert "CREATE OR REPLACE PROCEDURE `agent_eval.run_daily_quota_guarded_judge`" in quota_sql
     assert "app_cumulative_tokens <= app_remaining_today" in quota_sql
     assert "global_cumulative_tokens <= global_remaining_today" in quota_sql
@@ -68,6 +67,9 @@ def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
     assert "WHERE metric_row.score IS NOT NULL" in engine_b_persist_sql
     assert "(ordinal_score >= 3) AS binary_pass" in engine_b_persist_sql
 
+
+def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
+    """`v_step2_daily_quota_status` ignores extra config rows, retains billed retries, and trips on Engine B."""
     with open_runner_for_spans(
         current_date_utc="2026-11-21",
         current_timestamp_utc="2026-11-21T12:00:00+00:00",
@@ -198,7 +200,7 @@ def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
 
 
 def test_quota_reservation_check_executes() -> None:
-    """`SET v_quota_exceeded` executes cleanly on under-cap/over-cap batches and excludes `ERROR` spans (`S-18`)."""
+    """`SET v_quota_exceeded` executes cleanly on under-cap/over-cap batches and excludes `ERROR` spans."""
     quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     for sql_file in sorted(SQL_DIR.rglob("*.sql")):
         assert "SELEC " not in sql_file.read_text(encoding="utf-8")
@@ -341,7 +343,7 @@ def test_quota_reservation_check_executes() -> None:
 
 
 def test_rejected_judge_rows_stay_in_burn_and_dedup() -> None:
-    """`judge_status = 'REJECTED'` rows burn quota, block re-selection, and stay out of pass rates (`S-19`)."""
+    """`judge_status = 'REJECTED'` rows burn quota, block re-selection, and stay out of pass rates."""
     quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     base = datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
     spans = [
@@ -430,7 +432,7 @@ def test_rejected_judge_rows_stay_in_burn_and_dedup() -> None:
 
 
 def test_quota_procedure_exit_reasons_and_date_pin() -> None:
-    """Procedure raises on unknown rubric, logs 5 exit reasons, pins one UTC date, and drops `reserved_tokens` (`S-23`, `S-26`)."""
+    """Procedure raises on unknown rubric, logs 5 exit reasons, pins one UTC date, and drops `reserved_tokens`."""
     quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     proc_body = quota_sql.split("CREATE OR REPLACE PROCEDURE", maxsplit=1)[1]
 
@@ -468,8 +470,8 @@ def test_quota_procedure_exit_reasons_and_date_pin() -> None:
         assert int(str(clamp_rows["huge_val"])) == 168
 
 
-def test_s36_quota_stratum_tail_and_example_view() -> None:
-    """`S-36`: Per-row `sampling_stratum` labels, 100% tail capture at 0% canary, safe fingerprint modulo, no Rule-0 failures in example view."""
+def test_quota_stratum_tail_and_example_view() -> None:
+    """Per-row `sampling_stratum` labels, 100% tail capture at 0% canary, safe fingerprint modulo, no Rule-0 failures in example view."""
     quota_sql = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
     assert "@sample_stratum" not in quota_sql
     assert "MOD(ABS(FARM_FINGERPRINT" not in quota_sql

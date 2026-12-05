@@ -6,21 +6,28 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_trace_sql_evaluation`(
   from_time TIMESTAMP,
   to_time TIMESTAMP
 ) AS (
-WITH active_allocations AS (
+-- Read SCD-2 capacity_allocations as of trace_start_time so re-running old windows keeps historical funding.
+WITH trace_alloc AS (
   SELECT
-    app_id,
-    MAX(cost_center) AS cost_center,
-    SUM(funded_units) AS funded_gsus
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`
-  WHERE effective_to IS NULL
-    AND app_id IS NOT NULL
-  GROUP BY app_id
+    t.*,
+    MAX(ca.cost_center) OVER (PARTITION BY t.trace_id) AS alloc_cost_center,
+    SUM(ca.funded_units) OVER (PARTITION BY t.trace_id) AS alloc_funded_gsus
+  FROM `agent_eval.gold_trace_tail_classes`(from_time, to_time) AS t
+  LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations` AS ca
+    ON t.apphub_application_id = ca.app_id
+    AND ca.app_id IS NOT NULL
+    AND ca.effective_from <= t.trace_start_time
+    AND (ca.effective_to IS NULL OR t.trace_start_time < ca.effective_to)
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY t.trace_id
+    ORDER BY IF(ca.allocation_id IS NOT NULL, 0, 1) ASC, ca.effective_from DESC, ca.allocation_id ASC
+  ) = 1
 ),
 costed AS (
   SELECT
     t.*,
-    COALESCE(ca.cost_center, t.threshold_cost_center, 'UNASSIGNED') AS cost_center,
-    COALESCE(ca.funded_gsus, t.threshold_funded_gsus, 0.0) AS funded_gsus,
+    COALESCE(t.alloc_cost_center, t.threshold_cost_center, 'UNASSIGNED') AS cost_center,
+    COALESCE(t.alloc_funded_gsus, t.threshold_funded_gsus, 0.0) AS funded_gsus,
     COALESCE(t.calls_spillover_count, 0) AS spillover_span_count,
     COALESCE(t.calls_hit_cliff, FALSE) AS hit_long_context_cliff,
     COALESCE(t.calls_meet_cache_floor, TRUE) AS meets_min_cache_floor,
@@ -88,6 +95,7 @@ costed AS (
     COALESCE(t.calls_unclassified_usd, IF(COALESCE(t.calls_unpriced_count, 0) > 0, NULL, 0.0)) AS unclassified_usd,
     COALESCE(t.calls_unpriced_count, 0) AS unpriced_spans,
     IF(COALESCE(t.calls_unpriced_count, 0) > 0, CAST(NULL AS FLOAT64), COALESCE(t.calls_total_cost_usd, 0.0)) AS trace_span_cost_usd,
+    -- Sampled apps divide by sampling_probability and fail closed to NULL when missing, never 1.0 (`ADR-043`).
     COALESCE(t.registry_sampling_mode, 'full') AS sampling_mode,
     CASE
       WHEN COALESCE(t.registry_sampling_mode, 'full') = 'full' THEN 1.0
@@ -107,9 +115,7 @@ costed AS (
       COALESCE(t.calls_thinking_tokens, 0),
       NULLIF(COALESCE(t.calls_output_tokens, 0) + COALESCE(t.calls_thinking_tokens, 0), 0)
     ) AS thinking_token_ratio
-  FROM `agent_eval.gold_trace_tail_classes`(from_time, to_time) AS t
-  LEFT JOIN active_allocations AS ca
-    ON t.apphub_application_id = ca.app_id
+  FROM trace_alloc AS t
 )
 SELECT
   b.trace_id, b.apphub_application_id, b.app_identity_bound, b.unregistered_app,

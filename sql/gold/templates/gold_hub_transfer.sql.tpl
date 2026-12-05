@@ -9,6 +9,7 @@ DECLARE v_to TIMESTAMP DEFAULT ${to_expr};
 -- Expand active lookback to cover late-arriving verdicts, query jobs, and 1m bursts even during narrow windows.
 DECLARE v_active_from TIMESTAMP DEFAULT LEAST(v_from, TIMESTAMP_SUB(v_to, INTERVAL ${active_window_hours} HOUR));
 DECLARE v_batch STRING DEFAULT ${batch_expr};
+-- Epoch floor before a region has any committed Hub transfer batch (`ADR-056`).
 DECLARE v_wm_from TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00.000000 UTC';
 DECLARE v_wm_to TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00.000000 UTC';
 DECLARE v_refused BOOL DEFAULT FALSE;
@@ -203,37 +204,31 @@ SET v_refused = COALESCE(
   FALSE
 );
 
--- Advance the high-water staged_at watermark monotonically across all 18 hand-off tables. A refused region
--- keeps its watermark, so what it staged meanwhile crosses after its next successful run.
+-- Advance the watermark only as far as both regional writers have published (open 13 tables vs
+-- restricted 5 tables); a writer absent from the extract is omitted from MIN so single-writer
+-- regions still advance, and a refused region keeps its watermark.
 SET v_wm_to = IF(
   v_refused,
   v_wm_from,
-  COALESCE(
-    (
-      SELECT MAX(ts)
-      FROM (
-        SELECT v_wm_from AS ts
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_trace_eval
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_outcomes
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_outcome_traces
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_eval_verdicts
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_sme_labels
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_bq_query_jobs
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_tombstones
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_staging_runs
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_open_waterfall
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_open_kpi
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_request_reconciliation
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_nudge_events
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_burst_metrics_1m
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_app_registry
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_capacity_pools
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_capacity_allocations
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_allowed_models
-        UNION ALL SELECT MAX(staged_at) AS ts FROM _xfer_gold_handoff_workload_thresholds
-      )
-    ),
-    v_wm_from
+  GREATEST(
+    v_wm_from,
+    COALESCE(
+      (
+        SELECT MIN(writer_ts)
+        FROM (
+          SELECT MAX(ts) AS writer_ts
+          FROM (
+            ${open_writer_watermark_sql}
+          )
+          UNION ALL
+          SELECT MAX(ts) AS writer_ts
+          FROM (
+            ${restricted_writer_watermark_sql}
+          )
+        )
+      ),
+      v_wm_from
+    )
   )
 );
 

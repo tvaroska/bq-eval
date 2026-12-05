@@ -10,6 +10,7 @@ import pytest
 
 from scripts.blind_sme_kit import export_blind_sme_kit
 from scripts.convert_inspect_eval_traces import (
+    BlindConvertConfig,
     build_judge_prompt_text,
     convert_manifest_to_blind_candidates,
     load_rubric_prompt,
@@ -137,11 +138,13 @@ def test_convert_manifest_is_blind_and_ignores_grader_scores(tmp_path: Path) -> 
 
     with pytest.raises(ValueError, match="outside out_jsonl"):
         convert_manifest_to_blind_candidates(
-            manifest_path=m_a,
-            source_root=src_root,
-            out_jsonl=out_a,
-            sealed_provenance_out=out_a.with_name("bad_prov.json"),
-            max_cases=8,
+            BlindConvertConfig(
+                manifest_path=m_a,
+                source_root=src_root,
+                out_jsonl=out_a,
+                sealed_provenance_out=out_a.with_name("bad_prov.json"),
+                max_cases=8,
+            )
         )
 
     ob_path = src_root / "obligations.json"
@@ -158,20 +161,24 @@ def test_convert_manifest_is_blind_and_ignores_grader_scores(tmp_path: Path) -> 
         encoding="utf-8",
     )
     res_a = convert_manifest_to_blind_candidates(
-        manifest_path=m_a,
-        source_root=src_root,
-        out_jsonl=out_a,
-        sealed_provenance_out=prov_a,
-        max_cases=8,
-        workflow_obligations_json=ob_path,
+        BlindConvertConfig(
+            manifest_path=m_a,
+            source_root=src_root,
+            out_jsonl=out_a,
+            sealed_provenance_out=prov_a,
+            max_cases=8,
+            workflow_obligations_json=ob_path,
+        )
     )
     convert_manifest_to_blind_candidates(
-        manifest_path=m_b,
-        source_root=src_root,
-        out_jsonl=out_b,
-        sealed_provenance_out=prov_b,
-        max_cases=8,
-        workflow_obligations_json=ob_path,
+        BlindConvertConfig(
+            manifest_path=m_b,
+            source_root=src_root,
+            out_jsonl=out_b,
+            sealed_provenance_out=prov_b,
+            max_cases=8,
+            workflow_obligations_json=ob_path,
+        )
     )
     rows_a = [json.loads(ln) for ln in out_a.read_text(encoding="utf-8").splitlines() if ln.strip()]
     rows_b = [json.loads(ln) for ln in out_b.read_text(encoding="utf-8").splitlines() if ln.strip()]

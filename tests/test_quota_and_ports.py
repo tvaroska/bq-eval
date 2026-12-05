@@ -1,4 +1,4 @@
-"""`EvalBackend` / `WarehouseEvalBackend` Ports, spend mapping, and `SQLTraceEvalSummary` status validators (`A-18`)."""
+"""`EvalBackend` / `WarehouseEvalBackend` Ports, spend mapping, and `SQLTraceEvalSummary` status validators."""
 
 from __future__ import annotations
 
@@ -14,16 +14,19 @@ from bq_eval.core.contract.otel import (
     OTelGenAISpanRecord,
 )
 from bq_eval.core.contract.results import ConfusionMatrix, SQLTraceEvalSummary
-from bq_eval.core.engine.cost import compute_span_burndown_tokens, is_span_long_context_cliff
+from bq_eval.core.engine.cost import _is_span_long_context_cliff, compute_span_burndown_tokens
 from bq_eval.core.engine.ports import (
-    BigQueryEvalBackend,
     EvalBackend,
+    HourlyBurndownBackend,
     QueryRunner,
+    SummaryKey,
+    TraceEvalOptions,
     WarehouseEvalBackend,
-    mapping_to_summary,
 )
-from bq_eval.demo.bundles import build_golden_4app_bundle
+from bq_eval.core.engine.summary_rows import mapping_to_summary
+from bq_eval.demo.bundles import build_golden_4app_bundle, build_retail_2app_bundle
 from bq_eval.demo.pipeline import _evaluate_bundle, run_showcase_pipeline
+from bq_eval.deploy.engine.bq_client import BigQueryEvalBackend
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
 from bq_eval.runner.engine.eval_adapter import OfflineEvalBackend
 from bq_eval.runner.engine.loader import OfflineSqlRunner
@@ -103,9 +106,11 @@ def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
 
     local_res = local_backend.evaluate_traces(
         spans=spans,
-        judge_outcomes=outcomes,
-        sme_confusion={"port-app": cm},
-        judge_cost_per_call_usd=judge_cost,
+        options=TraceEvalOptions(
+            judge_outcomes=outcomes,
+            sme_confusion={"port-app": cm},
+            judge_cost_per_call_usd=judge_cost,
+        ),
     )
 
     with open_runner_for_spans(spans) as runner:
@@ -149,9 +154,11 @@ def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
         local_hourly = hourly_burndown_rows(local_backend, spans)
         cloud_hourly = hourly_burndown_rows(cloud_backend, spans)
 
-    assert sorted(local_res) == sorted(cloud_res) == ["port-app", "unjudged-app"]
-    for app_id in ("port-app", "unjudged-app"):
-        loc, cld = local_res[app_id], cloud_res[app_id]
+    assert (
+        sorted(local_res) == sorted(cloud_res) == [("local", "port-app"), ("local", "unjudged-app")]
+    )
+    for key in (("local", "port-app"), ("local", "unjudged-app")):
+        loc, cld = local_res[key], cloud_res[key]
         assert loc.calibration_status == cld.calibration_status
         assert loc.total_traces == cld.total_traces
         assert loc.rule0_pass_rate == pytest.approx(cld.rule0_pass_rate, abs=1e-12)
@@ -177,8 +184,6 @@ def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
         )
         assert loc_h.total_cost_usd == pytest.approx(cld_h.total_cost_usd, abs=1e-12)
 
-    sql = cloud_backend.build_judge_sql(rubric_id="groundedness_4pt_v1", canary_sample_pct=5)
-    assert "`demo-proj.agent_eval.v_trace_sql_evaluation`" in sql
     with pytest.raises(ValueError, match="Invalid project_id"):
         BigQueryEvalBackend(project_id="bad; DROP TABLE")
 
@@ -192,7 +197,7 @@ def test_pipeline_accepts_injected_eval_backend() -> None:
 
 @pytest.mark.sql_runner
 def test_bigquery_adapter_maps_all_spend_buckets() -> None:
-    """`BigQueryEvalBackend` maps all spend buckets, rejects NULL rates, and maps all 27 burndown fields (`A-7`, `A-8`)."""
+    """`BigQueryEvalBackend` maps all spend buckets, rejects NULL rates, and maps all 27 burndown fields."""
     summary_row: dict[str, object] = {
         "apphub_application_id": "spend-app",
         "rubric_id": "groundedness_4pt_v1",
@@ -248,7 +253,7 @@ def test_bigquery_adapter_maps_all_spend_buckets() -> None:
         project_id="demo-proj",
         query_runner=lambda sql: [hourly_row] if "burndown" in sql else [summary_row],
     )
-    summary = backend.read_summaries()["spend-app"]
+    summary = backend.read_summaries()[("local", "spend-app")]
     bucket_sum = (
         summary.production_inference_usd
         + summary.conflict_escalation_usd
@@ -267,23 +272,18 @@ def test_bigquery_adapter_maps_all_spend_buckets() -> None:
     with pytest.raises(ValueError, match="rule0_pass_rate"):
         bad_backend.read_summaries()
 
-    class _CustomWarehouse:
-        project_id = "demo-proj"
-        dataset_id = "agent_eval"
-
-        def run_query(self, sql: str) -> Sequence[Mapping[str, object]]:
-            assert "v_capacity_hourly_burndown_export" in sql
+    class _CustomHourlyBackend:
+        def read_hourly_burndown(
+            self,
+            spans: Sequence[OTelGenAISpanRecord] = (),
+            *,
+            prefer_staged: bool = False,
+        ) -> Sequence[Mapping[str, object]]:
+            _ = (spans, prefer_staged)
             return [hourly_row]
 
-        def read_summaries(self, *, rubric_id: str = "groundedness_4pt_v1") -> dict[str, object]:
-            _ = rubric_id
-            return {}
-
-        def build_judge_sql(self, **kwargs: object) -> str:
-            _ = kwargs
-            return ""
-
-    rows = hourly_burndown_rows(_CustomWarehouse())  # type: ignore[arg-type]
+    assert isinstance(_CustomHourlyBackend(), HourlyBurndownBackend)
+    rows = hourly_burndown_rows(_CustomHourlyBackend())
     assert len(rows) == 1
     assert rows[0].serving_traffic_type == "PRIORITY"
     assert rows[0].http_429_count == 2
@@ -302,7 +302,7 @@ def test_bigquery_adapter_maps_all_spend_buckets() -> None:
         input_tokens=250_000,
         output_tokens=1_000,
     )
-    assert is_span_long_context_cliff(claude_span) is False
+    assert _is_span_long_context_cliff(claude_span) is False
     assert compute_span_burndown_tokens(claude_span) == pytest.approx(255_000.0, abs=1e-12)
     sq_hourly = eval_hourly_burndown([claude_span])
     assert sq_hourly[0].long_context_cliff_spans == 0
@@ -311,7 +311,7 @@ def test_bigquery_adapter_maps_all_spend_buckets() -> None:
 
 @pytest.mark.unit
 def test_summary_contract_rejects_calibrated_without_rate() -> None:
-    """`A-18`: `SQLTraceEvalSummary` enforces status/rate/`NULL` invariants across all 5 statuses."""
+    """`SQLTraceEvalSummary` enforces status/rate/`NULL` invariants across all 5 statuses."""
     base_kwargs: dict[str, object] = {
         "apphub_application_id": "val-app",
         "rubric_id": "groundedness_4pt_v1",
@@ -409,7 +409,7 @@ def test_summary_contract_rejects_calibrated_without_rate() -> None:
 
 @pytest.mark.sql_runner
 def test_null_count_raises() -> None:
-    """`A-29`: Null trace/judged counts raise, `CALIBRATED` rejects empty `gwet_ac2` & `RL-1 < 100`, and no cross-rubric fallback."""
+    """Null trace/judged counts raise, `CALIBRATED` rejects empty `gwet_ac2` & `RL-1 < 100`, and no cross-rubric fallback."""
     from bq_eval.runner.engine.eval_adapter import _select_summaries_for_rubric
 
     valid_unjudged_row: dict[str, object] = {
@@ -460,7 +460,7 @@ def test_null_count_raises() -> None:
     )
 
     scored = mapping_to_summary({**cal_row, "gwet_ac2": 0.86})
-    unjudged = mapping_to_summary(valid_unjudged_row)
+    unjudged = mapping_to_summary({**valid_unjudged_row, "apphub_application_id": "idle-app"})
     selected = _select_summaries_for_rubric(
         {
             ("strict-app", "groundedness_4pt_v1"): scored,
@@ -468,8 +468,8 @@ def test_null_count_raises() -> None:
         },
         "escalation_policy_4pt_v1",
     )
-    assert "strict-app" not in selected
-    assert selected["idle-app"].rubric_id == "escalation_policy_4pt_v1"
+    assert ("local", "strict-app") not in selected
+    assert selected[("local", "idle-app")].rubric_id == "escalation_policy_4pt_v1"
 
     bundle = build_golden_4app_bundle()
     unjudged_bundle = bundle.model_copy(
@@ -477,3 +477,150 @@ def test_null_count_raises() -> None:
     )
     artifacts = _evaluate_bundle(unjudged_bundle)
     assert artifacts.gwet_ac2 is None
+
+
+@pytest.mark.unit
+def test_demo_and_capacity_export_accept_minimal_fake_ports() -> None:
+    """Both `_evaluate_bundle` and `hourly_burndown_rows` work with minimal Port-only fakes."""
+    bundle = build_retail_2app_bundle()
+    summary = SQLTraceEvalSummary(
+        source_region="local",
+        apphub_application_id="order-support-agent",
+        rubric_id=bundle.rubric_id,
+        total_traces=10,
+        production_traces=10,
+        rule0_pass_rate=1.0,
+        tool_success_rate=1.0,
+        p95_latency_ms=400.0,
+        avg_cache_hit_ratio=0.5,
+        total_weighted_burndown_tokens=10_000.0,
+        judged_samples=0,
+        calibration_status="UNJUDGED",
+        raw_judge_pass_rate=None,
+        calibrated_pass_rate=None,
+        calibrated_ci_95_lower=None,
+        calibrated_ci_95_upper=None,
+        production_inference_usd=1.0,
+        conflict_escalation_usd=0.0,
+        agent_gym_eval_usd=0.0,
+        autorater_judge_usd=0.0,
+        total_spend_usd=1.0,
+        cost_per_verified_outcome_usd=None,
+    )
+    hourly_row: dict[str, object] = {
+        "source_region": "local",
+        "usage_hour": "2026-11-22T12:00:00Z",
+        "timestamp": "2026-11-22T12:00:00Z",
+        "apphub_application_id": "order-support-agent",
+        "tenant": "order-support-agent",
+        "model_name": "gemini-3.8-flash",
+        "model": "gemini-3.8-flash",
+        "finops_traffic_type": "production_inference",
+        "serving_traffic_type": "STANDARD",
+        "distinct_traces": 10,
+        "span_count": 10,
+        "input_tokens": 8_000,
+        "cached_input_tokens": 2_000,
+        "cached_tokens": 2_000,
+        "uncached_input_tokens": 6_000,
+        "output_tokens": 500,
+        "thinking_tokens": 0,
+        "thoughts_tokens": 0,
+        "long_context_cliff_spans": 0,
+        "weighted_burndown_tokens": 10_000.0,
+        "precomputed_weighted_burndown_tokens": 10_000.0,
+        "total_cost_usd": 1.0,
+    }
+
+    class _FakeEvalPort:
+        def evaluate_traces(
+            self,
+            spans: Sequence[OTelGenAISpanRecord],
+            *,
+            options: TraceEvalOptions | None = None,
+        ) -> dict[SummaryKey, SQLTraceEvalSummary]:
+            _ = (spans, options)
+            return {("local", "order-support-agent"): summary}
+
+        def evaluate_traces_and_burndown(
+            self,
+            spans: Sequence[OTelGenAISpanRecord],
+            *,
+            options: TraceEvalOptions | None = None,
+        ) -> tuple[dict[SummaryKey, SQLTraceEvalSummary], Sequence[Mapping[str, object]]]:
+            _ = (spans, options)
+            return {("local", "order-support-agent"): summary}, [hourly_row]
+
+        def read_hourly_burndown(
+            self,
+            spans: Sequence[OTelGenAISpanRecord] = (),
+            *,
+            prefer_staged: bool = False,
+        ) -> Sequence[Mapping[str, object]]:
+            _ = (spans, prefer_staged)
+            return [hourly_row]
+
+    class _FakeHourlyPort:
+        def __init__(self) -> None:
+            self.seen_prefer_staged: list[bool] = []
+
+        def read_hourly_burndown(
+            self,
+            spans: Sequence[OTelGenAISpanRecord] = (),
+            *,
+            prefer_staged: bool = False,
+        ) -> Sequence[Mapping[str, object]]:
+            _ = spans
+            self.seen_prefer_staged.append(prefer_staged)
+            return [hourly_row]
+
+    fake_eval = _FakeEvalPort()
+    assert isinstance(fake_eval, EvalBackend)
+    artifacts = _evaluate_bundle(bundle, backend=fake_eval)
+    assert list(artifacts.summaries) == ["order-support-agent"]
+    assert artifacts.summaries["order-support-agent"].total_traces == 10
+
+    fake_hourly = _FakeHourlyPort()
+    assert isinstance(fake_hourly, HourlyBurndownBackend)
+    parsed = hourly_burndown_rows(fake_hourly, prefer_staged=True)
+    assert fake_hourly.seen_prefer_staged == [True]
+    assert len(parsed) == 1
+    assert parsed[0].apphub_application_id == "order-support-agent"
+
+
+@pytest.mark.unit
+def test_summary_key_shape_identical_for_single_and_two_region_shared_app() -> None:
+    """Single-region and two-region shared-app summaries always return `(region, app_id)` keys."""
+    base_row: dict[str, object] = {
+        "apphub_application_id": "shared-app",
+        "rubric_id": "groundedness_4pt_v1",
+        "total_traces": 10,
+        "production_traces": 10,
+        "rule0_pass_rate": 1.0,
+        "tool_success_rate": 1.0,
+        "p95_latency_ms": 300.0,
+        "avg_cache_hit_ratio": 0.1,
+        "total_weighted_burndown_tokens": 5_000.0,
+        "judged_samples": 0,
+        "calibration_status": "UNJUDGED",
+        "production_inference_usd": 1.0,
+        "conflict_escalation_usd": 0.0,
+        "agent_gym_eval_usd": 0.0,
+        "autorater_judge_usd": 0.0,
+        "total_spend_usd": 1.0,
+    }
+    us_row = {**base_row, "source_region": "us-central1"}
+    eu_row = {**base_row, "source_region": "europe-west1", "total_traces": 20}
+
+    single = BigQueryEvalBackend(
+        project_id="demo-proj", query_runner=lambda _: [us_row]
+    ).read_summaries()
+    multi = BigQueryEvalBackend(
+        project_id="demo-proj", query_runner=lambda _: [us_row, eu_row]
+    ).read_summaries()
+
+    assert set(single) == {("us-central1", "shared-app")}
+    assert set(multi) == {("us-central1", "shared-app"), ("europe-west1", "shared-app")}
+    assert all(isinstance(k, tuple) and len(k) == 2 for k in (*single, *multi))
+    assert single[("us-central1", "shared-app")].total_traces == 10
+    assert multi[("europe-west1", "shared-app")].total_traces == 20

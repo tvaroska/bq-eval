@@ -136,7 +136,7 @@ def _render_tab_panel(tab: TabView, *, is_active: bool) -> str:
     )
 
 
-def render_page_view_html(view: PageView) -> str:
+def _render_page_view_html(view: PageView) -> str:
     """Serialize a `PageView` into a self-contained GM3 Light HTML document."""
     template = (ASSETS_DIR / "workbench.html").read_text(encoding="utf-8")
     stylesheet = (ASSETS_DIR / "workbench.css").read_text(encoding="utf-8")
@@ -198,7 +198,7 @@ def render_html_scorecard(
 ) -> str:
     """Build and render the GM3 Light HTML workbench from `ShowcaseRunArtifacts`."""
     page_view = build_showcase_page_view(artifacts, live_api=live_api)
-    return render_page_view_html(page_view)
+    return _render_page_view_html(page_view)
 
 
 def write_html_scorecard(artifacts: ShowcaseRunArtifacts, output_path: Path) -> Path:

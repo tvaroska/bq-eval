@@ -63,7 +63,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.outco
     SELECT
       pt.*,
       r.business_unit,
-      ROW_NUMBER() OVER (PARTITION BY pt.trace_id ORDER BY gc_r.effective_from DESC, r.effective_from DESC) AS tr_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY pt.trace_id
+        ORDER BY gc_r.effective_from DESC, r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.service_name, '') ASC
+      ) AS tr_rn
     FROM per_trace AS pt
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS gc_r
       ON pt.has_gw_caller AND pt.g_capp IS NOT NULL AND gc_r.app_id = pt.g_capp
@@ -191,7 +194,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.outco
     SELECT
       a.*,
       r.business_unit AS owner_business_unit,
-      ROW_NUMBER() OVER (PARTITION BY a.outcome_id ORDER BY r.effective_from DESC) AS ob_rn,
+      ROW_NUMBER() OVER (
+        PARTITION BY a.outcome_id
+        ORDER BY r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.service_name, '') ASC
+      ) AS ob_rn,
       -- Same short-code rule as `events_base`: the status, owner and parent of an outcome are strings a writer sent.
       REGEXP_CONTAINS(a.outcome_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(a.outcome_status) > 64 AS bad_outcome_status,
       REGEXP_CONTAINS(a.outcome_owner, r'[^A-Za-z0-9_.:-]') OR LENGTH(a.outcome_owner) > 64 AS bad_outcome_owner,

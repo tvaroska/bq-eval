@@ -1,4 +1,4 @@
-"""Content-addressed pure-JSON and SQLite disk cache for `OfflineSqlRunner` (`T-23`)."""
+"""Content-addressed pure-JSON and SQLite disk cache for `OfflineSqlRunner`."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ NESTED_TIMESTAMP_PATHS: frozenset[tuple[str, ...]] = frozenset({("events", "time
 
 
 @dataclass(frozen=True)
-class DiskTemplateMetadata:
+class _DiskTemplateMetadata:
     """Pure-JSON metadata paired with a cached SQLite warehouse template file."""
 
     db_path: Path
@@ -75,31 +75,58 @@ class DiskTemplateMetadata:
     registry_fingerprint: str
 
 
-def runner_engine_fingerprint() -> str:
-    """Return a deterministic SHA-256 over runner engine modules, the SQL renderer and `sqlglot` version."""
-    if _ENGINE_FP_CACHE:
-        return _ENGINE_FP_CACHE[0]
-    engine_dir = Path(__file__).resolve().parent
+def _engine_fingerprint_sources(pkg_root: Path) -> tuple[Path, ...]:
+    """Return every source file under `bq_eval/` that affects rendered SQL, order, execution, or validation."""
+    core_contract = pkg_root / "core" / "contract"
+    core_engine = pkg_root / "core" / "engine"
+    runner_engine = pkg_root / "runner" / "engine"
+    explicit = (
+        pkg_root / "__init__.py",
+        core_contract / "deploy_settings.py",
+        core_contract / "handoff.py",
+        core_contract / "sql_manifest.py",
+        core_engine / "handoff_schema.py",
+        core_engine / "jcs.py",
+        core_engine / "manifest_validator.py",
+        core_engine / "resources.py",
+        core_engine / "sql_eval.py",
+        core_engine / "sql_read_set.py",
+        core_engine / "sql_render.py",
+        core_engine / "sql_text.py",
+        pkg_root / "runner" / "contract" / "spec.py",
+    )
+    return (*explicit, *sorted(runner_engine.glob("*.py")))
+
+
+def _compute_runner_engine_fingerprint(pkg_root: Path | None = None) -> str:
+    """Compute a 24-char SHA-256 over runner modules, renderer/manifest/settings sources, and `sqlglot`.
+
+    Takes an optional `pkg_root` (defaults to the installed `bq_eval` package root) so tests can
+    verify cache invalidation against mutated copies. Raises `OSError` if a required source is missing.
+    """
+    resolved_root = pkg_root if pkg_root is not None else Path(__file__).resolve().parents[2]
     h = hashlib.sha256()
     h.update(_CACHE_SCHEMA_VERSION.encode("utf-8"))
     h.update(b"\0")
     h.update(str(getattr(sqlglot, "__version__", "unknown")).encode("utf-8"))
-    # The renderer decides the text the runner registers, so a change there must drop the caches too.
-    core_engine_dir = engine_dir.parents[1] / "core" / "engine"
-    renderer_sources = [
-        core_engine_dir / name for name in ("sql_eval.py", "sql_render.py", "sql_text.py")
-    ]
-    for py_path in (*sorted(engine_dir.glob("*.py")), *renderer_sources):
+    for py_path in _engine_fingerprint_sources(resolved_root):
         h.update(b"\0")
-        h.update(py_path.name.encode("utf-8"))
+        h.update(py_path.relative_to(resolved_root).as_posix().encode("utf-8"))
         h.update(b"\0")
         h.update(py_path.read_bytes())
-    fp = h.hexdigest()[:24]
+    return h.hexdigest()[:24]
+
+
+def _runner_engine_fingerprint() -> str:
+    """Return a cached deterministic SHA-256 over runner, renderer, manifest, settings, and `sqlglot`."""
+    if _ENGINE_FP_CACHE:
+        return _ENGINE_FP_CACHE[0]
+    fp = _compute_runner_engine_fingerprint()
     _ENGINE_FP_CACHE.append(fp)
     return fp
 
 
-def resolve_cache_dir() -> Path | None:
+def _resolve_cache_dir() -> Path | None:
     """Resolve the writable runner cache directory, or `None` if explicitly disabled."""
     raw = os.environ.get("BQ_EVAL_RUNNER_CACHE_DIR")
     if raw is not None:
@@ -131,7 +158,7 @@ def _stage_cache_path(
     sql: str,
 ) -> Path:
     key = hashlib.sha256(
-        f"{runner_engine_fingerprint()}\0{registry_fp}\0{default_dataset or ''}\0{sql}".encode()
+        f"{_runner_engine_fingerprint()}\0{registry_fp}\0{default_dataset or ''}\0{sql}".encode()
     ).hexdigest()[:32]
     return cache_dir / "stages" / f"{key}.json"
 
@@ -166,7 +193,7 @@ def load_staged_query(
     sql: str,
 ) -> tuple[tuple[PreparedStage, ...], str] | None:
     """Load transpiled SQLite stages and root query from pure-JSON disk cache."""
-    cache_dir = resolve_cache_dir()
+    cache_dir = _resolve_cache_dir()
     if cache_dir is None:
         return None
     path = _stage_cache_path(cache_dir, registry_fp, default_dataset, sql)
@@ -186,7 +213,7 @@ def save_staged_query(
     sqlite_sql: str,
 ) -> None:
     """Persist transpiled SQLite stages and root query as atomic pure JSON."""
-    cache_dir = resolve_cache_dir()
+    cache_dir = _resolve_cache_dir()
     if cache_dir is None:
         return
     path = _stage_cache_path(cache_dir, registry_fp, default_dataset, sql)
@@ -210,7 +237,7 @@ def compute_sql_tree_fingerprint(
 ) -> str:
     """Hash engine version, ordered SQL sources, and template parameters."""
     h = hashlib.sha256()
-    h.update(runner_engine_fingerprint().encode("utf-8"))
+    h.update(_runner_engine_fingerprint().encode("utf-8"))
     for k, v in sorted(params.items()):
         h.update(b"\0")
         h.update(f"{k}={v}".encode())
@@ -222,9 +249,9 @@ def compute_sql_tree_fingerprint(
     return h.hexdigest()[:32]
 
 
-def load_warehouse_template_disk(template_fp: str) -> DiskTemplateMetadata | None:
+def load_warehouse_template_disk(template_fp: str) -> _DiskTemplateMetadata | None:
     """Load pre-seeded SQLite template metadata if both `.sqlite` and `.json` exist."""
-    cache_dir = resolve_cache_dir()
+    cache_dir = _resolve_cache_dir()
     if cache_dir is None:
         return None
     base = cache_dir / "templates" / template_fp
@@ -247,7 +274,7 @@ def load_warehouse_template_disk(template_fp: str) -> DiskTemplateMetadata | Non
             return None
         table_columns = {str(k): tuple(str(c) for c in v) for k, v in tc_raw.items()}
         ddl_table_columns = {str(k): tuple(str(c) for c in v) for k, v in dtc_raw.items()}
-        return DiskTemplateMetadata(
+        return _DiskTemplateMetadata(
             db_path=db_path,
             table_columns=table_columns,
             ddl_table_columns=ddl_table_columns,
@@ -265,7 +292,7 @@ def save_warehouse_template_disk(
     registry_fingerprint: str,
 ) -> None:
     """Atomically save a pre-seeded SQLite template DB and pure-JSON column metadata."""
-    cache_dir = resolve_cache_dir()
+    cache_dir = _resolve_cache_dir()
     if cache_dir is None:
         return
     base = cache_dir / "templates" / template_fp
@@ -295,3 +322,52 @@ def save_warehouse_template_disk(
         separators=(",", ":"),
     )
     _atomic_write_text(meta_path, payload)
+
+
+def compute_manifest_validation_fingerprint(sql_dir: Path) -> str:
+    """Hash engine/validator sources plus every `.sql`, `.tpl`, and outward schema JSON under `sql_dir`.
+
+    Takes `sql_dir`. Returns a 32-char SHA-256 hex digest covering every input that
+    `validate_manifest_invariants` inspects. Raises `OSError` if a discovered file cannot be read.
+    """
+    h = hashlib.sha256()
+    h.update(_runner_engine_fingerprint().encode("utf-8"))
+    outward_dir = sql_dir / "gold" / "schema" / "outward"
+    files = sorted(
+        {
+            *sql_dir.rglob("*.sql"),
+            *sql_dir.rglob("*.tpl"),
+            *(outward_dir.glob("*.json") if outward_dir.is_dir() else ()),
+        },
+        key=lambda p: p.relative_to(sql_dir).as_posix(),
+    )
+    for path in files:
+        h.update(b"\0")
+        h.update(path.relative_to(sql_dir).as_posix().encode("utf-8"))
+        h.update(b"\0")
+        h.update(path.read_bytes())
+    return h.hexdigest()[:32]
+
+
+def is_manifest_validation_cached(manifest_fp: str) -> bool:
+    """Return True if `manifest_fp` has a recorded pass marker in the runner disk cache."""
+    cache_dir = _resolve_cache_dir()
+    if cache_dir is None:
+        return False
+    marker = cache_dir / "manifest" / f"{manifest_fp}.json"
+    try:
+        if not marker.is_file():
+            return False
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and data.get("ok") is True
+    except (OSError, ValueError):
+        return False
+
+
+def save_manifest_validation_cached(manifest_fp: str) -> None:
+    """Persist a pass marker for `manifest_fp` in the runner disk cache (never called on failure)."""
+    cache_dir = _resolve_cache_dir()
+    if cache_dir is None:
+        return
+    marker = cache_dir / "manifest" / f"{manifest_fp}.json"
+    _atomic_write_text(marker, '{"ok":true}')

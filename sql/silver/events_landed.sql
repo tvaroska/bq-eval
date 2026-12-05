@@ -12,21 +12,21 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       event_id, event_time, event_type, source_system, trace_id, span_id, response_id, outcome_id,
       conversation_id, action_id, nudge_id, control_id, control_layer, control_action, action_args,
       approved_expires_at, user_id, tenant_id, actor_id, payload_json
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_sor`
+    FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_SOR_DATASET}.workflow_events_sor`
     WHERE event_time >= from_time AND event_time < to_time
     UNION ALL
     SELECT 'platform' AS source_class, FALSE AS is_authoritative,
       event_id, event_time, event_type, source_system, trace_id, span_id, response_id, outcome_id,
       conversation_id, action_id, nudge_id, control_id, control_layer, control_action, action_args,
       approved_expires_at, user_id, tenant_id, actor_id, payload_json
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_platform`
+    FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_PLATFORM_DATASET}.workflow_events_platform`
     WHERE event_time >= from_time AND event_time < to_time
     UNION ALL
     SELECT 'application' AS source_class, FALSE AS is_authoritative,
       event_id, event_time, event_type, source_system, trace_id, span_id, response_id, outcome_id,
       conversation_id, action_id, nudge_id, control_id, control_layer, control_action, action_args,
       approved_expires_at, user_id, tenant_id, actor_id, payload_json
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_app`
+    FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_APP_DATASET}.workflow_events_app`
     WHERE event_time >= from_time AND event_time < to_time
   )
   SELECT
@@ -107,7 +107,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       FROM (
         SELECT
           trace_id, span_id, receive_time, end_time, attributes, resource, events,
-          ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY receive_time DESC, end_time DESC) AS span_rn
+          ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY receive_time DESC, end_time DESC, COALESCE(TO_JSON_STRING(attributes), '') DESC) AS span_rn
         FROM `${PROJECT_ID}.${TRACES_DATASET_ID}._AllSpans`
         WHERE start_time >= TIMESTAMP_SUB(from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
           AND start_time < TIMESTAMP_ADD(to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
@@ -137,7 +137,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.event
       FROM (
         SELECT
           trace_id, span_id, receive_time, end_time, attributes, resource, events,
-          ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY receive_time DESC, end_time DESC) AS span_rn
+          ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY receive_time DESC, end_time DESC, COALESCE(TO_JSON_STRING(attributes), '') DESC) AS span_rn
         FROM `${PROJECT_ID}.${PLATFORM_TRACES_DATASET_ID}.${PLATFORM_TRACES_TABLE_ID}`
         WHERE start_time >= TIMESTAMP_SUB(from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
           AND start_time < TIMESTAMP_ADD(to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)

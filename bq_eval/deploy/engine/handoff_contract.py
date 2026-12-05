@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import (
     HANDOFF_SCHEMA_TABLES,
     HANDOFF_WATERMARK_COLUMN,
@@ -17,12 +15,16 @@ from bq_eval.core.contract.handoff import (
 from bq_eval.core.contract.sql_manifest import (
     OUTWARD_CONTRACT_VIEWS as OUTWARD_CONTRACT_VIEWS,
 )
-from bq_eval.core.engine.handoff_schema import load_handoff_schemas, validate_schema_column
+from bq_eval.core.engine.handoff_schema import load_handoff_schemas
 from bq_eval.core.engine.manifest_validator import (
     validate_manifest_invariants as validate_manifest_invariants,
 )
-from bq_eval.core.engine.sql_text import split_top_level_commas
-from bq_eval.deploy.engine.silver_deploy import extract_top_level_select_aliases
+from bq_eval.core.engine.sql_text import (
+    extract_balanced_parens,
+    extract_top_level_select_aliases,
+    split_top_level_commas,
+    strip_sql_comments_and_literals,
+)
 
 _CREATE_TABLE_RE = re.compile(
     r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_.-]+)`?\s*\("
@@ -35,40 +37,9 @@ _INSERT_HEAD_RE = re.compile(
     r"(?is)\bINSERT\s+INTO\s+`?([a-zA-Z0-9_.-]+)`?\s*(?:\(([^)]+)\)\s*)?((?:WITH\b[\s\S]*?)?SELECT\b[\s\S]*?);"
 )
 _CREATE_MODEL_RE = re.compile(r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?MODEL\b")
-_FORBIDDEN_HUB_EVAL_RESULTS_RE = re.compile(r"\bEVAL_RESULTS\b")
-_FORBIDDEN_HUB_SME_LABELS_RE = re.compile(r"\bSME_LABELS\b")
-_FORBIDDEN_HUB_BQ_JOBS_RE = re.compile(r"\bBQ_QUERY_JOBS\b")
-
-_OUTWARD_VIEWS_BY_MODE: dict[str, tuple[str, ...]] = {
-    "gold": OUTWARD_CONTRACT_VIEWS,
-    "regional-eval": ("v_optimizer_gold_export", "v_gold_worm_snapshot_candidates"),
-    "gold-hub": (
-        "v_capacity_hourly_burndown_export",
-        "v_staged_capacity_hourly_burndown_export",
-        "v_app_risk_governance",
-        "v_lob_model_lifecycle_export",
-    ),
-}
 
 
-def _extract_balanced_parens(text: str, open_idx: int) -> str | None:
-    depth = 0
-    in_sq = False
-    for idx in range(open_idx, len(text)):
-        ch = text[idx]
-        if ch == "'" and (idx == 0 or text[idx - 1] != "\\"):
-            in_sq = not in_sq
-        elif not in_sq:
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    return text[open_idx + 1 : idx]
-    return None
-
-
-def parse_create_table_columns(
+def _parse_create_table_columns(
     stmt: str,
 ) -> tuple[str, tuple[tuple[str, str, str], ...]] | None:
     """Parse `CREATE TABLE ... (col TYPE [NOT NULL], ...)` into `(table_short, ((name, type, mode), ...))`."""
@@ -76,7 +47,7 @@ def parse_create_table_columns(
     if match is None:
         return None
     table_short = match.group(1).rsplit(".", 1)[-1]
-    col_block = _extract_balanced_parens(stmt.strip(), match.end() - 1)
+    col_block = extract_balanced_parens(stmt.strip(), match.end() - 1)
     if col_block is None:
         return None
     parsed: list[tuple[str, str, str]] = []
@@ -95,16 +66,9 @@ def parse_create_table_columns(
     return table_short, tuple(parsed)
 
 
-_COMMENT_OR_LITERAL_RE = re.compile(r"--[^\n]*|/\*[\s\S]*?\*/|'(?:\\.|[^'])*'")
-
-
-def _strip_single_quoted_literals(sql: str) -> str:
-    return _COMMENT_OR_LITERAL_RE.sub(lambda m: "''" if m.group(0).startswith("'") else " ", sql)
-
-
-def parse_insert_statements(stmt: str) -> list[tuple[str, list[str], list[str]]]:
+def _parse_insert_statements(stmt: str) -> list[tuple[str, list[str], list[str]]]:
     """Return `(table_short, target_cols, select_aliases)` for every `INSERT INTO ... SELECT` in `stmt`."""
-    masked = _strip_single_quoted_literals(stmt)
+    masked = strip_sql_comments_and_literals(stmt)
     found: list[tuple[str, list[str], list[str]]] = []
     for match in _INSERT_HEAD_RE.finditer(masked):
         table_short = match.group(1).rsplit(".", 1)[-1]
@@ -133,7 +97,7 @@ def _check_ddl_against_schemas(
                     f"update sql/gold/schema/{altered}.json and gold/shared/handoff_ddl.sql together"
                 )
             continue
-        parsed = parse_create_table_columns(stmt)
+        parsed = _parse_create_table_columns(stmt)
         if parsed is None:
             continue
         tname, actual_cols = parsed
@@ -185,7 +149,7 @@ def _check_writers_and_views(
     written: set[str] = set()
     verdicts_view_checked = False
     for label, stmt in gold_stmts:
-        for tname, target_cols, select_cols in parse_insert_statements(stmt):
+        for tname, target_cols, select_cols in _parse_insert_statements(stmt):
             if tname not in schemas:
                 continue
             written.add(tname)
@@ -249,79 +213,14 @@ def validate_handoff_contracts(
     return total_cols, errs
 
 
-def load_outward_view_schemas(
-    sql_dir: Path,
-) -> tuple[dict[str, tuple[HandoffColumnSpec, ...]], list[str]]:
-    """Load and validate all `sql/gold/schema/outward/*.json` outward contract files."""
-    outward_dir = sql_dir / "gold" / "schema" / "outward"
-    if not outward_dir.is_dir():
-        return {}, [f"Missing outward view contract directory: {outward_dir}"]
-    actual = {p.stem for p in outward_dir.glob("*.json")}
-    expected = set(OUTWARD_CONTRACT_VIEWS)
-    errs: list[str] = []
-    if actual != expected:
-        errs.append(
-            f"sql/gold/schema/outward/ mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
-        )
-    schemas: dict[str, tuple[HandoffColumnSpec, ...]] = {}
-    for vname in OUTWARD_CONTRACT_VIEWS:
-        path = outward_dir / f"{vname}.json"
-        if not path.is_file():
-            continue
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, list) or not raw:
-            errs.append(f"sql/gold/schema/outward/{vname}.json must be a non-empty JSON list")
-            continue
-        specs: list[HandoffColumnSpec] = []
-        seen: set[str] = set()
-        for item in raw:
-            spec, col_errs = validate_schema_column(vname, item, seen)
-            errs.extend(col_errs)
-            if spec is not None:
-                specs.append(spec)
-        schemas[vname] = tuple(specs)
-    return schemas, errs
-
-
-def validate_outward_view_contracts(
-    sql_dir: Path,
-    gold_stmts: Sequence[tuple[str, str]],
-    *,
-    mode: str,
-) -> tuple[int, list[str]]:
-    """Verify exact projection-column parity for versioned outward views against JSON contracts."""
-    schemas, errs = load_outward_view_schemas(sql_dir)
-    total_cols = sum(len(cols) for cols in schemas.values())
-    if not schemas:
-        return total_cols, errs
-    found_views: dict[str, tuple[str, list[str]]] = {}
-    for label, stmt in gold_stmts:
-        vm = _VIEW_NAME_RE.match(stmt)
-        if vm is None:
-            continue
-        vshort = vm.group(1).rsplit(".", 1)[-1].lower()
-        if vshort in schemas:
-            found_views[vshort] = (label, extract_top_level_select_aliases(stmt))
-    required = _OUTWARD_VIEWS_BY_MODE.get(mode, ())
-    for vname in required:
-        if vname not in found_views:
-            errs.append(f"Mode {mode!r} missing required outward contract view `{vname}`")
-    for vname, (label, actual_cols) in sorted(found_views.items()):
-        expected_cols = [c.name for c in schemas[vname]]
-        if actual_cols != expected_cols:
-            errs.append(
-                f"{label}: outward contract view {vname} drifted from sql/gold/schema/outward/{vname}.json "
-                f"(extra={sorted(set(actual_cols) - set(expected_cols))}, "
-                f"missing={sorted(set(expected_cols) - set(actual_cols))})"
-            )
-    return total_cols, errs
-
-
 def check_gold_hub_statement_safety(label: str, stmt: str) -> list[str]:
-    """Enforce strict text-free, tenant-free, eval_results-free Gold Hub boundary (`ADR-054`, `ADR-055`)."""
+    """Enforce judge-routine, `reasoning_trace`, and `tenant_id` exclusions in `gold-hub` mode.
+
+    Relation read-set boundaries (forbidding `eval_results`, `sme_labels`, `bq_query_jobs`, and
+    regional/Silver/Bronze datasets) live in `bq_eval.core.engine.manifest_validator`.
+    """
     errs: list[str] = []
-    code_upper = _strip_single_quoted_literals(stmt).upper()
-    view_match = _VIEW_NAME_RE.match(stmt)
+    code_upper = strip_sql_comments_and_literals(stmt).upper()
     if (
         _CREATE_MODEL_RE.match(code_upper)
         or "AI.GENERATE_TABLE" in code_upper
@@ -334,80 +233,4 @@ def check_gold_hub_statement_safety(label: str, stmt: str) -> list[str]:
         errs.append(f"{label}: gold-hub SQL must never define or project reasoning_trace")
     if "TENANT_ID" in code_upper:
         errs.append(f"{label}: gold-hub SQL must never carry restricted tenant_id")
-    if _FORBIDDEN_HUB_EVAL_RESULTS_RE.search(code_upper):
-        errs.append(
-            f"{label}: gold-hub views and tables must read gold_handoff_eval_verdicts via v_eval_verdicts_text_free, not eval_results"
-        )
-    if view_match is not None and _FORBIDDEN_HUB_SME_LABELS_RE.search(code_upper):
-        errs.append(f"{label}: gold-hub views must read gold_handoff_sme_labels, not sme_labels")
-    if view_match is not None and _FORBIDDEN_HUB_BQ_JOBS_RE.search(code_upper):
-        errs.append(
-            f"{label}: gold-hub views must read gold_handoff_bq_query_jobs, not bq_query_jobs"
-        )
-    return errs
-
-
-_CREATE_OBJ_RE = re.compile(
-    r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:EXTERNAL\s+)?"
-    r"(?:TABLE\s+FUNCTION|TABLE|VIEW|PROCEDURE|FUNCTION|MODEL)\s+"
-    r"(?:IF\s+NOT\s+EXISTS\s+)?`([a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)`"
-)
-_THREE_PART_REF_RE = re.compile(r"`([a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)`")
-_WITH_CONN_RE = re.compile(
-    r"(?is)\bWITH\s+CONNECTION\s+`([a-zA-Z0-9_-]+\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)`"
-)
-_LINE_COMMENT_RE = re.compile(r"(?:--[^\n]*|#[^\n]*)")
-_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
-
-
-def _strip_comments_and_literals(sql: str) -> str:
-    no_block = _BLOCK_COMMENT_RE.sub(" ", sql)
-    no_line = _LINE_COMMENT_RE.sub(" ", no_block)
-    return _strip_single_quoted_literals(no_line)
-
-
-def _qualify_external_table(project_id: str, dataset_or_path: str, table_id: str) -> str:
-    cleaned = dataset_or_path.strip()
-    if "." in cleaned:
-        return f"{cleaned}.{table_id}".lower()
-    return f"{project_id}.{cleaned}.{table_id}".lower()
-
-
-def validate_mode_dependency_closure(
-    stmts: Sequence[tuple[str, str]],
-    settings: DeploySettings,
-) -> list[str]:
-    """Verify every referenced 3-part BigQuery object is created earlier in `stmts` or is a declared external input."""
-    proj = settings.project_id.lower()
-    external_allowed: set[str] = set()
-    if settings.mode != "gold-hub":
-        external_allowed.update(
-            {
-                _qualify_external_table(proj, settings.traces_dataset_id, "_AllSpans"),
-                _qualify_external_table(proj, settings.logs_dataset_id, "_AllLogs"),
-                _qualify_external_table(
-                    proj, settings.platform_traces_dataset_id, settings.platform_traces_table_id
-                ),
-                _qualify_external_table(
-                    proj, settings.platform_logs_dataset_id, settings.platform_logs_table_id
-                ),
-                f"{proj}.{settings.connection_id}".lower(),
-            }
-        )
-    created: set[str] = set()
-    errs: list[str] = []
-    for label, stmt in stmts:
-        cleaned = _strip_comments_and_literals(stmt).strip()
-        create_m = _CREATE_OBJ_RE.match(cleaned)
-        created_obj = create_m.group(1).lower() if create_m is not None else None
-        scan_region = cleaned[create_m.end() :] if create_m is not None else cleaned
-        scan_region = _WITH_CONN_RE.sub(" ", scan_region)
-        for ref_m in _THREE_PART_REF_RE.finditer(scan_region):
-            ref = ref_m.group(1).lower()
-            if ref not in created and ref not in external_allowed:
-                errs.append(
-                    f"{label}: mode={settings.mode!r} references undeclared or out-of-order object `{ref}`"
-                )
-        if created_obj is not None:
-            created.add(created_obj)
     return errs

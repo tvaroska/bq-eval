@@ -1,4 +1,4 @@
-"""Dynamic `--scenario-file` FinOps (`A-14`, `A-19`) and parameterized WORM storage tests."""
+"""Dynamic `--scenario-file` FinOps and parameterized WORM storage tests."""
 
 from __future__ import annotations
 
@@ -153,7 +153,7 @@ def test_dynamic_scenario_file_computes_roi_pareto_pt_valley_and_hourly_chargeba
 
 
 def test_dynamic_pareto_skips_unjudged_apps(tmp_path: Path) -> None:
-    """`A-14`: Dynamic Pareto never fabricates a `0.90` pass rate for unjudged/uncalibrated apps."""
+    """Dynamic Pareto never fabricates a `0.90` pass rate for unjudged/uncalibrated apps."""
     base = datetime(2026, 11, 22, 9, 0, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -204,7 +204,7 @@ def test_dynamic_pareto_skips_unjudged_apps(tmp_path: Path) -> None:
 
 
 def test_demo_chargeback_counts_idle_hours(tmp_path: Path) -> None:
-    """`A-19`: Zero-traffic hours between active hours accrue idle PT tax and windows past `max_hours` raise."""
+    """Zero-traffic hours between active hours accrue idle PT tax and windows past `max_hours` raise."""
     base = datetime(2026, 11, 22, 8, 0, 0, tzinfo=UTC)
     # Hour 0 (08:00Z) and Hour 3 (11:00Z) each burn exactly 100K weighted tokens; Hours 1 & 2 are completely idle!
     spans = [

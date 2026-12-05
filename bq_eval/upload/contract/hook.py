@@ -31,17 +31,6 @@ class ReferenceUploadConfig(BaseModel):
         return cleaned
 
 
-class UploadRecord(BaseModel):
-    """One Hive-partitioned BigLake Shape-3 payload record."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    dt: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
-    hr: str = Field(pattern=r"^\d{2}$")
-    ref_uri: str = Field(min_length=1)
-    payload: object
-
-
 class UploadMetrics(BaseModel):
     """Explicit queue, delivery, and drop counters (never silent drops)."""
 

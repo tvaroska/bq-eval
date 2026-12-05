@@ -11,6 +11,7 @@ CREATE OR REPLACE PROCEDURE `agent_eval.refresh_gold_open_staging`(
 BEGIN
   DECLARE v_now TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
   DECLARE v_hour_start TIMESTAMP DEFAULT TIMESTAMP_TRUNC(p_from_time, HOUR);
+  -- Extend the window end by read_margin so traces straddling the close are not split across runs (`ADR-035`).
   DECLARE v_window_end TIMESTAMP DEFAULT TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE);
   DECLARE v_hour_end TIMESTAMP DEFAULT TIMESTAMP_ADD(TIMESTAMP_TRUNC(v_window_end, HOUR), INTERVAL 1 HOUR);
   -- Verdicts, query jobs and burst metrics arrive or change long after their own time stamp.
@@ -397,9 +398,11 @@ SELECT
   COALESCE(rc.refused_staging_runs, 0) AS refused_staging_runs,
   COALESCE(tc.tombstone_count, 0) AS tombstone_count,
   TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), lr.last_staging_at, MINUTE) AS staging_staleness_minutes,
+  -- Surface refused or stalled regional staging locally before Hub hand-off views go stale (`ADR-056`, `ADR-061`).
   CASE
     WHEN lr.last_staging_status IS NULL THEN 'NEVER_STAGED'
     WHEN lr.last_staging_status = 'REFUSED' THEN 'STAGING_REFUSED'
+    WHEN TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), lr.last_staging_at, MINUTE) > ${HANDOFF_STALENESS_MINUTES} THEN 'STALLED'
     WHEN COALESCE(rc.refused_staging_runs, 0) > 0 THEN 'DEGRADED_RECENT_REFUSAL'
     ELSE 'HEALTHY'
   END AS staging_health_status

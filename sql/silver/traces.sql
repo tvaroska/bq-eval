@@ -160,7 +160,7 @@ core AS (
       'adk_invocation_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.adk_invocation_id'), sa.e_adk),
       'telemetry_sdk_name', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_name'), 'telemetry_sdk_version', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_version')
     )) AS ol,
-    ROW_NUMBER() OVER (PARTITION BY sa.trace_id ORDER BY gc_r.effective_from DESC, r.effective_from DESC) AS oreg_rn
+    ROW_NUMBER() OVER (PARTITION BY sa.trace_id ORDER BY gc_r.effective_from DESC, r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.risk_tier, '') ASC, COALESCE(r.service_name, '') ASC) AS oreg_rn
   FROM span_rollup AS sa
   LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS gc_r
     ON sa.has_gw_caller AND sa.g_capp IS NOT NULL AND gc_r.app_id = sa.g_capp
@@ -173,7 +173,7 @@ core_sk AS (
   SELECT
     c.*,
     MAX(CASE WHEN sk.skill_name IS NOT NULL AND sr.skill_name IS NULL THEN 1 ELSE 0 END) OVER (PARTITION BY c.trace_id) = 1 AS unregistered_skill,
-    ROW_NUMBER() OVER (PARTITION BY c.trace_id ORDER BY sk.st ASC, sk.skill_name ASC) AS sk_rn
+    ROW_NUMBER() OVER (PARTITION BY c.trace_id ORDER BY sk.st ASC, sk.skill_name ASC, COALESCE(sk.skill_version, '') ASC) AS sk_rn
   FROM core AS c
   LEFT JOIN UNNEST(c.used_skills) AS sk
   LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.skill_registry` AS sr

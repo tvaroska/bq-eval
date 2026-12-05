@@ -13,10 +13,13 @@ import pytest
 from pydantic import ValidationError
 
 from bq_eval.cli.transfer_cmd import register_transfer_handoff_subparser
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import (
     HANDOFF_PROVENANCE_COLUMNS,
     HANDOFF_SCHEMA_TABLES,
     HANDOFF_WATERMARK_COLUMN,
+    OPEN_HANDOFF_TABLES,
+    RESTRICTED_HANDOFF_TABLES,
     TRANSFERRED_HANDOFF_TABLES,
     HandoffTransferSpec,
 )
@@ -246,9 +249,10 @@ def test_rendered_transfer_names_no_regional_dataset_but_the_handoff() -> None:
             assert former_source not in sql
 
     watermark_tables = re.findall(
-        r"UNION ALL SELECT MAX\(staged_at\) AS ts FROM _xfer_(gold_handoff_[a-z0-9_]+)", same_sql
+        r"SELECT MAX\(staged_at\) AS ts FROM _xfer_(gold_handoff_[a-z0-9_]+)", same_sql
     )
     assert sorted(watermark_tables) == sorted(TRANSFERRED_HANDOFF_TABLES)
+    assert watermark_tables == [*OPEN_HANDOFF_TABLES, *RESTRICTED_HANDOFF_TABLES]
 
     tpl = (SQL_DIR / "gold" / "templates" / "gold_hub_transfer.sql.tpl").read_text(encoding="utf-8")
     placeholders = set(re.findall(r"\$\{([a-z0-9_]+)\}", tpl))
@@ -287,11 +291,13 @@ def test_regional_deploy_writes_18_handoff_tables_and_hub_deploy_none(tmp_path: 
     insert_re = re.compile(
         r"INSERT INTO `demo-proj\.agent_eval_handoff\.(gold_handoff_[a-z0-9_]+)`"
     )
-    regional = render_bootstrap_statements(mode="regional-eval", project_id="demo-proj")
+    regional = render_bootstrap_statements(
+        DeploySettings(mode="regional-eval", project_id="demo-proj")
+    )
     written = {name for _, stmt in regional for name in insert_re.findall(stmt)}
     assert written == set(TRANSFERRED_HANDOFF_TABLES)
     assert len(written) == 18 and _BATCH_LOG not in written
-    hub = render_bootstrap_statements(mode="gold-hub", project_id="demo-proj")
+    hub = render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="demo-proj"))
     assert not any(insert_re.search(stmt) for _, stmt in hub)
     assert "INSERT INTO `hub-proj.hub_handoff.gold_handoff_batches`" in (
         render_same_location_transfer_sql(_spec())
@@ -437,7 +443,8 @@ def test_refused_staging_run_stops_all_tables_until_the_next_successful_run() ->
         )
         assert _hub_shows_all_nine_changes(hub) == dict.fromkeys(_REGIONAL_SOURCE_OF_COPY, True)
         assert recovered.watermark_from_time == first.watermark_to_time
-        assert recovered.watermark_to_time.startswith("2026-11-25T11:50:00")
+        # Low-water rule: open published at 11:40 and restricted recovered at 11:50, so watermark advances to 11:40.
+        assert recovered.watermark_to_time.startswith("2026-11-25T11:40:00")
         assert recovered.trace_eval_count == 7 and recovered.open_waterfall_count == 7
         health = _rows(hub, "agent_eval.v_hub_handoff_health", "source_region = 'us-central1'")[0]
         assert health["health_status"] == "DEGRADED_RECENT_REFUSAL"
@@ -494,7 +501,8 @@ def test_late_changes_to_the_nine_copied_tables_reach_the_hub_only_through_stagi
         )
         assert _hub_shows_all_nine_changes(hub) == dict.fromkeys(_REGIONAL_SOURCE_OF_COPY, True)
         assert staged.watermark_from_time == first.watermark_to_time
-        assert staged.watermark_to_time.startswith("2026-11-25T12:30:00")
+        # Low-water rule: only open staged at 12:30 while restricted's newest run is 11:10, so watermark holds at 11:10.
+        assert staged.watermark_to_time == first.watermark_to_time
         hub_verdicts = _rows(hub, "agent_eval_handoff.gold_handoff_eval_verdicts")
         assert len(hub_verdicts) == 7
         assert all("PRIVATE" not in json.dumps(row, default=str) for row in hub_verdicts)

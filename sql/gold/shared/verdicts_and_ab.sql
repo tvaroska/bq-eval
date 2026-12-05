@@ -39,6 +39,7 @@ CREATE OR REPLACE VIEW `agent_eval.v_step3_eval_runs` AS
 WITH normalized_results AS (
   SELECT
     e.source_region,
+    e.eval_id,
     COALESCE(e.eval_run_id, FORMAT_TIMESTAMP('%Y-%m-%d', e.evaluated_at)) AS eval_run_id,
     e.trace_id,
     e.apphub_application_id,
@@ -57,7 +58,7 @@ deduped_results AS (
   FROM normalized_results
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY source_region, eval_run_id, trace_id, rubric_id
-    ORDER BY IF(judge_status = 'SCORED', 0, 1) ASC, evaluated_at DESC
+    ORDER BY IF(judge_status = 'SCORED', 0, 1) ASC, evaluated_at DESC, eval_id DESC
   ) = 1
 )
 SELECT
@@ -88,6 +89,7 @@ CREATE OR REPLACE VIEW `agent_eval.v_step3_paired_run_comparison` AS
 WITH normalized_results AS (
   SELECT
     e.source_region,
+    e.eval_id,
     COALESCE(e.eval_run_id, FORMAT_TIMESTAMP('%Y-%m-%d', e.evaluated_at)) AS eval_run_id,
     e.apphub_application_id,
     e.rubric_id,
@@ -112,7 +114,7 @@ deduped_results AS (
   FROM normalized_results
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY source_region, apphub_application_id, eval_run_id, pair_key, rubric_id
-    ORDER BY evaluated_at DESC
+    ORDER BY evaluated_at DESC, eval_id DESC
   ) = 1
 ),
 run_starts AS (

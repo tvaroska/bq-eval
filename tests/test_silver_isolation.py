@@ -1,4 +1,4 @@
-"""Silver M18-12 caller filtering, wrapper views, and open-vs-restricted isolation tests."""
+"""Silver caller filtering, wrapper views, and open-vs-restricted isolation tests."""
 
 from __future__ import annotations
 

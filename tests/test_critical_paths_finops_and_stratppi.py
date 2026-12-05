@@ -14,8 +14,9 @@ from bq_eval.core.contract.otel import (
 from bq_eval.core.contract.pricing import ModelPricingSKU
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.engine.calibration import (
+    _rogan_gladen_wilson_ci,
+    _StratifiedCiContext,
     rogan_gladen_calibrate,
-    rogan_gladen_wilson_ci,
     stratified_rogan_gladen_calibrate,
     stratum_specific_rogan_gladen_calibrate,
 )
@@ -339,7 +340,9 @@ def test_stratppi_20_to_1_tail_sampling_sql_python_parity() -> None:
     assert sql_summary.calibrated_ci_95_upper == pytest.approx(py_ss.ci_95_upper, abs=1e-12)
 
     perfect_cm = ConfusionMatrix(tp=50, fn=0, tn=20, fp=0)
-    wilson_lo, wilson_hi = rogan_gladen_wilson_ci(1.0, 20, perfect_cm, risk_tier="RL-3b")
+    wilson_lo, wilson_hi = _rogan_gladen_wilson_ci(
+        1.0, 20, perfect_cm, ctx=_StratifiedCiContext(risk_tier="RL-3b")
+    )
     assert 0.0 < wilson_lo < wilson_hi <= 1.0
     default_res = rogan_gladen_calibrate(1.0, 20, perfect_cm, risk_tier="RL-3b")
     assert default_res.ci_95_lower == pytest.approx(wilson_lo, abs=1e-12)

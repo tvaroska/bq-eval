@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """SQLite-twin and BigQuery `--dry_run` verifier for N1 duplicate-capture ranking (`ADR-008`).
 
+Kept because the sibling `agent-evals` compliance audit pins this script and its two public functions.
+
 Validates the out-of-band trajectory capture deduplication and `occ_by_trace` pre-grouped
 defect-occurrence join contract (`(status = 'ingested') DESC, created_at ASC, capture_id ASC`)
 against `sqlglot`'s BigQuery parser, an in-memory SQLite execution twin, and optional live

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from bq_eval.cli.app import main as cli_main
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.engine.ports import QueryRunner
 from bq_eval.core.engine.sql_text import split_sql_statements
@@ -219,8 +220,7 @@ def verify_concurrent_quota_lock_live(project_id: str, dataset_id: str) -> dict[
     )
     quota_sql = substitute_sql_parameters(
         (REPO_ROOT / "sql" / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8"),
-        project_id=project_id,
-        dataset_id=dataset_id,
+        DeploySettings(project_id=project_id, dataset_id=dataset_id),
     )
     for stmt in split_sql_statements(quota_sql):
         if stmt.upper().startswith("CREATE OR REPLACE PROCEDURE"):

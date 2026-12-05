@@ -1,4 +1,4 @@
-"""Regression guards for pricing/input edge cases (`A-10`, `A-20`), CLI errors, and receipt verification."""
+"""Regression guards for pricing/input edge cases, CLI errors, and receipt verification."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def test_1p_long_context_cache_write_cliff_pricing_parity() -> None:
 
 @pytest.mark.unit
 def test_model_none_with_tokens_and_negative_span_duration_fail_closed() -> None:
-    """`A-10` / `A-20`: Token-bearing `none` raises `ValueError`; `end_time < start_time` raises `ValidationError`."""
+    """Token-bearing `none` raises `ValueError`; `end_time < start_time` raises `ValidationError`."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     zero_span = make_span(
         "tr-none-0",
@@ -232,6 +232,7 @@ def test_every_committed_receipt_has_manifest_entry() -> None:
         "m16_live_cloud_proof.json",
         "m16_anonymized_traces_100.jsonl",
         "m20_silver_gold_live_receipt.json",
+        "region_hub_live_receipt.json",
     }
 
     manifest: dict[str, str] = {}

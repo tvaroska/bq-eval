@@ -21,6 +21,7 @@ from bq_eval.deploy.engine.bootstrap import (
     validate_bootstrap_offline,
 )
 from bq_eval.deploy.engine.bq_client import (
+    BootstrapApplyOptions,
     _clean_cli_detail,
     apply_bootstrap_statements,
     batch_bootstrap_statements,
@@ -55,7 +56,7 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     boot_p.add_argument(
         "--ensure-observability-link",
         action="store_true",
-        help="Opt-in: configure Cloud Observability storage location and `obs_traces` linked dataset during --apply (S-21).",
+        help="Opt-in: configure Cloud Observability storage location and `obs_traces` linked dataset during --apply.",
     )
     boot_p.add_argument(
         "--silver-internal-dataset",
@@ -76,6 +77,21 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
         "--silver-restricted-dataset",
         default="silver_restricted",
         help="Silver restricted dataset ID (default: silver_restricted).",
+    )
+    boot_p.add_argument(
+        "--workflow-events-sor-dataset",
+        default=None,
+        help="Landing dataset ID for authoritative workflow_events_sor (defaults to --silver-internal-dataset).",
+    )
+    boot_p.add_argument(
+        "--workflow-events-platform-dataset",
+        default=None,
+        help="Landing dataset ID for platform-control workflow_events_platform (defaults to --silver-internal-dataset).",
+    )
+    boot_p.add_argument(
+        "--workflow-events-app-dataset",
+        default=None,
+        help="Landing dataset ID for application workflow_events_app (defaults to --silver-internal-dataset).",
     )
     boot_p.add_argument(
         "--read-margin-minutes",
@@ -185,6 +201,17 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
         help="Regional perimeter identifier stamped onto hand-off rows (default: local).",
     )
     boot_p.add_argument(
+        "--handoff-staleness-minutes",
+        type=int,
+        default=120,
+        help="Minutes of silence after which hand-off health views report STALLED (default: 120).",
+    )
+    boot_p.add_argument(
+        "--hub-expected-regions",
+        default="",
+        help="Optional comma-separated region IDs expected by v_hub_handoff_health (default: empty).",
+    )
+    boot_p.add_argument(
         "--project-id",
         default=None,
         help="Target GCP project ID (required for --dry-run or --apply; defaults to showcase-project offline).",
@@ -246,10 +273,9 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
 
 
 def _run_gcp_dry_run(
-    project_id: str,
+    settings: DeploySettings,
     stmts: list[tuple[str, str]],
     *,
-    location: str = "US",
     which_fn: WhichFn = shutil.which,
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> list[str]:
@@ -266,8 +292,8 @@ def _run_gcp_dry_run(
             [
                 bq_bin,
                 "query",
-                f"--project_id={project_id}",
-                f"--location={location}",
+                f"--project_id={settings.project_id}",
+                f"--location={settings.location}",
                 "--use_legacy_sql=false",
                 "--dry_run",
                 *label_flags,
@@ -309,14 +335,17 @@ def _format_bootstrap_markdown(report: BootstrapValidationReport) -> str:
     return "\n".join(lines)
 
 
-def run_bootstrap_command(args: argparse.Namespace) -> int:
-    """Execute `bq-eval bootstrap` across offline validation, SQL rendering, `--dry-run`, or `--apply`."""
-    if (args.dry_run or args.apply) and not args.project_id:
-        flag_name = "--apply" if args.apply else "--dry-run"
-        raise ValueError(f"{flag_name} requires an explicit --project-id.")
+def _deploy_settings_from_args(args: argparse.Namespace) -> DeploySettings:
+    """Build one validated `DeploySettings` value from parsed `bootstrap` CLI arguments."""
     effective_project = args.project_id or "showcase-project"
     mode = cast(BootstrapMode, args.mode)
-    cfg = DeploySettings(
+    raw_expected_regions = getattr(args, "hub_expected_regions", ())
+    expected_regions = (
+        tuple(r.strip() for r in raw_expected_regions.split(",") if r.strip())
+        if isinstance(raw_expected_regions, str)
+        else tuple(raw_expected_regions)
+    )
+    return DeploySettings(
         mode=mode,
         project_id=effective_project,
         dataset_id=args.dataset_id,
@@ -334,9 +363,14 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
         silver_ref_dataset=args.silver_ref_dataset,
         silver_open_dataset=args.silver_open_dataset,
         silver_restricted_dataset=args.silver_restricted_dataset,
+        workflow_events_sor_dataset=getattr(args, "workflow_events_sor_dataset", None),
+        workflow_events_platform_dataset=getattr(args, "workflow_events_platform_dataset", None),
+        workflow_events_app_dataset=getattr(args, "workflow_events_app_dataset", None),
         gold_internal_dataset=getattr(args, "gold_internal_dataset", "agent_eval_internal"),
         gold_handoff_dataset=getattr(args, "gold_handoff_dataset", "agent_eval_handoff"),
         source_region=getattr(args, "source_region", "local"),
+        handoff_staleness_minutes=getattr(args, "handoff_staleness_minutes", 120),
+        hub_expected_regions=expected_regions,
         read_margin_minutes=args.read_margin_minutes,
         settle_minutes=args.settle_minutes,
         outcome_lookback_days=args.outcome_lookback_days,
@@ -351,22 +385,31 @@ def run_bootstrap_command(args: argparse.Namespace) -> int:
         rap_grantee=getattr(args, "rap_grantee", "allAuthenticatedUsers"),
         rap_admin_grantee=getattr(args, "rap_admin_grantee", ""),
     )
-    report, stmts = validate_bootstrap_offline(settings=cfg)
+
+
+def run_bootstrap_command(args: argparse.Namespace) -> int:
+    """Execute `bq-eval bootstrap` across offline validation, SQL rendering, `--dry-run`, or `--apply`."""
+    if (args.dry_run or args.apply) and not args.project_id:
+        flag_name = "--apply" if args.apply else "--dry-run"
+        raise ValueError(f"{flag_name} requires an explicit --project-id.")
+    cfg = _deploy_settings_from_args(args)
+    report, stmts = validate_bootstrap_offline(cfg)
 
     extra_errors: list[str] = list(report.errors)
     live_dry_run = False
     live_apply = False
     if report.passed and args.dry_run:
         live_dry_run = True
-        extra_errors.extend(_run_gcp_dry_run(effective_project, stmts, location=args.location))
+        extra_errors.extend(_run_gcp_dry_run(cfg, stmts))
     elif report.passed and args.apply:
         live_apply = True
         extra_errors.extend(
             apply_bootstrap_statements(
-                effective_project,
+                cfg,
                 stmts,
-                settings=cfg,
-                ensure_traces_link=bool(args.ensure_observability_link),
+                options=BootstrapApplyOptions(
+                    ensure_traces_link=bool(args.ensure_observability_link),
+                ),
             )
         )
 

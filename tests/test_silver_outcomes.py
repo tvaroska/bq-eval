@@ -1,4 +1,4 @@
-"""Silver M18-11 `outcomes` and `outcomes_open` verification tests (`ADR-045`, `ADR-047`)."""
+"""Silver `outcomes` and `outcomes_open` verification tests (`ADR-045`, `ADR-047`)."""
 
 from __future__ import annotations
 

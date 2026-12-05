@@ -1,4 +1,4 @@
-"""Targeted regression tests closing all surviving `e7fef75` outcome and `185b3aa` hand-off mutants."""
+"""Targeted regression tests for outcome rollup verification, cost splits, staging scope, and Hub isolation."""
 
 from __future__ import annotations
 
@@ -44,11 +44,7 @@ def _close_ev(
     }
 
 
-@pytest.mark.sql_runner
-def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcomes_parity(
-    silver_gold_runner: OfflineSqlRunner,
-) -> None:
-    """Kills all 6 surviving `e7fef75` outcome mutants plus `v_outcomes`/`v_skill_lineage_roi` parity."""
+def _seed_outcome_rollup_scenarios(silver_gold_runner: OfflineSqlRunner) -> None:
     t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -90,7 +86,6 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
             base_time=t0,
             attributes={"gcp.apphub.business_unit": "retail"},
         ),
-        # Identity gate failure (`id_ok = FALSE`, `r0_ok = TRUE`) via conflicting user.id.
         make_span(
             "tr-id-spoof",
             "sp-id-spoof-1",
@@ -98,10 +93,7 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
             outcome_id="out-id-spoof",
             offset_s=20,
             base_time=t0,
-            attributes={
-                "gcp.apphub.business_unit": "retail",
-                "user.id": "user-a",
-            },
+            attributes={"gcp.apphub.business_unit": "retail", "user.id": "user-a"},
         ),
         make_span(
             "tr-id-spoof",
@@ -111,12 +103,8 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
             outcome_id="out-id-spoof",
             offset_s=21,
             base_time=t0,
-            attributes={
-                "gcp.apphub.business_unit": "retail",
-                "user.id": "user-b",
-            },
+            attributes={"gcp.apphub.business_unit": "retail", "user.id": "user-b"},
         ),
-        # 5b) Tool error (`r0_ok = FALSE`, `id_ok = TRUE`) -> rule0_pass FALSE
         make_span(
             "tr-tool-err",
             "sp-tool-err",
@@ -129,7 +117,6 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
             attributes={"gcp.apphub.business_unit": "retail"},
         ),
     ]
-    # Verdicts decide "verified" only from a calibrated judge, so `m-app` gets one.
     calibrating_spans, calibrating_verdicts = calibrating_traffic(
         "m-app", tag="m", base_time=t0, attributes={"gcp.apphub.business_unit": "retail"}
     )
@@ -176,7 +163,6 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
     silver_gold_runner.load_rows(
         "agent_eval.eval_results",
         [
-            # Outcome-keyed failing verdict (`outcome_id` explicitly set on effective outcome)
             make_eval_result_row(
                 "ev-j-eff-fail",
                 "run-mut",
@@ -186,7 +172,6 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
                 passed=False,
                 evaluated_at="2026-11-25T10:06:00+00:00",
             ),
-            # Trace-keyed passing verdict on shared trace -> must split 50/50 across out-split-a & out-split-b
             make_eval_result_row(
                 "ev-j-shared",
                 "run-mut",
@@ -197,7 +182,6 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
                 output_tokens=0,
                 evaluated_at="2026-11-25T10:06:00+00:00",
             ),
-            # Unpriced judge model on out-unp-judge -> must blank outcome costs to NULL
             make_eval_result_row(
                 "ev-j-unp",
                 "run-mut",
@@ -212,14 +196,19 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
         append=True,
     )
 
+
+@pytest.mark.sql_runner
+def test_outcome_rollup_effective_verdict_shared_cost_split_and_owner_precedence(
+    silver_gold_runner: OfflineSqlRunner,
+) -> None:
+    """Effective-outcome failing verdict fails verification; shared trace splits judge cost 50/50; owner overrides app."""
+    _seed_outcome_rollup_scenarios(silver_gold_runner)
     rollup = {
         str(r["outcome_id"]): r
         for r in silver_gold_runner.query("SELECT * FROM `agent_eval.v_live_outcome_rollup`").rows
     }
-    # Mutant 1: failing effective-outcome verdict fails verification
     assert rollup["out-eff-fail"]["is_verified"] in (0, False)
 
-    # Mutant 2: shared trace verdict cost splits 50/50 (`0.5x` each, `1.0x` total)
     priced_verdict_cost = float(
         str(
             silver_gold_runner.query(
@@ -235,8 +224,19 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
     assert cost_a + cost_b == pytest.approx(priced_verdict_cost, rel=1e-6)
     assert rollup["out-split-a"]["is_verified"] in (1, True)
     assert rollup["out-split-b"]["is_verified"] in (1, True)
+    assert rollup["out-owner-prec"]["apphub_application_id"] == "billing-owner-app"
 
-    # Mutant 3: unpriced judge blanks outcome model & judge cost and CPVO to NULL
+
+@pytest.mark.sql_runner
+def test_outcome_rollup_unpriced_judge_and_strict_rule_gates_fail_closed(
+    silver_gold_runner: OfflineSqlRunner,
+) -> None:
+    """Unpriced judge blanks outcome costs/CPVO to NULL; identity spoof and tool error fail verification."""
+    _seed_outcome_rollup_scenarios(silver_gold_runner)
+    rollup = {
+        str(r["outcome_id"]): r
+        for r in silver_gold_runner.query("SELECT * FROM `agent_eval.v_live_outcome_rollup`").rows
+    }
     assert rollup["out-unp-judge"]["has_unpriced"] in (1, True)
     assert rollup["out-unp-judge"]["measured_model_cost_usd"] is None
     assert rollup["out-unp-judge"]["measured_judge_cost_usd"] is None
@@ -245,15 +245,20 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
         "WHERE apphub_application_id = 'unp-app'"
     ).rows[0]
     assert cpvo_unp["cost_per_verified_outcome_usd"] is None
-
-    # Mutant 4: outcome_owner precedence overrides span app_id
-    assert rollup["out-owner-prec"]["apphub_application_id"] == "billing-owner-app"
-
-    # Mutant 5: BOTH strict rule checks independently fail verification
     assert rollup["out-id-spoof"]["is_verified"] in (0, False)
     assert rollup["out-tool-err"]["is_verified"] in (0, False)
 
-    # Mutant 6: v_outcomes & v_skill_lineage_roi stay in exact parity with v_live_outcome_rollup
+
+@pytest.mark.sql_runner
+def test_v_outcomes_and_skill_lineage_roi_match_live_outcome_rollup(
+    silver_gold_runner: OfflineSqlRunner,
+) -> None:
+    """`v_outcomes` and `v_skill_lineage_roi` stay in exact parity with `v_live_outcome_rollup`."""
+    _seed_outcome_rollup_scenarios(silver_gold_runner)
+    rollup = {
+        str(r["outcome_id"]): r
+        for r in silver_gold_runner.query("SELECT * FROM `agent_eval.v_live_outcome_rollup`").rows
+    }
     v_outs = {
         str(r["outcome_id"]): r
         for r in silver_gold_runner.query("SELECT * FROM `agent_eval.v_outcomes`").rows
@@ -268,12 +273,64 @@ def test_e7fef75_mutants_outcome_verdict_share_unpriced_owner_rules_and_v_outcom
         "WHERE apphub_application_id = 'm-app' AND skill_id = 'sk-1'"
     ).rows
     assert len(roi_rows) == 1
-    assert int(str(roi_rows[0]["verified_outcomes"])) == 0  # out-eff-fail failed Step-2 judge!
+    assert int(str(roi_rows[0]["verified_outcomes"])) == 0
+
+
+def _seed_retail_only_entitlements(region: OfflineSqlRunner) -> None:
+    region.conn.execute("DELETE FROM silver_internal__unit_entitlements")
+    region.load_rows(
+        "silver_internal.unit_entitlements",
+        [
+            {
+                "principal_email": "retail-only-sa@example.invalid",
+                "business_unit": "retail",
+                "tenant_id": "*",
+            }
+        ],
+        append=True,
+    )
+
+
+def _eu_peer_verdict_row() -> dict[str, object]:
+    return {
+        "source_region": "europe-west1",
+        "window_from_time": "2026-11-25T09:00:00+00:00",
+        "window_to_time": "2026-11-25T11:00:00+00:00",
+        "eval_id": "ev-eu-peer",
+        "eval_run_id": "run-eu",
+        "trace_id": "tr-eu-1",
+        "outcome_id": None,
+        "apphub_application_id": "eu-app",
+        "rubric_id": "groundedness_4pt_v1",
+        "rubric_version": "1.0",
+        "judge_model": "gemini-3.8-flash",
+        "judge_model_snapshot_id": None,
+        "judge_prompt_sha256": None,
+        "seed": 42,
+        "sampling_stratum": "CANARY_5PCT",
+        "rule0_pass": True,
+        "ordinal_score": 4,
+        "binary_pass": True,
+        "judge_status": "SCORED",
+        "judge_input_tokens": 500,
+        "judge_output_tokens": 50,
+        "judge_thinking_tokens": 0,
+        "case_id": None,
+        "shadow_of_trace_id": None,
+        "experiment_id": None,
+        "variant_id": None,
+        "eval_split": None,
+        "policy_sha256": None,
+        "amended_clause_ids": None,
+        "target_clause_id": None,
+        "is_synthetic": False,
+        "evaluated_at": "2026-11-25T10:06:00+00:00",
+    }
 
 
 @pytest.mark.slow
-def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete() -> None:
-    """Kills surviving `185b3aa` staging and offline hand-off adapter mutants."""
+def test_restricted_staging_window_stamp_unit_scope_and_hub_region_isolation() -> None:
+    """Restricted staging stamps window bounds, excludes unentitled BUs, and Hub deletes isolate regions."""
     with (
         open_regional_runner(
             source_region="us-central1",
@@ -302,19 +359,7 @@ def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete
             ),
         ]
         populate_runner_from_spans(region, spans)
-        # Restrict session user to FULL access on `retail` ONLY (no `wealth` access).
-        region.conn.execute("DELETE FROM silver_internal__unit_entitlements")
-        region.load_rows(
-            "silver_internal.unit_entitlements",
-            [
-                {
-                    "principal_email": "retail-only-sa@example.invalid",
-                    "business_unit": "retail",
-                    "tenant_id": "*",
-                }
-            ],
-            append=True,
-        )
+        _seed_retail_only_entitlements(region)
         region.load_rows(
             "silver_internal.workflow_events_sor",
             [
@@ -337,7 +382,6 @@ def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete
             append=True,
         )
 
-        # Mutant 1 & 3: window_from_time != window_to_time stamped accurately; wealth excluded.
         region.set_current_timestamp("2026-11-25T10:30:00+00:00")
         region.call_procedure(
             "agent_eval_internal.refresh_gold_restricted_staging",
@@ -351,7 +395,6 @@ def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete
         assert str(staged[0]["window_from_time"]).startswith("2026-11-25T09:00:00")
         assert str(staged[0]["window_to_time"]).startswith("2026-11-25T11:00:00")
 
-        # Mutant 4 & 5: Hub transfer deletes stale window rows and isolates per-region verdicts.
         transfer_region_to_hub_offline(
             region,
             hub,
@@ -362,46 +405,8 @@ def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete
         assert (
             len(hub.query("SELECT * FROM `agent_eval_handoff.gold_handoff_trace_eval`").rows) == 1
         )
-        # Seed a peer region row at Hub and remove tr-ret-1 from regional handoff, then re-transfer [09:00, 11:00).
         hub.load_rows(
-            "agent_eval_handoff.gold_handoff_eval_verdicts",
-            [
-                {
-                    "source_region": "europe-west1",
-                    "window_from_time": "2026-11-25T09:00:00+00:00",
-                    "window_to_time": "2026-11-25T11:00:00+00:00",
-                    "eval_id": "ev-eu-peer",
-                    "eval_run_id": "run-eu",
-                    "trace_id": "tr-eu-1",
-                    "outcome_id": None,
-                    "apphub_application_id": "eu-app",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "rubric_version": "1.0",
-                    "judge_model": "gemini-3.8-flash",
-                    "judge_model_snapshot_id": None,
-                    "judge_prompt_sha256": None,
-                    "seed": 42,
-                    "sampling_stratum": "CANARY_5PCT",
-                    "rule0_pass": True,
-                    "ordinal_score": 4,
-                    "binary_pass": True,
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 500,
-                    "judge_output_tokens": 50,
-                    "judge_thinking_tokens": 0,
-                    "case_id": None,
-                    "shadow_of_trace_id": None,
-                    "experiment_id": None,
-                    "variant_id": None,
-                    "eval_split": None,
-                    "policy_sha256": None,
-                    "amended_clause_ids": None,
-                    "target_clause_id": None,
-                    "is_synthetic": False,
-                    "evaluated_at": "2026-11-25T10:06:00+00:00",
-                }
-            ],
-            append=True,
+            "agent_eval_handoff.gold_handoff_eval_verdicts", [_eu_peer_verdict_row()], append=True
         )
         region.conn.execute("DELETE FROM agent_eval_handoff__gold_handoff_trace_eval")
         region.conn.execute("DELETE FROM agent_eval__eval_results")
@@ -422,14 +427,21 @@ def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete
             ("europe-west1", "ev-eu-peer")
         ]
 
-        # Mutant 2: look-back cross-BU / unreadable earlier trace triggers fail-closed refusal.
-        t_old = t0 - timedelta(days=2)
+
+@pytest.mark.sql_runner
+def test_restricted_staging_lookback_cross_bu_trace_refuses_fail_closed() -> None:
+    """An unreadable earlier-window trace from another BU sharing an outcome triggers fail-closed refusal."""
+    with open_regional_runner(
+        source_region="us-central1",
+        session_user="retail-only-sa@example.invalid",
+    ) as region:
+        t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
         old_span_other_bu = make_span(
             "tr-other-old",
             "sp-other-old",
             app_id="wlth-app",
             outcome_id="out-ret-old",
-            base_time=t_old,
+            base_time=t0 - timedelta(days=2),
             attributes={"gcp.apphub.business_unit": "wealth"},
         )
         new_span = make_span(
@@ -441,18 +453,7 @@ def test_185b3aa_mutants_window_stamp_unit_scope_lookback_refusal_and_hub_delete
             attributes={"gcp.apphub.business_unit": "retail"},
         )
         populate_runner_from_spans(region, [old_span_other_bu, new_span])
-        region.conn.execute("DELETE FROM silver_internal__unit_entitlements")
-        region.load_rows(
-            "silver_internal.unit_entitlements",
-            [
-                {
-                    "principal_email": "retail-only-sa@example.invalid",
-                    "business_unit": "retail",
-                    "tenant_id": "*",
-                }
-            ],
-            append=True,
-        )
+        _seed_retail_only_entitlements(region)
         region.set_current_timestamp("2026-11-25T10:35:00+00:00")
         with pytest.raises(RuntimeError, match="span business units outside caller entitlements"):
             region.call_procedure(

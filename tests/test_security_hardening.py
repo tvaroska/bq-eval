@@ -14,15 +14,16 @@ import pytest
 from bq_eval.cli import app as cli_app
 from bq_eval.cli import server as cli_server
 from bq_eval.core.engine.sql_eval import (
+    _escape_sql_xml_expr,
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
-    escape_sql_xml_expr,
 )
+from bq_eval.demo import pipeline as demo_pipeline
 from bq_eval.demo.contract.results import ShowcaseRunArtifacts
 from bq_eval.demo.pipeline import CorpusChoice, build_retail_2app_bundle, run_showcase_pipeline
 from bq_eval.demo.render.renderer import (
+    _render_page_view_html,
     render_html_scorecard,
-    render_page_view_html,
     workbench_csp_header,
 )
 from bq_eval.demo.render.view import TabView, build_showcase_page_view
@@ -63,7 +64,7 @@ def test_single_pass_template_blocks_placeholder_and_inline_handler_injection() 
         cards=base_view.tabs[0].cards,
     )
     evil_view = base_view.model_copy(update={"tabs": (evil_tab,)})
-    evil_html = render_page_view_html(evil_view)
+    evil_html = _render_page_view_html(evil_view)
     assert "onclick=" not in evil_html
     assert 'onfocus="alert(2)"' not in evil_html
     assert "&quot; autofocus onfocus=&quot;alert(2)" in evil_html
@@ -77,10 +78,10 @@ def test_sql_and_xml_input_guards_reject_bool_and_injection() -> None:
     with pytest.raises(ValueError, match="not bool"):
         build_ai_evaluate_agent_sql(project_id="demo-proj", canary_sample_pct=False)
 
-    assert "COALESCE(p.user_prompt, '')" in escape_sql_xml_expr("p.user_prompt")
+    assert "COALESCE(p.user_prompt, '')" in _escape_sql_xml_expr("p.user_prompt")
     for bad_col in ("", "p.user_prompt; DROP TABLE x", "COALESCE(a, b)", "p.a' OR '1'='1"):
         with pytest.raises(ValueError, match="Invalid column_expr"):
-            escape_sql_xml_expr(bad_col)
+            _escape_sql_xml_expr(bad_col)
 
 
 @pytest.mark.unit
@@ -109,7 +110,7 @@ def _assert_security_headers(headers: Message, expected_csp: str) -> None:
     assert "frame-ancestors 'none'" in csp
 
 
-def _server_base_url(server: cli_server.WorkbenchHTTPServer) -> str:
+def _server_base_url(server: cli_server._WorkbenchHTTPServer) -> str:
     raw_host, port = server.server_address[:2]
     host = raw_host.decode("ascii") if isinstance(raw_host, (bytes, bytearray)) else str(raw_host)
     return f"http://{host}:{port}"
@@ -135,7 +136,7 @@ def test_workbench_http_port_routes_headers_and_caching(
         calls += 1
         return run_showcase_pipeline(corpus=corpus, scenario_file=scenario_file)
 
-    monkeypatch.setattr(cli_server, "run_showcase_pipeline", _counting_run)
+    monkeypatch.setattr(demo_pipeline, "run_showcase_pipeline", _counting_run)
 
     server = cli_server.create_workbench_server(host="127.0.0.1", port=0, corpus="retail-2app")
     thread = threading.Thread(target=server.serve_forever, daemon=True)

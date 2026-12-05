@@ -6,17 +6,17 @@ tags: [bq-eval, operations]
 
 # Operations & Runbook
 
-> Day-1 deployment, scheduled pipelines, hand-off health triage, blind SME calibration, and BigQuery receipt verification across per-region perimeters and regional Gold Hubs (`ADR-048`–`ADR-067`).
+> Day-1 deployment, scheduled pipelines, hand-off health triage, blind SME calibration, and BigQuery receipt verification across per-region perimeters and regional Gold Hubs (`ADR-048`–`ADR-072`).
 
 ## 1. Deployment Topologies (`bq-eval bootstrap`)
 
-All four modes render from one authoritative `SQL_MANIFEST` (`17` Silver + `31` Gold `.sql` files under `sql/silver/` and `sql/gold/{shared,regional,hub,outward}/`) and one typed `DeploySettings` contract, through the renderer the offline runner also uses (`ADR-062`):
+Product CLI commands (`bootstrap`, `transfer-handoff`, `capacity-export`, `sme-kit`) run on a base install (`uv sync --frozen`, no `sqlglot` or demo packages); add `--extra runner`, `--extra demo`, or `--extra dev` for the offline SQL runner, demo workbench, or test suite (`ADR-071`). All four modes render from one authoritative `SQL_MANIFEST` (`17` Silver + `31` Gold `.sql` files under `sql/silver/` and `sql/gold/{shared,regional,hub,outward}/`) and one typed `DeploySettings` contract, through the renderer the offline runner also uses (`ADR-062`):
 
 | Mode | Where It Deploys | What It Creates | Primary Callers |
 | :--- | :--- | :--- | :--- |
-| `--mode silver` | Regional telemetry project | `4` Silver datasets (`silver_internal`, `silver_ref`, `silver_open`, `silver_restricted`), V8 JS JCS UDFs, capacity tables/views, wrapper views | Silver readers, custom add-ons |
+| `--mode silver` | Regional telemetry project | `4` Silver datasets (`silver_internal`, `silver_ref`, `silver_open`, `silver_restricted`), optional `workflow_events_{sor,platform,app}_dataset` landing datasets, V8 JS JCS UDFs, capacity tables/views, wrapper views | Silver readers, custom add-ons |
 | `--mode regional-eval` | Regional perimeter project | Full Silver + regional Gold DDL/gates/judges/quota guard/staging procedures + `agent_eval_handoff` tables + regional outward views (`v_gold_worm_snapshot_candidates`, `v_optimizer_gold_export`) | Regional staging SA, local judges, 2-hop BU/tenant analysts |
-| `--mode gold-hub` | Empty standalone `US` or `EU` Hub project (`0` stand-ins) | `agent_eval_handoff` (`19` schema-pinned tables) + shared/Hub Gold views (`27` Hub views: `v_default_model_pricing` + `26` `source_region`-keyed views) + Hub outward views (`v_capacity_hourly_burndown_export`, `v_staged_capacity_hourly_burndown_export`, `v_app_risk_governance`, `v_lob_model_lifecycle_export`) | FinOps, fleet SLA dashboards, `capacity-export` |
+| `--mode gold-hub` | Empty standalone `US` or `EU` Hub project (`0` stand-ins) | `agent_eval_handoff` (`19` schema-pinned tables) + shared/Hub Gold views (`29` Hub views: `2` static lookup views `v_default_model_pricing` and `v_risk_tier_agreement_gates`, plus `27` `source_region`-keyed views) + Hub outward views (`v_capacity_hourly_burndown_export`, `v_staged_capacity_hourly_burndown_export`, `v_app_risk_governance`, `v_lob_model_lifecycle_export`) | FinOps, fleet SLA dashboards, `capacity-export` |
 | `--mode gold` | Co-located single-project sandbox/small estate | Full Silver + regional Gold + Hub Gold + all outward views in one project | Dev, staging, single-region estates |
 
 ### Bootstrap & Re-Authorization Sequence
@@ -24,7 +24,8 @@ All four modes render from one authoritative `SQL_MANIFEST` (`17` Silver + `31` 
 1. **Provision datasets, KMS/WORM, and IAM via Terraform (`terraform/`):**
    - Use `deployment_profile = "regulated_prod"` for production (locks GCS WORM retention, enforces `deletion_protection = true`).
    - Grant dataset reader IAM on `agent_eval` / `agent_eval_handoff` explicitly to operator/BI reader principals outside base Terraform.
-   - Grant the Hub transfer account read on the regional `agent_eval_handoff` and on no other regional dataset, plus job creation and write on the Hub `agent_eval_handoff` (`ADR-061`). No Terraform resource creates this account or a dataset grant, and these grants have not been tested on BigQuery.
+   - **Optional isolated `workflow_events` landing datasets (`ADR-068`):** To isolate event writers by dataset, set `workflow_events_{sor,platform,app}_dataset_id` in Terraform (creating `google_bigquery_dataset.workflow_events_landing`) and pass the matching `workflow_events_{sor,platform,app}_dataset` settings on `DeploySettings` (defaulting to `silver_internal`). Grant `roles/bigquery.dataEditor` on `workflow_events_sor` strictly to trusted SoR pipelines, on `workflow_events_platform` strictly to platform/gateway controls, and on `workflow_events_app` to application runtimes; `bq-eval bootstrap --apply` automatically applies 2-hop routine auth (`events_landed`, `trace_aux_agg`, `outcome_links`) on each landing dataset.
+   - Grant the Hub transfer account read on the regional `agent_eval_handoff` and on no other regional dataset, plus job creation and write on the Hub `agent_eval_handoff` (`ADR-061`). No Terraform resource creates this account or a dataset grant.
 2. **Validate offline before touching BigQuery:**
    ```bash
    uv run bq-eval bootstrap --mode regional-eval --project-id <region-proj> --source-region us-central1
@@ -69,7 +70,7 @@ uv run bq-eval transfer-handoff \
   --transport gcs_bridge --staging-gcs-uri gs://<hub-bridge-bucket>/handoff --apply
 ```
 
-Transfers are idempotent per `(source_region, window_from_time, window_to_time)`: re-running a window deletes and replaces only that region's affected keys inside one BigQuery `BEGIN TRANSACTION / COMMIT TRANSACTION` block while verifying the 18-table `manifest_sha256` and applying monotonic tombstone guards (`tb.staged_at > x.staged_at`). Backfilling an older window via `refresh_gold_restricted_staging` evaluates outcome merges and late links at the high-water succeeded `window_to_time` (`v_outcome_as_of`) so later merges and links are never rewound.
+Transfers are idempotent per `(source_region, window_from_time, window_to_time)`: re-running a window deletes and replaces only that region's affected keys inside one BigQuery `BEGIN TRANSACTION / COMMIT TRANSACTION` block while verifying the 18-table `manifest_sha256`, advancing a low-water watermark across the open (13-table) and restricted (5-table) writers (`ADR-068`), and applying monotonic tombstone guards (`tb.staged_at > x.staged_at`). Backfilling an older window via `refresh_gold_restricted_staging` evaluates outcome merges and late links at the high-water succeeded `window_to_time` (`v_outcome_as_of`) so later merges and links are never rewound while `gold_handoff_staging_runs` history is retained.
 
 ### Upgrading an Existing Deployment (`ADR-061`)
 
@@ -93,32 +94,43 @@ After the upgrade a reader of `v_outcomes.is_verified` or of a verified count mu
 
 ## 3. Monitoring `v_hub_handoff_health` & Incident Triage
 
-Query `SELECT * FROM <hub_project>.agent_eval.v_hub_handoff_health ORDER BY source_region;` to audit every region feeding a Gold Hub (or `SELECT * FROM <region_project>.agent_eval.v_regional_handoff_staging_health;` inside `--mode regional-eval` when no Hub is deployed):
+- **Hub view (`--mode gold-hub` / `--mode gold`):** `SELECT * FROM <hub_project>.agent_eval.v_hub_handoff_health ORDER BY source_region;` — exposes `health_status`, `staleness_minutes`, `last_staging_status`, and `last_refusal_reason` across all seen regions plus any regions configured via `hub_expected_regions` on `DeploySettings` (`ADR-068`).
+- **Regional view (`--mode regional-eval`):** `SELECT * FROM <region_project>.agent_eval.v_regional_handoff_staging_health;` — exposes `staging_health_status`, `staging_staleness_minutes`, `last_staging_status`, and `last_refusal_reason` (same states except `NEVER_TRANSFERRED`, since no Hub batch table exists in the region).
 
-| `health_status` | Meaning | Diagnostic Query & Recovery |
+| Status (`health_status` / `staging_health_status`) | Meaning | Diagnostic Query & Recovery |
 | :--- | :--- | :--- |
-| `HEALTHY` | Latest staging run succeeded, at least one batch transferred, and zero refused staging runs recorded | Check numeric `staleness_minutes` alongside `HEALTHY` (alert when `staleness_minutes > 1560`, i.e. `> 26h`, by checking Cloud Scheduler / BigQuery Data Transfer logs, source dataset IAM, and `gcs_bridge` bucket permissions, then re-running `transfer-handoff`). |
-| `STAGING_REFUSED` | While this lasts, a transfer brings the run log only; the other 17 hand-off tables and the watermark stay as they are (`ADR-061`). Latest regional staging run failed one of the five fail-closed guards (`zero unit_entitlements`, `tenant-scoped caller`, `open vs restricted settled trace count mismatch`, `active outcome(s) span business units outside caller entitlements`, or `settled outcome trace(s) visible in silver_open are missing from silver_restricted`) | Inspect `SELECT * FROM <region>.agent_eval_handoff.gold_handoff_staging_runs ORDER BY staged_at DESC LIMIT 10`. Fix `unit_entitlements` (ensure staging SA holds `tenant_id = '*'` for all active BUs + `'__unowned__'`) or trace arrival skew, re-run `refresh_gold_restricted_staging`, then re-run `transfer-handoff`; what was staged during the refusal crosses then. |
-| `DEGRADED_RECENT_REFUSAL` | Latest staging run succeeded and batches transferred, but earlier refused staging runs remain in `gold_handoff_staging_runs` | Confirm `gold_handoff_staging_runs` (`ORDER BY staged_at DESC`) shows no missing settled time windows between the refused run and the latest `SUCCEEDED` run; backfilling any skipped `[from_time, to_time)` window safely preserves later outcome merges/links via `v_outcome_as_of`, then run `transfer-handoff`. |
-| `NEVER_TRANSFERRED` | Staging runs or tombstones exist for `source_region`, but zero rows exist in `gold_handoff_batches` | Run an initial `bq-eval transfer-handoff --apply` for the region and verify `v_hub_handoff_health` transitions to `HEALTHY`. |
+| `NEVER_STAGED` | Expected region (via `hub_expected_regions`) or empty regional log has zero staging runs, batches, and tombstones | Verify `refresh_gold_open_staging` and `refresh_gold_restricted_staging` schedules and IAM in the region, then run both once and run `transfer-handoff`. |
+| `STAGING_REFUSED` | Latest regional staging run failed a completeness guard (`run_status = 'REFUSED'`); transfer brings the run log only while the other 17 tables and watermark hold (`ADR-061`). Ranks ahead of `STALLED` so operators see the root cause. | Query `SELECT staged_at, run_status, refusal_reason FROM <region>.agent_eval_handoff.gold_handoff_staging_runs ORDER BY staged_at DESC LIMIT 10` (also shown in `last_refusal_reason`), apply the exact fix below for `refusal_reason`, re-run `refresh_gold_restricted_staging`, then re-run `transfer-handoff`. |
+| `NEVER_TRANSFERRED` *(Hub view only)* | Staging runs or tombstones exist for `source_region`, but zero rows exist in `gold_handoff_batches` | Run an initial `bq-eval transfer-handoff --apply` for the region and confirm `v_hub_handoff_health` transitions to `HEALTHY`. |
+| `STALLED` | `staleness_minutes` (Hub) or `staging_staleness_minutes` (regional) exceeds `handoff_staleness_minutes` (default `120` min; `ADR-068`) | Check Cloud Scheduler / BigQuery Data Transfer logs, regional staging job history, transfer SA read grant on regional `agent_eval_handoff`, and `gcs_bridge` bucket permissions, then re-run staging and `transfer-handoff`. |
+| `DEGRADED_RECENT_REFUSAL` | Latest staging run succeeded and is within `handoff_staleness_minutes`, but earlier `REFUSED` runs remain in `gold_handoff_staging_runs` within the look-back window | Confirm `gold_handoff_staging_runs` (`ORDER BY staged_at DESC`) has no skipped `[window_from_time, window_to_time)` windows; backfill any skipped window via `refresh_gold_restricted_staging` (safe via `v_outcome_as_of`), then run `transfer-handoff`. |
+| `HEALTHY` | Latest staging run succeeded, at least one batch transferred (Hub), within `handoff_staleness_minutes` (`120` min default), and zero recent refusals | Routine monitoring only; track `staleness_minutes` / `staging_staleness_minutes` trend. |
+
+### Actionable Fixes by `gold_handoff_staging_runs.refusal_reason`
+
+1. **`caller has zero unit_entitlements`:** Insert `(principal_email, business_unit, '*')` rows for the regional staging SA in `silver_internal.unit_entitlements` covering every active business unit plus `'__unowned__'`.
+2. **`tenant-scoped caller cannot publish full-unit or tenant-free hand-off rows`:** Replace any non-`'*'` `tenant_id` entitlement row for the staging SA in `silver_internal.unit_entitlements` with `tenant_id = '*'`.
+3. **`open vs restricted settled trace count mismatch for entitled units`:** Verify `silver_restricted` routine authorizations on `_AllSpans` and `silver_internal`, confirm `unit_entitlements` covers all active BUs, wait one settle cycle if caused by late span arrival, and re-run `refresh_gold_restricted_staging`.
+4. **`active outcome(s) span business units outside caller entitlements`:** Add `tenant_id = '*'` entitlements in `silver_internal.unit_entitlements` for every business unit participating in cross-BU outcomes (plus `'__unowned__'`), then re-run `refresh_gold_restricted_staging`.
+5. **`settled outcome trace(s) visible in silver_open are missing from silver_restricted`:** Re-apply routine authorizations (`bq-eval bootstrap --mode regional-eval --project-id <region-proj> --source-region <region> --apply`) and verify `unit_entitlements` covers the look-back window's units, then re-run `refresh_gold_restricted_staging`.
 
 ## 4. Blind Dual-Human SME Calibration Workflow
 
-Scorecard calibration stays **fail-closed** (`NULL` calibrated pass rates and `CPVO`) until blind dual-human SME sheets meet risk-tier `AC2` (`RL-1/2 >= 0.85`, `RL-3 >= 0.80`, `RL-4/5 >= 0.75`), binary cut-point agreement (`>= 0.85`), and sample floors (`>= 10` default, `>= 100` `RL-1`).
+Scorecard calibration stays **fail-closed** (`NULL` calibrated pass rates and `CPVO`) until blind dual-human SME sheets meet risk-tier `AC2` (`RL-1/2 >= 0.85`, `RL-3 >= 0.80`, `RL-4/5 >= 0.75`), binary cut-point agreement (`>= 0.85`), and sample floors (`>= 10` default, `>= 100` `RL-1`). File/CSV/HTML I/O lives in `bq_eval/cli/sme_io.py` (also wrapped by `scripts/blind_sme_kit.py`), while pure scoring and SQL generation live in `bq_eval/core/engine/sme_kit.py` (`ADR-071`).
 
-1. **Export in-region blind cases** (writes salted opaque IDs + `0600` sealed key map; raw prompts stay in-region):
+1. **Export in-region blind cases** (writes `rater_a_blind_sheet.csv`, `rater_b_blind_sheet.csv`, offline workbench HTML, and a `0600` sealed key map; raw prompts stay in-region):
    ```bash
    uv run bq-eval sme-kit export \
      --traces-jsonl <regional_traces.jsonl> \
      --out-dir <in_region_kit_dir> \
      --sealed-key-out <in_region_sealed_key.json>
    ```
-2. **Collect two independent human rater sheets** using the bundled offline HTML workbench or CSV templates inside `<in_region_kit_dir>`.
+2. **Collect two independent human rater sheets** using the bundled offline HTML workbench or the exported `rater_a_blind_sheet.csv` and `rater_b_blind_sheet.csv` templates inside `<in_region_kit_dir>`.
 3. **Import and generate regional `agent_eval.sme_labels` SQL load script:**
    ```bash
    uv run bq-eval sme-kit import \
-     --rater-a-csv <in_region_kit_dir>/rater_a.csv \
-     --rater-b-csv <in_region_kit_dir>/rater_b.csv \
+     --rater-a-csv <in_region_kit_dir>/rater_a_blind_sheet.csv \
+     --rater-b-csv <in_region_kit_dir>/rater_b_blind_sheet.csv \
      --rater-a-id sme-a --rater-b-id sme-b \
      --sealed-key <in_region_sealed_key.json> \
      --receipt-out <in_region_kit_dir>/receipt.json \
@@ -136,6 +148,12 @@ Scorecard calibration stays **fail-closed** (`NULL` calibrated pass rates and `C
   ```
   Every section of the `v1.3` envelope (`three_pool_chargeback.rows`, per-region `residual_schedule_requests`, `burst_metrics_1m`, `app_risk_governance`, `lob_model_lifecycle`) carries explicit `source_region` without mutating `apphub_application_id` or pooling cross-region TPM. The reservation given with `--provisioned-gsus` (and `--reserved-fixed-cost-usd`, `--reserved-pt-capacity-tokens`) is one reservation split between the regions: each region is charged and sized against its own slice, and a region without a sizing request is listed in `regions_without_schedule_request` (`ADR-059`).
 - **Regulated WORM snapshots:** Export rows from regional `v_gold_worm_snapshot_candidates` (which includes `source_region` and `snapshot_sha256`) to the retention-locked GCS WORM bucket provisioned by `terraform/main.tf` while keeping per-subject RTBF DEKs in regional KMS.
+- **Two-project live BigQuery proof (`ADR-072`):** Run the automated region-to-hub proof driver (provisions labelled `bq_eval_proof=region_hub_live` datasets, impersonates an ephemeral transfer SA with read on regional `agent_eval_handoff` only, runs same-location and `gcs_bridge` parity checks, writes `benchmarks/results/region_hub_live_receipt.json`, and tears down resources unless `--keep` is passed; use `--teardown-only` to clean up after an interrupted run):
+  ```bash
+  uv run python -B scripts/run_region_hub_live_proof.py \
+    --region-project <region-proj> --hub-project <hub-proj> \
+    --location US --source-region us-central1 --log-out /tmp/region_hub_live.log
+  ```
 - **Live BigQuery receipt freshness (`sql_file_sha256` covers `sql/**/*.sql` and `sql/**/*.tpl`):**
   - Never overwrite historical `sql_file_sha256` entries in `benchmarks/results/m20_silver_gold_live_receipt.json` without executing a new live BigQuery proof. When SQL changes before the next live run, keep the historical hashes intact with `"sql_changed_since_live_capture": true` and a descriptive `"live_capture_scope"`.
   - After a live two-project dry-run and apply, regenerate both receipts and `benchmarks/results/SHA256SUMS`:
@@ -152,4 +170,4 @@ Record of a past run, kept as measured.
 - **Split deploy modes & zero stand-ins (`3a1f689`):** Deployed `--mode regional-eval --apply` (`169` statements, `685` Silver schema columns) into a regional BigQuery project and `--mode gold-hub --apply` (`62` statements, `404` schema columns, `0` stand-in tables) into an empty Hub project (`US`), both passing with zero errors (`benchmarks/results/m20_silver_gold_live_receipt.json`, bound to `sql_file_sha256` alongside `benchmarks/results/bq_dry_run_receipt.json`).
 - **Watermark transfer parity (`bq_same_location` + `gcs_bridge`):** Executed regional single all-unit staging (`refresh_gold_open_staging` + `refresh_gold_restricted_staging`), then transferred all `18` scalar hand-off tables + `gold_handoff_batches` (`19` schemas) across the two projects via both `bq_same_location` and Mode-3 `gcs_bridge` Parquet transport. `v_staged_agent_eval_and_finops_summary` (region) and standalone Hub `v_agent_eval_and_finops_summary` (aliased as `v_hub_agent_eval_and_finops_summary` in co-located `--mode gold`) matched bit-exact across all `37` columns (`12` traces, `12` judged, `CALIBRATED`, `7` verified outcomes, `0.00433993 USD` CPVO), `v_enterprise_cost_per_verified_outcome` matched `v_hub_cost_per_verified_outcome`, `v_hub_handoff_health` reported `HEALTHY`, and all standalone Hub FinOps views populated without Silver dependencies.
 - **Unmaterialized live summary planner ceiling:** Live unmaterialized `v_live_summary_trace_eval` (`30.4 s`), `v_live_outcome_slices` (`55.5 s`), `v_live_outcome_traces` (`7.6 s`), `v_live_outcome_rollup` (`48.0 s`), `v_outcomes` (`68.6 s`), and `v_skill_lineage_roi` all execute cleanly on BigQuery. Combining both unmaterialized restricted trace-payload TVFs and multi-span outcome roll-up inside unmaterialized regional live `v_agent_eval_and_finops_summary` exceeds BigQuery's single-view query-planning ceiling (`Not enough resources for query planning - query is too complex`), confirming why production dashboards read staged `v_staged_agent_eval_and_finops_summary` (`~1.6 s`) or standalone Hub `v_agent_eval_and_finops_summary` (`~1.2 s`; `v_hub_agent_eval_and_finops_summary` in `--mode gold`).
-- **Since this run:** the live roll-up, the live outcome list and the live skill lineage view also read the calibration status view (`ADR-065`). Whether they still plan on BigQuery is not measured ([open questions](../specs/open-questions.md)).
+- **Since this run (updated live proof measured 2026-12-05, `ADR-072`, `benchmarks/results/region_hub_live_receipt.json`):** Re-executed end-to-end across two US BigQuery projects via `scripts/run_region_hub_live_proof.py` (`sql_changed_since_live_capture: false`, exact SHA-256 across all `50` `.sql`/`.tpl` files: `17` Silver, `31` Gold, `1` transfer `.tpl`, `1` demo loadgen): deployed `regional-eval` (`182` stmts) and empty `gold-hub` (`56` stmts, `0` stand-ins), verified `events_open_3level` (`5` rows), `rule_gate_chain` (`9` rows), and Hub `timestamp_tvf_column` (`2` rows), ran impersonated `bq_same_location` and non-empty `gcs_bridge` Parquet transfers with `AccessDenied` on regional Gold and restricted Silver, audited `0` free-text leaks across all `18` Hub tables (`region_restricted_present: true`), queried all `29` Hub views cleanly (`13` matched `equal` against region, `15` Hub-only populated, `1` `PlanError` on regional unmaterialized `v_agent_eval_and_finops_summary` while Hub returned `2` rows), and completed full auto-teardown. Individual regional live sub-views (`v_live_outcome_rollup`, `v_outcomes`, `v_skill_lineage_roi`) were not queried individually ([open questions](../specs/open-questions.md)).

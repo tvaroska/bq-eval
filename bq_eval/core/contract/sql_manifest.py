@@ -425,10 +425,10 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
     ),
 )
 
-_ENTRY_BY_PATH: dict[str, SqlManifestEntry] = {entry.path: entry for entry in SQL_MANIFEST}
 _STAGE_BY_PATH: dict[str, BootstrapStage] = {entry.path: entry.stage for entry in SQL_MANIFEST}
 
 SQL_TEMPLATE_FILES: tuple[str, ...] = ("gold/templates/gold_hub_transfer.sql.tpl",)
+SQL_DEMO_FILES: tuple[str, ...] = ("demo/demo_time_shift_loadgen.sql",)
 
 OUTWARD_CONTRACT_VIEWS: tuple[str, ...] = (
     "v_capacity_hourly_burndown_export",
@@ -445,7 +445,7 @@ def manifest_entries_for_mode(
     *,
     layer: SqlLayer | None = None,
 ) -> tuple[SqlManifestEntry, ...]:
-    """Return ordered manifest entries active in `mode`, optionally filtered by `layer`."""
+    """Return ordered manifest entries active in `mode`, optionally filtered by `layer` (`'silver'` or `'gold'`)."""
     return tuple(
         entry
         for entry in SQL_MANIFEST
@@ -458,29 +458,17 @@ def manifest_paths_for_mode(
     *,
     layer: SqlLayer | None = None,
 ) -> tuple[str, ...]:
-    """Return ordered SQL file paths active in `mode`, optionally filtered by `layer`."""
+    """Return ordered repo-relative SQL paths active in `mode`, optionally filtered by `layer`."""
     return tuple(entry.path for entry in manifest_entries_for_mode(mode, layer=layer))
 
 
-def manifest_entry_by_path(rel_path: str) -> SqlManifestEntry | None:
-    """Return manifest entry for `rel_path`, or `None` if untracked."""
-    return _ENTRY_BY_PATH.get(rel_path)
-
-
 def manifest_ci_only_paths(layer: SqlLayer) -> tuple[str, ...]:
-    """Return ordered SQL file paths required for the fast CI-only offline runner profile."""
+    """Return ordered repo-relative SQL paths in `layer` required by the fast CI-only offline runner profile."""
     return tuple(entry.path for entry in SQL_MANIFEST if entry.layer == layer and entry.ci_only)
 
 
-def manifest_open_only_gold_paths() -> frozenset[str]:
-    """Return Gold SQL paths that must never reference restricted, internal, or Bronze datasets."""
-    return frozenset(
-        entry.path for entry in SQL_MANIFEST if entry.layer == "gold" and entry.open_only
-    )
-
-
 def manifest_hub_dry_run_paths() -> frozenset[str]:
-    """Return Gold SQL paths targeting the Hub project during split-project live dry-runs."""
+    """Return Gold SQL paths targeting the Hub project during split-project live dry-runs (empty inputs; never raises)."""
     return frozenset(
         entry.path
         for entry in SQL_MANIFEST
@@ -489,7 +477,7 @@ def manifest_hub_dry_run_paths() -> frozenset[str]:
 
 
 def manifest_stage_for_path(rel_path: str) -> str:
-    """Return topological bootstrap batch stage for a manifest SQL path."""
+    """Return topological bootstrap batch stage name for `rel_path` (falls back by layer prefix or `'custom'`)."""
     stage = _STAGE_BY_PATH.get(rel_path)
     if stage is not None:
         return stage

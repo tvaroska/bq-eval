@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.deploy.engine.bootstrap import (
     validate_bootstrap_offline,
@@ -121,7 +122,9 @@ def _assert_hub_resilience_and_orphan_guard(
 @pytest.mark.unit
 def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
     """`gold-hub` has zero dangling refs, zero `tenant_id`, zero restricted refs, and positive controls."""
-    report, stmts = validate_bootstrap_offline(mode="gold-hub", project_id="hub-proj")
+    report, stmts = validate_bootstrap_offline(
+        DeploySettings(mode="gold-hub", project_id="hub-proj")
+    )
     assert report.passed, report.errors
     joined = "\n;\n".join(stmt for _, stmt in stmts)
 
@@ -173,7 +176,7 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     bad_tenant, _ = validate_bootstrap_offline(
-        mode="gold-hub", project_id="hub-proj", sql_dir=mutated_sql
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mutated_sql
     )
     assert not bad_tenant.passed
     assert any("tenant_id" in err for err in bad_tenant.errors), bad_tenant.errors
@@ -185,7 +188,7 @@ def test_gold_hub_mode_closure_and_boundary_guards(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     bad_verdict, _ = validate_bootstrap_offline(
-        mode="gold-hub", project_id="hub-proj", sql_dir=mutated_sql
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mutated_sql
     )
     assert not bad_verdict.passed
     assert any("v_eval_verdicts_text_free" in err for err in bad_verdict.errors), bad_verdict.errors
@@ -233,6 +236,66 @@ def test_single_summary_body_prevents_live_staged_hub_drift() -> None:
     assert "source_region" in live_cols
     assert "missing_session_context_count" in live_cols
     assert len(live_cols) == 37
+
+
+def _seed_isolated_hub_parity_region(region: OfflineSqlRunner, spans: list[object]) -> None:
+    region.load_rows(
+        "silver_internal.workflow_events_sor",
+        [
+            {
+                "event_id": f"ev-close-{idx}",
+                "event_time": "2026-11-25T10:05:00+00:00",
+                "event_type": "outcome.closed",
+                "source_system": "core_ledger",
+                "outcome_id": f"out-hub-{idx}",
+                "trace_id": f"tr-hub-ok-{idx:02d}",
+                "payload_json": json.dumps(
+                    {
+                        "outcome_status": "succeeded" if idx < 3 else "failed",
+                        "evaluation_score_label": "verified",
+                    }
+                ),
+            }
+            for idx in range(4)
+        ],
+        append=True,
+    )
+    eval_rows = [
+        {
+            "eval_id": f"ev-hub-{s.trace_id}",  # type: ignore[attr-defined]
+            "eval_run_id": "run-hub-1",
+            "trace_id": s.trace_id,  # type: ignore[attr-defined]
+            "apphub_application_id": "hub-parity-app",
+            "rubric_id": "groundedness_4pt_v1",
+            "judge_model": "gemini-3.8-flash",
+            "sampling_stratum": (
+                "ERROR_OR_SLA_TAIL" if s.latency_ms > 5000 else "CANARY_5PCT"  # type: ignore[attr-defined]
+            ),
+            "rule0_pass": True,
+            "reasoning_trace": "SENSITIVE_IN_REGION_RATIONALE_DO_NOT_EXPORT",
+            "ordinal_score": 4 if idx % 4 != 0 else 1,
+            "binary_pass": idx % 4 != 0,
+            "judge_status": "SCORED",
+            "judge_input_tokens": 600,
+            "judge_output_tokens": 60,
+            "judge_thinking_tokens": 0,
+            "evaluated_at": "2026-11-25T10:06:00+00:00",
+        }
+        for idx, s in enumerate(spans)
+    ]
+    region.load_rows("agent_eval.eval_results", eval_rows, append=True)
+    seed_sme_confusion(
+        region,
+        "hub-parity-app",
+        ConfusionMatrix(tp=18, fn=1, tn=8, fp=1),
+        sampling_stratum="HEALTHY_POPULATION",
+    )
+    seed_sme_confusion(
+        region,
+        "hub-parity-app",
+        ConfusionMatrix(tp=18, fn=1, tn=8, fp=1),
+        sampling_stratum="ERROR_OR_SLA_TAIL",
+    )
 
 
 @pytest.mark.slow
@@ -284,61 +347,7 @@ def test_region_to_hub_handoff_end_to_end_isolated_hub_execution() -> None:
         current_date_utc="2026-11-25",
         current_timestamp_utc="2026-11-25T12:00:00+00:00",
     ) as region:
-        region.load_rows(
-            "silver_internal.workflow_events_sor",
-            [
-                {
-                    "event_id": f"ev-close-{idx}",
-                    "event_time": "2026-11-25T10:05:00+00:00",
-                    "event_type": "outcome.closed",
-                    "source_system": "core_ledger",
-                    "outcome_id": f"out-hub-{idx}",
-                    "trace_id": f"tr-hub-ok-{idx:02d}",
-                    "payload_json": json.dumps(
-                        {
-                            "outcome_status": "succeeded" if idx < 3 else "failed",
-                            "evaluation_score_label": "verified",
-                        }
-                    ),
-                }
-                for idx in range(4)
-            ],
-            append=True,
-        )
-        eval_rows = [
-            {
-                "eval_id": f"ev-hub-{s.trace_id}",
-                "eval_run_id": "run-hub-1",
-                "trace_id": s.trace_id,
-                "apphub_application_id": "hub-parity-app",
-                "rubric_id": "groundedness_4pt_v1",
-                "judge_model": "gemini-3.8-flash",
-                "sampling_stratum": "ERROR_OR_SLA_TAIL" if s.latency_ms > 5000 else "CANARY_5PCT",
-                "rule0_pass": True,
-                "reasoning_trace": "SENSITIVE_IN_REGION_RATIONALE_DO_NOT_EXPORT",
-                "ordinal_score": 4 if idx % 4 != 0 else 1,
-                "binary_pass": idx % 4 != 0,
-                "judge_status": "SCORED",
-                "judge_input_tokens": 600,
-                "judge_output_tokens": 60,
-                "judge_thinking_tokens": 0,
-                "evaluated_at": "2026-11-25T10:06:00+00:00",
-            }
-            for idx, s in enumerate(spans)
-        ]
-        region.load_rows("agent_eval.eval_results", eval_rows, append=True)
-        seed_sme_confusion(
-            region,
-            "hub-parity-app",
-            ConfusionMatrix(tp=18, fn=1, tn=8, fp=1),
-            sampling_stratum="HEALTHY_POPULATION",
-        )
-        seed_sme_confusion(
-            region,
-            "hub-parity-app",
-            ConfusionMatrix(tp=18, fn=1, tn=8, fp=1),
-            sampling_stratum="ERROR_OR_SLA_TAIL",
-        )
+        _seed_isolated_hub_parity_region(region, list(spans))
 
         # Call regional staging twice to verify idempotent hand-off publication (open + restricted).
         for _ in range(2):

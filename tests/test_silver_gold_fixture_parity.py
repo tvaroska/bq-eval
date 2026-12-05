@@ -1,4 +1,4 @@
-"""Gold-over-Silver fixture parity tests pinning Gold views over `tests/fixtures/silver/manifest.json` (`T-24`)."""
+"""Gold-over-Silver fixture parity tests pinning Gold views over `tests/fixtures/silver/manifest.json`."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ _EXPECTED_MANIFEST_GOLD_EVAL: dict[str, tuple[str, str, int, str | None, int]] =
 
 @pytest.mark.sql_runner
 def test_gold_views_match_silver_manifest_fixtures() -> None:
-    """`T-24`: Pin Gold trace evaluation, Rule-0 diagnostics, unpriced propagation, and waterfall over Silver manifest."""
+    """Pin Gold trace evaluation, Rule-0 diagnostics, unpriced propagation, and waterfall over Silver manifest."""
     cfg = RunnerConfig(
         current_date_utc="2026-11-26",
         current_timestamp_utc="2026-11-26T18:00:00+00:00",
@@ -50,7 +50,7 @@ def test_gold_views_match_silver_manifest_fixtures() -> None:
             append=True,
         )
 
-        # All 10 traces exist in Silver; 9 are settled turns (`S-34` excludes the non-turn trace).
+        # All 10 traces exist in Silver; 9 are settled turns (excludes the non-turn trace).
         raw_traces = runner.query(
             "SELECT trace_id, is_turn FROM `showcase-project.silver_restricted.traces`"
             "(TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2026-11-30 00:00:00 UTC')"
@@ -97,7 +97,7 @@ def test_gold_views_match_silver_manifest_fixtures() -> None:
 
 @pytest.mark.slow
 def test_gold_summary_over_silver_manifest_enforces_entitlements() -> None:
-    """`T-24`: Unentitled caller gets an empty Gold summary cleanly; BU principals see only their own apps."""
+    """Unentitled caller gets an empty Gold summary cleanly; BU principals see only their own apps."""
     base_cfg = {
         "current_date_utc": "2026-11-26",
         "current_timestamp_utc": "2026-11-26T18:00:00+00:00",

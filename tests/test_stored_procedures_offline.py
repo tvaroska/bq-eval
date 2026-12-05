@@ -1,4 +1,4 @@
-"""Offline execution and AST verification of all three BigQuery stored procedures (`T-21`, `S-35`)."""
+"""Offline execution and AST verification of all three BigQuery stored procedures."""
 
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ def _seed_proc_warehouse(runner: OfflineSqlRunner, app_id: str) -> None:
 
 @pytest.mark.unit
 def test_procedure_bodies_parse_with_sqlglot() -> None:
-    """`T-21`: `parse_bigquery_sql` parses every inner SQL statement across all 3 stored-procedure files."""
+    """`parse_bigquery_sql` parses every inner SQL statement across all 3 stored-procedure files."""
     for rel in (
         "gold/regional/staging_open.sql",
         "gold/regional/staging_restricted.sql",
@@ -111,7 +111,7 @@ def test_procedure_bodies_parse_with_sqlglot() -> None:
 
 @pytest.mark.sql_runner
 def test_refresh_gold_open_staging_reentrant_and_window_bounded() -> None:
-    """`T-21`/`S-35`: `refresh_gold_open_staging` runs twice in one session and preserves out-of-window rows."""
+    """`refresh_gold_open_staging` runs twice in one session and preserves out-of-window rows."""
     with open_silver_gold_runner(
         RunnerConfig(
             current_date_utc="2026-11-21",
@@ -159,15 +159,155 @@ def test_refresh_gold_open_staging_reentrant_and_window_bounded() -> None:
         kpi_rows = runner.query(
             "SELECT usage_hour, span_count, total_cost_usd FROM `agent_eval.v_staged_capacity_hourly_burndown_export` ORDER BY usage_hour"
         ).rows
-        # Out-of-window 15:00 KPI row MUST survive the 10:00..11:00 DELETE upper bound (`T-21` mutant).
+        # Out-of-window 15:00 KPI row MUST survive the 10:00..11:00 DELETE upper bound.
         assert len(kpi_rows) == 2
         assert all(int(str(r["span_count"])) == 1 for r in kpi_rows)
         assert all(r["total_cost_usd"] is not None for r in kpi_rows)
 
 
+def _seed_restricted_staging_model_policy_rows(runner: OfflineSqlRunner) -> None:
+    _seed_proc_warehouse(runner, "rest-proc-app")
+    runner.load_rows(
+        "silver_ref.allowed_models",
+        [
+            {
+                "provider": "google",
+                "model": "gemini-3.8-flash",
+                "region": "*",
+                "environment": "*",
+                "business_unit": "*",
+                "risk_tier": "*",
+                "app_id": "*",
+                "is_allowed": True,
+                "invokable_status": "active",
+                "zdr_allowed": True,
+                "lifecycle_tier": "long_term_ga",
+                "eol_date": "2028-12-31",
+                "deprecation_notice_days": 365,
+                "migration_target_model": None,
+                "min_cache_tokens": 2048,
+                "effective_from": "2026-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+            {
+                "provider": "google",
+                "model": "gemini-4-carbon",
+                "region": "*",
+                "environment": "*",
+                "business_unit": "*",
+                "risk_tier": "*",
+                "app_id": "*",
+                "is_allowed": False,
+                "invokable_status": "drain",
+                "zdr_allowed": False,
+                "lifecycle_tier": "short_term_ga",
+                "eol_date": "2027-03-01",
+                "deprecation_notice_days": 90,
+                "migration_target_model": "gemini-4-argon",
+                "min_cache_tokens": 4096,
+                "effective_from": "2026-01-01T00:00:00+00:00",
+                "effective_to": None,
+            },
+        ],
+        append=False,
+    )
+    runner.load_rows(
+        "obs_traces._AllSpans",
+        [
+            _proc_span(
+                "tr-rest-pass",
+                "sp-rp-1",
+                "2026-11-21T10:10:00+00:00",
+                app_id="rest-proc-app",
+                outcome_id="out-pass",
+                extra_attrs={"bq_eval.tenant_id": "tenant-a"},
+            ),
+            _proc_span(
+                "tr-rest-r0fail",
+                "sp-rf-1",
+                "2026-11-21T10:12:00+00:00",
+                app_id="rest-proc-app",
+                status_code=1,
+                outcome_id="out-r0fail",
+                extra_attrs={
+                    "bq_eval.tenant_id": "tenant-a",
+                    "gen_ai.request.model": "gemini-4-carbon",
+                },
+            ),
+        ],
+        append=False,
+    )
+    runner.load_rows(
+        "platform_traces._AllSpans",
+        [
+            {
+                "trace_id": tid,
+                "span_id": f"sp-gw-{idx}",
+                "parent_span_id": pid,
+                "name": "gateway_ingress",
+                "kind": 1,
+                "start_time": ts,
+                "end_time": ts,
+                "receive_time": ts,
+                "status": {"code": 1, "message": ""},
+                "trace_state": "",
+                "attributes": json.dumps(
+                    {
+                        "gen_ai.operation.name": "gateway_ingress",
+                        "bq_eval.caller_app_id": "rest-proc-app",
+                        "enduser.id": "user-1",
+                    }
+                ),
+                "resource": {
+                    "attributes": json.dumps(
+                        {
+                            "service.name": "ai-gateway",
+                            "deployment.environment.name": "prod",
+                        }
+                    )
+                },
+                "instrumentation_scope": {"name": "bq_eval.test", "version": "1.0"},
+                "events": [],
+                "links": [],
+            }
+            for idx, (tid, pid, ts) in enumerate(
+                (
+                    ("tr-rest-pass", "sp-rp-1", "2026-11-21T10:10:00+00:00"),
+                    ("tr-rest-r0fail", "sp-rf-1", "2026-11-21T10:12:00+00:00"),
+                )
+            )
+        ],
+        append=False,
+    )
+    runner.load_rows(
+        "silver_internal.workflow_events_sor",
+        [
+            {
+                "event_id": "ev-close-pass",
+                "event_time": "2026-11-21T10:11:00+00:00",
+                "event_type": "outcome.closed",
+                "source_system": "core_ledger",
+                "trace_id": "tr-rest-pass",
+                "outcome_id": "out-pass",
+                "payload_json": '{"outcome_status":"succeeded"}',
+            },
+            {
+                "event_id": "ev-close-r0fail",
+                "event_time": "2026-11-21T10:13:00+00:00",
+                "event_type": "outcome.closed",
+                "source_system": "core_ledger",
+                "trace_id": "tr-rest-r0fail",
+                "outcome_id": "out-r0fail",
+                "payload_json": '{"outcome_status":"succeeded"}',
+            },
+        ],
+        append=False,
+    )
+
+
 @pytest.mark.sql_runner
 def test_refresh_gold_restricted_staging_reentrant_and_outcome_rule0_gate() -> None:
-    """`T-21`/`S-35`: `refresh_gold_restricted_staging` runs twice and requires `rule0_pass` for verified outcomes."""
+    """`refresh_gold_restricted_staging` runs twice and requires `rule0_pass` for verified outcomes."""
     with open_silver_gold_runner(
         RunnerConfig(
             current_date_utc="2026-11-21",
@@ -175,145 +315,8 @@ def test_refresh_gold_restricted_staging_reentrant_and_outcome_rule0_gate() -> N
             default_dataset="agent_eval",
         )
     ) as runner:
-        _seed_proc_warehouse(runner, "rest-proc-app")
-        runner.load_rows(
-            "silver_ref.allowed_models",
-            [
-                {
-                    "provider": "google",
-                    "model": "gemini-3.8-flash",
-                    "region": "*",
-                    "environment": "*",
-                    "business_unit": "*",
-                    "risk_tier": "*",
-                    "app_id": "*",
-                    "is_allowed": True,
-                    "invokable_status": "active",
-                    "zdr_allowed": True,
-                    "lifecycle_tier": "long_term_ga",
-                    "eol_date": "2028-12-31",
-                    "deprecation_notice_days": 365,
-                    "migration_target_model": None,
-                    "min_cache_tokens": 2048,
-                    "effective_from": "2026-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-                {
-                    "provider": "google",
-                    "model": "gemini-4-carbon",
-                    "region": "*",
-                    "environment": "*",
-                    "business_unit": "*",
-                    "risk_tier": "*",
-                    "app_id": "*",
-                    "is_allowed": False,
-                    "invokable_status": "drain",
-                    "zdr_allowed": False,
-                    "lifecycle_tier": "short_term_ga",
-                    "eol_date": "2027-03-01",
-                    "deprecation_notice_days": 90,
-                    "migration_target_model": "gemini-4-argon",
-                    "min_cache_tokens": 4096,
-                    "effective_from": "2026-01-01T00:00:00+00:00",
-                    "effective_to": None,
-                },
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "obs_traces._AllSpans",
-            [
-                _proc_span(
-                    "tr-rest-pass",
-                    "sp-rp-1",
-                    "2026-11-21T10:10:00+00:00",
-                    app_id="rest-proc-app",
-                    outcome_id="out-pass",
-                    extra_attrs={"bq_eval.tenant_id": "tenant-a"},
-                ),
-                # Clean root span (root_error_trace_count=0) failing Gold-only Rule 0 (`MODEL_DENY`) kills `M_T21_rest_out_r0`.
-                _proc_span(
-                    "tr-rest-r0fail",
-                    "sp-rf-1",
-                    "2026-11-21T10:12:00+00:00",
-                    app_id="rest-proc-app",
-                    status_code=1,
-                    outcome_id="out-r0fail",
-                    extra_attrs={
-                        "bq_eval.tenant_id": "tenant-a",
-                        "gen_ai.request.model": "gemini-4-carbon",
-                    },
-                ),
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "platform_traces._AllSpans",
-            [
-                {
-                    "trace_id": tid,
-                    "span_id": f"sp-gw-{idx}",
-                    "parent_span_id": pid,
-                    "name": "gateway_ingress",
-                    "kind": 1,
-                    "start_time": ts,
-                    "end_time": ts,
-                    "receive_time": ts,
-                    "status": {"code": 1, "message": ""},
-                    "trace_state": "",
-                    "attributes": json.dumps(
-                        {
-                            "gen_ai.operation.name": "gateway_ingress",
-                            "bq_eval.caller_app_id": "rest-proc-app",
-                            "enduser.id": "user-1",
-                        }
-                    ),
-                    "resource": {
-                        "attributes": json.dumps(
-                            {
-                                "service.name": "ai-gateway",
-                                "deployment.environment.name": "prod",
-                            }
-                        )
-                    },
-                    "instrumentation_scope": {"name": "bq_eval.test", "version": "1.0"},
-                    "events": [],
-                    "links": [],
-                }
-                for idx, (tid, pid, ts) in enumerate(
-                    (
-                        ("tr-rest-pass", "sp-rp-1", "2026-11-21T10:10:00+00:00"),
-                        ("tr-rest-r0fail", "sp-rf-1", "2026-11-21T10:12:00+00:00"),
-                    )
-                )
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "silver_internal.workflow_events_sor",
-            [
-                {
-                    "event_id": "ev-close-pass",
-                    "event_time": "2026-11-21T10:11:00+00:00",
-                    "event_type": "outcome.closed",
-                    "source_system": "core_ledger",
-                    "trace_id": "tr-rest-pass",
-                    "outcome_id": "out-pass",
-                    "payload_json": '{"outcome_status":"succeeded"}',
-                },
-                {
-                    "event_id": "ev-close-r0fail",
-                    "event_time": "2026-11-21T10:13:00+00:00",
-                    "event_type": "outcome.closed",
-                    "source_system": "core_ledger",
-                    "trace_id": "tr-rest-r0fail",
-                    "outcome_id": "out-r0fail",
-                    "payload_json": '{"outcome_status":"succeeded"}',
-                },
-            ],
-            append=False,
-        )
-        # Call TWICE consecutively to verify `CREATE OR REPLACE TEMP TABLE` re-entrancy (`S-35`).
+        _seed_restricted_staging_model_policy_rows(runner)
+        # Call TWICE consecutively to verify `CREATE OR REPLACE TEMP TABLE` re-entrancy.
         for _ in range(2):
             runner.call_procedure(
                 "agent_eval_internal.refresh_gold_restricted_staging",
@@ -337,13 +340,13 @@ def test_refresh_gold_restricted_staging_reentrant_and_outcome_rule0_gate() -> N
             ).rows
         }
         assert int(str(staged_out["out-pass"]["is_verified"])) == 1
-        # Kills `T-21` mutant: closed succeeded outcome with Rule-0 failing trace MUST NOT be verified!
+        # Kills mutant: closed succeeded outcome with Rule-0 failing trace MUST NOT be verified!
         assert int(str(staged_out["out-r0fail"]["is_verified"])) == 0
 
 
 @pytest.mark.sql_runner
 def test_run_daily_quota_guarded_judge_commits_blocks_and_records_errors() -> None:
-    """`T-21`/`S-35`: `run_daily_quota_guarded_judge` executes offline across NO_CANDIDATES, COMMITTED, QUOTA_EXCEEDED, FAILED_BILLED."""
+    """`run_daily_quota_guarded_judge` executes offline across NO_CANDIDATES, COMMITTED, QUOTA_EXCEEDED, FAILED_BILLED."""
     with open_silver_gold_runner(
         RunnerConfig(
             current_date_utc="2026-11-21",
@@ -469,7 +472,7 @@ def test_run_daily_quota_guarded_judge_commits_blocks_and_records_errors() -> No
 
 @pytest.mark.sql_runner
 def test_run_daily_quota_guarded_judge_stamps_tail_and_canary_strata() -> None:
-    """`S-36`: `run_daily_quota_guarded_judge` samples tails at 100% even at 0% canary and writes per-row `sampling_stratum`."""
+    """`run_daily_quota_guarded_judge` samples tails at 100% even at 0% canary and writes per-row `sampling_stratum`."""
     with open_silver_gold_runner(
         RunnerConfig(
             current_date_utc="2026-11-21",
@@ -574,8 +577,8 @@ def test_run_daily_quota_guarded_judge_stamps_tail_and_canary_strata() -> None:
 
 
 @pytest.mark.sql_runner
-def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
-    """`S-38`: Pricing/rubric MERGEs update matched rows; restricted staging deletes stale window rows; traceless approvals resolve BU; RAP ships."""
+def test_pricing_and_rubric_merges_update_matched_rows_and_ship_rap() -> None:
+    """Pricing and rubric MERGEs update matched rows, and Silver reference SQL ships row access policies."""
     ref_sql = (SQL_DIR / "silver" / "reference.sql").read_text(encoding="utf-8")
     assert "CREATE OR REPLACE ROW ACCESS POLICY" in ref_sql
 
@@ -587,8 +590,7 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             session_user="retail-sa@example.invalid",
         )
     ) as runner:
-        _seed_proc_warehouse(runner, "s38-app")
-        # Seed stale pricing and rubric rows with matching PKs before re-running MERGE scripts.
+        _seed_proc_warehouse(runner, "merge-app")
         runner.conn.execute(
             "UPDATE agent_eval__model_pricing_catalog "
             "SET input_usd_per_1m = 999.0 WHERE model_name = 'gemini-3.8-flash'"
@@ -597,10 +599,8 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             "UPDATE agent_eval__rubrics "
             "SET rubric_prompt = 'STALE_PROMPT' WHERE rubric_id = 'groundedness_4pt_v1'"
         )
-        pricing_sql = (SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text(encoding="utf-8")
-        rubrics_sql = (SQL_DIR / "gold" / "shared" / "rubrics_seed.sql").read_text(encoding="utf-8")
-        runner.register_sql(pricing_sql)
-        runner.register_sql(rubrics_sql)
+        runner.register_sql((SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text("utf-8"))
+        runner.register_sql((SQL_DIR / "gold" / "shared" / "rubrics_seed.sql").read_text("utf-8"))
         price_row = runner.query(
             "SELECT input_usd_per_1m FROM `agent_eval.model_pricing_catalog` WHERE model_name = 'gemini-3.8-flash'"
         ).rows[0]
@@ -610,24 +610,44 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
         ).rows[0]
         assert str(rubric_row["rubric_prompt"]) != "STALE_PROMPT"
 
-        # Seed window [10:00, 11:00) + future trace [15:00, 16:00), then clear [10:00, 11:00) inputs and re-run.
+
+@pytest.mark.sql_runner
+def test_restricted_staging_deletes_stale_window_rows_and_resolves_traceless_approval_bu() -> None:
+    """Traceless approval resolves BU via outcome_id, and restricted staging deletes stale window rows."""
+    with open_silver_gold_runner(
+        RunnerConfig(
+            current_date_utc="2026-11-21",
+            current_timestamp_utc="2026-11-21T12:00:00+00:00",
+            default_dataset="agent_eval",
+            session_user="retail-sa@example.invalid",
+        )
+    ) as runner:
+        _seed_proc_warehouse(runner, "win-app")
+        keep_obs = _proc_span(
+            "tr-win-keep",
+            "sp-win-2",
+            "2026-11-21T15:15:00+00:00",
+            app_id="win-app",
+            outcome_id="out-win-keep",
+        )
+        keep_gw = _proc_span(
+            "tr-win-keep",
+            "sp-win-gw2",
+            "2026-11-21T15:15:00+00:00",
+            app_id="ai-gateway",
+            extra_attrs={"bq_eval.caller_app_id": "win-app", "enduser.id": "user-1"},
+        )
         runner.load_rows(
             "obs_traces._AllSpans",
             [
                 _proc_span(
-                    "tr-s38-stale",
-                    "sp-s38-1",
+                    "tr-win-stale",
+                    "sp-win-1",
                     "2026-11-21T10:15:00+00:00",
-                    app_id="s38-app",
-                    outcome_id="out-s38-stale",
+                    app_id="win-app",
+                    outcome_id="out-win-stale",
                 ),
-                _proc_span(
-                    "tr-s38-keep",
-                    "sp-s38-2",
-                    "2026-11-21T15:15:00+00:00",
-                    app_id="s38-app",
-                    outcome_id="out-s38-keep",
-                ),
+                keep_obs,
             ],
             append=False,
         )
@@ -635,19 +655,13 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             "platform_traces._AllSpans",
             [
                 _proc_span(
-                    "tr-s38-stale",
-                    "sp-s38-gw1",
+                    "tr-win-stale",
+                    "sp-win-gw1",
                     "2026-11-21T10:15:00+00:00",
                     app_id="ai-gateway",
-                    extra_attrs={"bq_eval.caller_app_id": "s38-app", "enduser.id": "user-1"},
+                    extra_attrs={"bq_eval.caller_app_id": "win-app", "enduser.id": "user-1"},
                 ),
-                _proc_span(
-                    "tr-s38-keep",
-                    "sp-s38-gw2",
-                    "2026-11-21T15:15:00+00:00",
-                    app_id="ai-gateway",
-                    extra_attrs={"bq_eval.caller_app_id": "s38-app", "enduser.id": "user-1"},
-                ),
+                keep_gw,
             ],
             append=False,
         )
@@ -655,21 +669,21 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             "silver_internal.workflow_events_sor",
             [
                 {
-                    "event_id": "ev-s38-close-stale",
+                    "event_id": "ev-win-close-stale",
                     "event_time": "2026-11-21T10:16:00+00:00",
                     "event_type": "outcome.closed",
                     "source_system": "core_ledger",
-                    "trace_id": "tr-s38-stale",
-                    "outcome_id": "out-s38-stale",
+                    "trace_id": "tr-win-stale",
+                    "outcome_id": "out-win-stale",
                     "payload_json": '{"outcome_status":"succeeded"}',
                 },
                 {
-                    "event_id": "ev-s38-appr-notrace",
+                    "event_id": "ev-win-appr-notrace",
                     "event_time": "2026-11-21T10:20:00+00:00",
                     "event_type": "outcome.approved",
                     "source_system": "approval_service",
                     "trace_id": None,
-                    "outcome_id": "out-s38-stale",
+                    "outcome_id": "out-win-stale",
                     "action_args": '{"amount":100}',
                     "payload_json": '{"tool_name":"wire_transfer"}',
                 },
@@ -687,17 +701,16 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             ],
             append=False,
         )
-        # Traceless approval lacking payload owner resolves to retail via outcome_id so retail-sa sees it.
         ev_rows = runner.query(
             "SELECT event_id, trace_owner_app_id FROM `silver_restricted.events`(TIMESTAMP '2026-11-21 10:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
-            "WHERE event_id = 'ev-s38-appr-notrace'"
+            "WHERE event_id = 'ev-win-appr-notrace'"
         ).rows
-        assert ev_rows == ({"event_id": "ev-s38-appr-notrace", "trace_owner_app_id": "s38-app"},)
+        assert ev_rows == ({"event_id": "ev-win-appr-notrace", "trace_owner_app_id": "win-app"},)
         bu_rows = runner.query(
             "SELECT event_id, business_unit FROM `silver_internal.events_base`(TIMESTAMP '2026-11-21 10:00:00 UTC', TIMESTAMP '2026-11-21 11:00:00 UTC') "
-            "WHERE event_id = 'ev-s38-appr-notrace'"
+            "WHERE event_id = 'ev-win-appr-notrace'"
         ).rows
-        assert bu_rows == ({"event_id": "ev-s38-appr-notrace", "business_unit": "retail"},)
+        assert bu_rows == ({"event_id": "ev-win-appr-notrace", "business_unit": "retail"},)
 
         runner.call_procedure(
             "agent_eval_internal.refresh_gold_restricted_staging",
@@ -709,33 +722,8 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
             "2026-11-21T10:00:00+00:00",
             "2026-11-21T11:00:00+00:00",
         )
-        # Remove the stale trace & outcome inside [10:00, 11:00) and re-run that window.
-        runner.load_rows(
-            "obs_traces._AllSpans",
-            [
-                _proc_span(
-                    "tr-s38-keep",
-                    "sp-s38-2",
-                    "2026-11-21T15:15:00+00:00",
-                    app_id="s38-app",
-                    outcome_id="out-s38-keep",
-                )
-            ],
-            append=False,
-        )
-        runner.load_rows(
-            "platform_traces._AllSpans",
-            [
-                _proc_span(
-                    "tr-s38-keep",
-                    "sp-s38-gw2",
-                    "2026-11-21T15:15:00+00:00",
-                    app_id="ai-gateway",
-                    extra_attrs={"bq_eval.caller_app_id": "s38-app", "enduser.id": "user-1"},
-                )
-            ],
-            append=False,
-        )
+        runner.load_rows("obs_traces._AllSpans", [keep_obs], append=False)
+        runner.load_rows("platform_traces._AllSpans", [keep_gw], append=False)
         runner.load_rows("silver_internal.workflow_events_sor", (), append=False)
         runner.call_procedure(
             "agent_eval_internal.refresh_gold_restricted_staging",
@@ -754,7 +742,5 @@ def test_s38_merges_window_deletes_events_bu_and_rap() -> None:
                 "SELECT outcome_id FROM `agent_eval_internal.gold_staged_outcomes`"
             ).rows
         }
-        assert "tr-s38-stale" not in remaining_tr
-        assert "tr-s38-keep" in remaining_tr
-        assert "out-s38-stale" not in remaining_out
-        assert "out-s38-keep" in remaining_out
+        assert "tr-win-stale" not in remaining_tr and "tr-win-keep" in remaining_tr
+        assert "out-win-stale" not in remaining_out and "out-win-keep" in remaining_out

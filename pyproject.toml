@@ -11,14 +11,20 @@ license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
   "pydantic>=2.7.0",
-  "sqlglot>=25.0.0",
 ]
 
 [project.scripts]
 bq-eval = "bq_eval.cli:main"
 
 [project.optional-dependencies]
+runner = [
+  "sqlglot>=25.0.0",
+]
+demo = [
+  "bq-eval[runner]",
+]
 dev = [
+  "bq-eval[demo,runner]",
   "ast-grep-cli>=0.35",
   "mypy>=1.11.0",
   "pytest>=8.0.0",

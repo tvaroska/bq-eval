@@ -10,13 +10,15 @@ from __future__ import annotations
 import hashlib
 import itertools
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from bq_eval.core.contract.handoff import (
     HANDOFF_SCHEMA_TABLES,
+    OPEN_HANDOFF_TABLES,
+    RESTRICTED_HANDOFF_TABLES,
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
     HandoffTransferReceipt,
@@ -124,6 +126,13 @@ def validate_handoff_transfer_spec(
     return normalized, format_bq_ts(from_dt), format_bq_ts(to_dt)
 
 
+def _writer_watermark_union(tables: Sequence[str]) -> str:
+    return "\n            UNION ALL ".join(
+        f"SELECT MAX(staged_at) AS ts FROM _xfer_{tname}"  # noqa: S608
+        for tname in tables
+    )
+
+
 def _template_vars(
     norm: HandoffTransferSpec,
     schemas: Mapping[str, tuple[HandoffColumnSpec, ...]],
@@ -143,6 +152,8 @@ def _template_vars(
         "to_expr": f"TIMESTAMP '{bq_to}'",
         "batch_expr": f"'{norm.batch_id}'",
         "active_window_hours": str(norm.active_window_hours),
+        "open_writer_watermark_sql": _writer_watermark_union(OPEN_HANDOFF_TABLES),
+        "restricted_writer_watermark_sql": _writer_watermark_union(RESTRICTED_HANDOFF_TABLES),
     }
     for tname in HANDOFF_SCHEMA_TABLES:
         short = tname.removeprefix("gold_handoff_")

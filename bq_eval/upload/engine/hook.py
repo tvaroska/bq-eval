@@ -1,4 +1,4 @@
-"""Asynchronous Hive-partitioned Shape-3 upload hook and RFC 8785 tool-args hasher (`M18-10`)."""
+"""Asynchronous Hive-partitioned Shape-3 upload hook and RFC 8785 tool-args hasher."""
 
 from __future__ import annotations
 

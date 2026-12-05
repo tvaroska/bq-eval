@@ -1,4 +1,4 @@
-"""Gold & Silver `S-34` regression tests: settle window, turn filter, orphan alerts, Rule-0 error policy, and spoof detection."""
+"""Gold & Silver regression tests: settle window, turn filter, orphan alerts, Rule-0 error policy, and spoof detection."""
 
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ def _trace_eval_rows(
 
 
 def test_settle_window_turn_filter_and_orphan_activity_guard() -> None:
-    """`S-34`: Unsettled traces and non-turns are excluded; settled missing-parent tool traces fail `ORPHAN_ACT`."""
+    """Unsettled traces and non-turns are excluded; settled missing-parent tool traces fail `ORPHAN_ACT`."""
     from_ts, to_ts = "2026-11-21 11:00:00 UTC", "2026-11-21 12:00:00 UTC"
     with open_silver_gold_runner(
         RunnerConfig(
@@ -231,8 +231,129 @@ def test_settle_window_turn_filter_and_orphan_activity_guard() -> None:
         assert int(str(orphan_model["rule0_pass"])) == 1
 
 
+def _retried_429_and_spoof_spans() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    spans = [
+        _bronze_span(
+            "tr-retried-429",
+            "sp-429-root",
+            None,
+            "2026-11-21T11:30:00+00:00",
+            end_ts="2026-11-21T11:30:03+00:00",
+            receive_ts="2026-11-21T11:30:04+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="invoke_agent",
+            include_usage=False,
+            extra_attrs={"enduser.id": "u-ok"},
+        ),
+        _bronze_span(
+            "tr-retried-429",
+            "sp-429-c1",
+            "sp-429-root",
+            "2026-11-21T11:30:00.500000+00:00",
+            end_ts="2026-11-21T11:30:01+00:00",
+            receive_ts="2026-11-21T11:30:04+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="generate_content",
+            status_code=2,
+            extra_attrs={"http.response.status_code": 429, "error.type": "RESOURCE_EXHAUSTED"},
+        ),
+        _bronze_span(
+            "tr-retried-429",
+            "sp-429-c2",
+            "sp-429-root",
+            "2026-11-21T11:30:01.500000+00:00",
+            end_ts="2026-11-21T11:30:02.500000+00:00",
+            receive_ts="2026-11-21T11:30:04+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="generate_content",
+            extra_attrs={"http.response.status_code": 200},
+        ),
+        _bronze_span(
+            "tr-swallowed-500",
+            "sp-500-root",
+            None,
+            "2026-11-21T11:31:00+00:00",
+            end_ts="2026-11-21T11:31:02+00:00",
+            receive_ts="2026-11-21T11:31:03+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="invoke_agent",
+            include_usage=False,
+            extra_attrs={"enduser.id": "u-ok"},
+        ),
+        _bronze_span(
+            "tr-swallowed-500",
+            "sp-500-c1",
+            "sp-500-root",
+            "2026-11-21T11:31:00.500000+00:00",
+            end_ts="2026-11-21T11:31:01+00:00",
+            receive_ts="2026-11-21T11:31:03+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="generate_content",
+            status_code=2,
+            extra_attrs={"http.response.status_code": 500, "error.type": "INTERNAL"},
+        ),
+        _bronze_span(
+            "tr-rootless-spoof",
+            "sp-sp-root",
+            None,
+            "2026-11-21T11:32:00+00:00",
+            end_ts="2026-11-21T11:32:02+00:00",
+            receive_ts="2026-11-21T11:32:03+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="invoke_agent",
+            include_usage=False,
+        ),
+        _bronze_span(
+            "tr-rootless-spoof",
+            "sp-sp-c1",
+            "sp-sp-root",
+            "2026-11-21T11:32:00.500000+00:00",
+            end_ts="2026-11-21T11:32:01+00:00",
+            receive_ts="2026-11-21T11:32:03+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="generate_content",
+            extra_attrs={"user.id": "alice"},
+        ),
+        _bronze_span(
+            "tr-rootless-spoof",
+            "sp-sp-c2",
+            "sp-sp-root",
+            "2026-11-21T11:32:01.200000+00:00",
+            end_ts="2026-11-21T11:32:01.800000+00:00",
+            receive_ts="2026-11-21T11:32:03+00:00",
+            app_id="err-app",
+            service_name="err-app-svc",
+            op_name="generate_content",
+            extra_attrs={"user.id": "bob"},
+        ),
+    ]
+    plat_spans = [
+        _bronze_span(
+            tid,
+            f"sp-gw-e-{idx}",
+            None,
+            "2026-11-21T11:30:00+00:00",
+            receive_ts="2026-11-21T11:30:01+00:00",
+            app_id=None,
+            service_name="ai-gateway",
+            op_name="gateway_ingress",
+            include_usage=False,
+            extra_attrs={"bq_eval.caller_app_id": "err-app", "enduser.id": "u-ok"},
+        )
+        for idx, tid in enumerate(("tr-retried-429", "tr-swallowed-500"))
+    ]
+    return spans, plat_spans
+
+
 def test_rule0_tolerates_retried_429_fails_non429_and_catches_rootless_user_spoof() -> None:
-    """`S-34`/`ADR-051`: Retried 429 reaches `HTTP_429` tail; non-429 model error fails `MODEL_ERR`; child user spoof caught."""
+    """Retried 429 reaches `HTTP_429` tail; non-429 model error fails `MODEL_ERR`; child user spoof caught."""
     from_ts, to_ts = "2026-11-21 11:00:00 UTC", "2026-11-21 12:00:00 UTC"
     with open_silver_gold_runner(
         RunnerConfig(
@@ -241,124 +362,8 @@ def test_rule0_tolerates_retried_429_fails_non429_and_catches_rootless_user_spoo
             default_dataset="agent_eval",
         )
     ) as runner:
-        _seed_app_and_entitlement(runner, "s34-err-app")
-        spans = [
-            _bronze_span(
-                "tr-retried-429",
-                "sp-429-root",
-                None,
-                "2026-11-21T11:30:00+00:00",
-                end_ts="2026-11-21T11:30:03+00:00",
-                receive_ts="2026-11-21T11:30:04+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="invoke_agent",
-                include_usage=False,
-                extra_attrs={"enduser.id": "u-ok"},
-            ),
-            _bronze_span(
-                "tr-retried-429",
-                "sp-429-c1",
-                "sp-429-root",
-                "2026-11-21T11:30:00.500000+00:00",
-                end_ts="2026-11-21T11:30:01+00:00",
-                receive_ts="2026-11-21T11:30:04+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="generate_content",
-                status_code=2,
-                extra_attrs={"http.response.status_code": 429, "error.type": "RESOURCE_EXHAUSTED"},
-            ),
-            _bronze_span(
-                "tr-retried-429",
-                "sp-429-c2",
-                "sp-429-root",
-                "2026-11-21T11:30:01.500000+00:00",
-                end_ts="2026-11-21T11:30:02.500000+00:00",
-                receive_ts="2026-11-21T11:30:04+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="generate_content",
-                extra_attrs={"http.response.status_code": 200},
-            ),
-            _bronze_span(
-                "tr-swallowed-500",
-                "sp-500-root",
-                None,
-                "2026-11-21T11:31:00+00:00",
-                end_ts="2026-11-21T11:31:02+00:00",
-                receive_ts="2026-11-21T11:31:03+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="invoke_agent",
-                include_usage=False,
-                extra_attrs={"enduser.id": "u-ok"},
-            ),
-            _bronze_span(
-                "tr-swallowed-500",
-                "sp-500-c1",
-                "sp-500-root",
-                "2026-11-21T11:31:00.500000+00:00",
-                end_ts="2026-11-21T11:31:01+00:00",
-                receive_ts="2026-11-21T11:31:03+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="generate_content",
-                status_code=2,
-                extra_attrs={"http.response.status_code": 500, "error.type": "INTERNAL"},
-            ),
-            _bronze_span(
-                "tr-rootless-spoof",
-                "sp-sp-root",
-                None,
-                "2026-11-21T11:32:00+00:00",
-                end_ts="2026-11-21T11:32:02+00:00",
-                receive_ts="2026-11-21T11:32:03+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="invoke_agent",
-                include_usage=False,
-            ),
-            _bronze_span(
-                "tr-rootless-spoof",
-                "sp-sp-c1",
-                "sp-sp-root",
-                "2026-11-21T11:32:00.500000+00:00",
-                end_ts="2026-11-21T11:32:01+00:00",
-                receive_ts="2026-11-21T11:32:03+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="generate_content",
-                extra_attrs={"user.id": "alice"},
-            ),
-            _bronze_span(
-                "tr-rootless-spoof",
-                "sp-sp-c2",
-                "sp-sp-root",
-                "2026-11-21T11:32:01.200000+00:00",
-                end_ts="2026-11-21T11:32:01.800000+00:00",
-                receive_ts="2026-11-21T11:32:03+00:00",
-                app_id="s34-err-app",
-                service_name="s34-err-app-svc",
-                op_name="generate_content",
-                extra_attrs={"user.id": "bob"},
-            ),
-        ]
-        plat_spans = [
-            _bronze_span(
-                tid,
-                f"sp-gw-e-{idx}",
-                None,
-                "2026-11-21T11:30:00+00:00",
-                receive_ts="2026-11-21T11:30:01+00:00",
-                app_id=None,
-                service_name="ai-gateway",
-                op_name="gateway_ingress",
-                include_usage=False,
-                extra_attrs={"bq_eval.caller_app_id": "s34-err-app", "enduser.id": "u-ok"},
-            )
-            for idx, tid in enumerate(("tr-retried-429", "tr-swallowed-500"))
-        ]
+        _seed_app_and_entitlement(runner, "err-app")
+        spans, plat_spans = _retried_429_and_spoof_spans()
         runner.load_rows("obs_traces._AllSpans", spans, append=False)
         runner.load_rows("platform_traces._AllSpans", plat_spans, append=False)
 

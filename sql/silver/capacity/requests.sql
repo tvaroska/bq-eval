@@ -220,7 +220,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`
       ar.app_id AS resolved_app_id,
       ROW_NUMBER() OVER (
         PARTITION BY d.client_request_id, d.span_id, d.attempt_index
-        ORDER BY ar.effective_from DESC
+        ORDER BY ar.effective_from DESC, ar.app_id ASC, COALESCE(ar.apphub_application_id, '') ASC, COALESCE(ar.service_name, '') ASC
       ) AS app_rn
     FROM deduped AS d
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS ar

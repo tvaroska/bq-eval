@@ -66,7 +66,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.tool_
       tm.trace_start_time,
       tm.anc_spans,
       tm.tool_spans_arr,
-      ROW_NUMBER() OVER (PARTITION BY tm.trace_id ORDER BY gw_r.effective_from DESC) AS gw_reg_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY tm.trace_id
+        ORDER BY gw_r.effective_from DESC, COALESCE(gw_r.service_name, '') ASC, COALESCE(gw_r.environment, '') ASC
+      ) AS gw_reg_rn
     FROM by_trace AS tm
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS gw_r
       ON tm.gw_caller_app_id IS NOT NULL
@@ -78,7 +81,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.tool_
     SELECT
       o.trace_id, o.trace_owner_app_id, o.trace_user_id, o.trace_tenant_id, o.trace_outcome_id,
       r.business_unit, o.anc_spans, o.tool_spans_arr,
-      ROW_NUMBER() OVER (PARTITION BY o.trace_id ORDER BY r.effective_from DESC) AS bu_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY o.trace_id
+        ORDER BY r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.service_name, '') ASC
+      ) AS bu_rn
     FROM trace_owner AS o
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry` AS r
       ON r.app_id = o.trace_owner_app_id
@@ -103,7 +109,7 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.tool_
       ) AS inline_results,
       ROW_NUMBER() OVER (
         PARTITION BY trace_id, span_id
-        ORDER BY src_prio ASC, receive_time DESC, end_time DESC
+        ORDER BY src_prio ASC, receive_time DESC, end_time DESC, COALESCE(TO_JSON_STRING(attributes), '') DESC
       ) AS rn
     FROM (
       SELECT 1 AS src_prio, trace_id, span_id, receive_time, end_time, attributes
@@ -306,7 +312,10 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.tool_
     SELECT
       h.*,
       tr.writes_state, tr.modifies_workspace, tr.executes_code, tr.sends_external_reply, tr.returns_pii, tr.creates_ticket,
-      ROW_NUMBER() OVER (PARTITION BY h.trace_id, h.span_id ORDER BY tr.effective_from DESC) AS tr_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY h.trace_id, h.span_id
+        ORDER BY tr.effective_from DESC, IF(tr.writes_state, 1, 0) DESC, IF(tr.modifies_workspace, 1, 0) DESC, IF(tr.executes_code, 1, 0) DESC, IF(tr.sends_external_reply, 1, 0) DESC, IF(tr.returns_pii, 1, 0) DESC, IF(tr.creates_ticket, 1, 0) DESC
+      ) AS tr_rn
     FROM with_repeat AS h
     LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.tools` AS tr
       ON tr.app_id = h.trace_owner_app_id

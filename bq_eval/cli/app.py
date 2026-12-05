@@ -6,7 +6,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import cast
+from typing import NoReturn, cast
 
 from bq_eval import __version__
 from bq_eval.cli.bootstrap_cmd import register_bootstrap_subparser, run_bootstrap_command
@@ -14,7 +14,6 @@ from bq_eval.cli.capacity_cmd import (
     register_capacity_export_subparser,
     run_capacity_export_command,
 )
-from bq_eval.cli.server import create_workbench_server
 from bq_eval.cli.sme_cmd import register_sme_kit_subparser, run_sme_kit_command
 from bq_eval.cli.transfer_cmd import (
     register_transfer_handoff_subparser,
@@ -25,19 +24,6 @@ from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
 )
-from bq_eval.demo.loadgen import (
-    evaluate_time_shifted_corpus,
-    export_time_shifted_jsonl,
-    generate_time_shifted_corpus,
-    render_loadgen_markdown_report,
-)
-from bq_eval.demo.pipeline import (
-    CorpusChoice,
-    format_demo_json,
-    render_markdown_report,
-    run_showcase_pipeline,
-)
-from bq_eval.demo.render.renderer import write_html_scorecard
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -188,7 +174,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _raise_if_missing_optional_extra(
+    command: str,
+    extra: str,
+    exc: ModuleNotFoundError,
+) -> NoReturn:
+    if exc.name and exc.name.split(".", 1)[0] == "sqlglot":
+        raise ValueError(
+            f"'{command}' requires the optional '{extra}' extra (missing '{exc.name}'); "
+            f"install it with `pip install 'bq-eval[{extra}]'` or `uv sync --extra {extra}`."
+        ) from exc
+    raise exc
+
+
 def _run_demo(args: argparse.Namespace) -> int:
+    try:
+        from bq_eval.demo.pipeline import (
+            CorpusChoice,
+            format_demo_json,
+            render_markdown_report,
+            run_showcase_pipeline,
+        )
+        from bq_eval.demo.render.renderer import write_html_scorecard
+    except ModuleNotFoundError as exc:
+        _raise_if_missing_optional_extra("demo", "demo", exc)
+
     artifacts = run_showcase_pipeline(
         corpus=cast(CorpusChoice, args.corpus),
         scenario_file=args.scenario_file,
@@ -207,16 +217,28 @@ def _run_demo(args: argparse.Namespace) -> int:
 
 
 def _run_serve(args: argparse.Namespace) -> int:
+    try:
+        from bq_eval.cli.server import create_workbench_server
+        from bq_eval.demo.pipeline import CorpusChoice
+    except ModuleNotFoundError as exc:
+        _raise_if_missing_optional_extra("serve", "demo", exc)
+
     corpus = cast(CorpusChoice, args.corpus)
-    server = create_workbench_server(
-        host=args.host,
-        port=args.port,
-        corpus=corpus,
-        scenario_file=args.scenario_file,
-        allow_non_loopback=args.allow_non_loopback,
-    )
+    try:
+        server = create_workbench_server(
+            host=args.host,
+            port=args.port,
+            corpus=corpus,
+            scenario_file=args.scenario_file,
+            allow_non_loopback=args.allow_non_loopback,
+        )
+    except ModuleNotFoundError as exc:
+        _raise_if_missing_optional_extra("serve", "demo", exc)
     try:
         server.get_artifacts(corpus)
+    except ModuleNotFoundError as exc:
+        server.server_close()
+        _raise_if_missing_optional_extra("serve", "demo", exc)
     except (ValueError, OSError):
         server.server_close()
         raise
@@ -235,6 +257,16 @@ def _run_serve(args: argparse.Namespace) -> int:
 
 
 def _run_loadgen(args: argparse.Namespace) -> int:
+    try:
+        from bq_eval.demo.loadgen import (
+            evaluate_time_shifted_corpus,
+            export_time_shifted_jsonl,
+            generate_time_shifted_corpus,
+            render_loadgen_markdown_report,
+        )
+    except ModuleNotFoundError as exc:
+        _raise_if_missing_optional_extra("loadgen", "demo", exc)
+
     spans, payloads, ref_time = generate_time_shifted_corpus(
         total_replicas=args.replicas,
         last_hour_replicas=args.last_hour_replicas,

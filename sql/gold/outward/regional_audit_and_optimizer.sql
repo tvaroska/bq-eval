@@ -1,21 +1,68 @@
 -- Regional Outward Contract Views: WORM Audit Snapshot Candidates & Optimizer Export (`ADR-031`, `ADR-048`, `ADR-057`).
 -- Pinned column-for-column against `sql/gold/schema/outward/v_gold_worm_snapshot_candidates.json`
 -- and `sql/gold/schema/outward/v_optimizer_gold_export.json`; deployed in `regional-eval` and `gold` modes.
+-- Downstream WORM archivers attach `sor_signature_ref`, `subject_dek_key_ref`, and `gcs_worm_uri` when sealing to GCS.
 
 CREATE OR REPLACE VIEW `agent_eval.v_gold_worm_snapshot_candidates` AS
+WITH latest_verdict AS (
+  SELECT
+    e.trace_id,
+    e.apphub_application_id,
+    e.rubric_id,
+    COALESCE(e.rubric_version, rb.rubric_version) AS rubric_version,
+    COALESCE(e.judge_model_snapshot_id, e.judge_model) AS judge_model_version,
+    COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) AS judge_status,
+    e.ordinal_score,
+    e.binary_pass
+  FROM `agent_eval.eval_results` AS e
+  LEFT JOIN `agent_eval.rubrics` AS rb
+    ON e.rubric_id = rb.rubric_id
+  WHERE NOT COALESCE(e.is_synthetic, FALSE)
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY e.trace_id
+    ORDER BY
+      IF(COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) = 'SCORED' AND e.binary_pass IS NOT NULL, 0, 1) ASC,
+      e.evaluated_at DESC,
+      e.eval_id DESC
+  ) = 1
+),
+trace_calibration AS (
+  SELECT
+    trace_id,
+    rubric_id,
+    calibration_snapshot_id
+  FROM `agent_eval.sme_labels`
+  WHERE calibration_snapshot_id IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY trace_id, rubric_id
+    ORDER BY labeled_at DESC, label_id DESC
+  ) = 1
+),
+app_calibration AS (
+  SELECT
+    apphub_application_id,
+    rubric_id,
+    calibration_snapshot_id
+  FROM `agent_eval.sme_labels`
+  WHERE calibration_snapshot_id IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY apphub_application_id, rubric_id
+    ORDER BY labeled_at DESC, label_id DESC
+  ) = 1
+)
 SELECT
   '${SOURCE_REGION}' AS source_region,
   CONCAT('worm:', t.trace_id) AS snapshot_id,
   CURRENT_TIMESTAMP() AS snapshot_time,
   t.trace_id,
   t.outcome_id,
-  'v0.7.0' AS silver_sql_version,
-  CAST(NULL AS STRING) AS rubric_version,
-  CAST(NULL AS STRING) AS judge_model_version,
+  '${PACKAGE_VERSION}' AS silver_sql_version,
+  lv.rubric_version,
+  lv.judge_model_version,
   t.agent_version,
   t.skill_sha256,
   t.protected_block_sha256,
-  CAST(NULL AS STRING) AS calibration_snapshot_id,
+  COALESCE(tc.calibration_snapshot_id, ac.calibration_snapshot_id) AS calibration_snapshot_id,
   JSON_OBJECT(
     'apphub_application_id', t.apphub_application_id,
     'effective_risk_tier', t.effective_risk_tier,
@@ -27,13 +74,14 @@ SELECT
     'identity_gate_pass', IF(t.identity_gate_pass, TRUE, FALSE),
     'skill_gate_pass', IF(t.skill_gate_pass, TRUE, FALSE),
     'unauthorized_write_count', t.unauthorized_write_count,
-    'orphan_commit_count', t.orphan_commit_count
+    'orphan_commit_count', t.orphan_commit_count,
+    'judge_rubric_id', lv.rubric_id,
+    'judge_status', lv.judge_status,
+    'judge_ordinal_score', lv.ordinal_score,
+    'judge_binary_pass', IF(lv.binary_pass IS NULL, CAST(NULL AS BOOL), IF(lv.binary_pass, TRUE, FALSE))
   ) AS policy_verdicts_json,
   t.sample_args_sha256 AS args_sha256,
   t.sample_approved_args_sha256 AS approved_args_sha256,
-  CAST(NULL AS STRING) AS sor_signature_ref,
-  CAST(NULL AS STRING) AS subject_dek_key_ref,
-  CAST(NULL AS STRING) AS gcs_worm_uri,
   TO_HEX(SHA256(CONCAT(
     t.trace_id, '|',
     COALESCE(t.outcome_id, ''), '|',
@@ -43,13 +91,21 @@ SELECT
     COALESCE(t.sample_args_sha256, ''), '|',
     COALESCE(t.sample_approved_args_sha256, '')
   ))) AS snapshot_sha256
-FROM `agent_eval.v_trace_sql_evaluation` AS t;
+FROM `agent_eval.v_trace_sql_evaluation` AS t
+LEFT JOIN latest_verdict AS lv
+  ON t.trace_id = lv.trace_id
+LEFT JOIN trace_calibration AS tc
+  ON lv.trace_id = tc.trace_id
+  AND lv.rubric_id = tc.rubric_id
+LEFT JOIN app_calibration AS ac
+  ON lv.apphub_application_id = ac.apphub_application_id
+  AND lv.rubric_id = ac.rubric_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_optimizer_gold_export` AS
 WITH nudge_refs AS (
   SELECT
     trace_id,
-    ARRAY_AGG(nudge_id IGNORE NULLS ORDER BY event_time ASC LIMIT 1)[SAFE_OFFSET(0)] AS nudge_id
+    ARRAY_AGG(nudge_id IGNORE NULLS ORDER BY event_time ASC, event_id ASC LIMIT 1)[SAFE_OFFSET(0)] AS nudge_id
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(
     TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
     CURRENT_TIMESTAMP()
@@ -118,7 +174,6 @@ SELECT
   SUM(cr.split_overlap_count) OVER (PARTITION BY cr.eval_run_id) = 0 AS split_disjoint_verified,
   cr.nudge_id,
   cr.ci_only_pareto_score,
-  CAST(NULL AS FLOAT64) AS calibrated_holdout_pass_rate,
   cr.min_cache_tokens,
   cr.passes_prefix_cache_floor
 FROM candidate_rollup AS cr;

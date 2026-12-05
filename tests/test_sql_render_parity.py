@@ -160,6 +160,9 @@ def test_each_sql_text_helper_is_defined_once() -> None:
     families = {
         "statement splitter": re.compile(r"^_?split_\w*(statements|script|sql)\w*$"),
         "leading-comment stripper": re.compile(r"^_?strip_(leading_)?(sql_)?comments(_head)?$"),
+        "comment-and-literal stripper": re.compile(
+            r"^_?strip_(?:sql_)?(?:comments_and_literals|single_quoted_literals)$"
+        ),
         "top-level comma splitter": re.compile(r"^_?split_\w*commas$"),
         "hand-off schema loader": re.compile(r"^_?load_handoff_schema\w*$"),
     }
@@ -174,6 +177,9 @@ def test_each_sql_text_helper_is_defined_once() -> None:
     assert found == {
         "statement splitter": ["bq_eval/core/engine/sql_text.py:split_sql_statements"],
         "leading-comment stripper": ["bq_eval/core/engine/sql_text.py:strip_leading_sql_comments"],
+        "comment-and-literal stripper": [
+            "bq_eval/core/engine/sql_text.py:strip_sql_comments_and_literals"
+        ],
         "top-level comma splitter": ["bq_eval/core/engine/sql_text.py:split_top_level_commas"],
         "hand-off schema loader": ["bq_eval/core/engine/handoff_schema.py:load_handoff_schemas"],
     }

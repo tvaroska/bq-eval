@@ -17,7 +17,7 @@ from bq_eval.runner.engine.aggregates import (
     SQLiteJsonArrayAgg,
     SQLiteQuantileAgg,
     SQLiteStringAgg,
-    typed_order_key,
+    _typed_order_key,
 )
 from bq_eval.runner.engine.rewriter import (
     parse_qualified_parts,
@@ -37,18 +37,18 @@ from bq_eval.runner.engine.silver_udfs import (
 )
 from bq_eval.runner.engine.sqlite_udfs import (
     EXACT_SQLITE_FUNCTIONS,
+    _parse_json_path_tokens,
     new_sqlite_bq_conn,
     normalize_bq_timestamp,
-    parse_json_path_tokens,
 )
 from bq_eval.runner.engine.transpiler import OFFLINE_APPROXIMATIONS
-from bq_eval.runner.engine.tvf import transpile_bigquery_sql
+from bq_eval.runner.engine.tvf import _transpile_bigquery_sql
 
 pytestmark = pytest.mark.unit
 
 
 def _exec_bq(conn: sqlite3.Connection, bq_sql: str) -> list[dict[str, object]]:
-    sqlite_sql = transpile_bigquery_sql(bq_sql, default_dataset="agent_eval")
+    sqlite_sql = _transpile_bigquery_sql(bq_sql, default_dataset="agent_eval")
     rows = conn.execute(sqlite_sql).fetchall()
     return [dict(r) for r in rows]
 
@@ -207,9 +207,9 @@ def test_transpiler_qualify_approx_quantiles_safe_cast_and_array_agg(
 
 def test_transpiler_rejects_negative_and_dynamic_array_offsets() -> None:
     with pytest.raises(NotImplementedError, match="negative array offset"):
-        transpile_bigquery_sql("SELECT ARRAY_AGG(x)[ORDINAL(0)] FROM t")
+        _transpile_bigquery_sql("SELECT ARRAY_AGG(x)[ORDINAL(0)] FROM t")
     with pytest.raises(NotImplementedError, match="dynamic array bracket offset"):
-        transpile_bigquery_sql("SELECT ARRAY_AGG(x)[OFFSET(idx)] FROM t")
+        _transpile_bigquery_sql("SELECT ARRAY_AGG(x)[OFFSET(idx)] FROM t")
 
 
 def test_silver_rewrites_unnest_with_offset_json_strip_nulls_and_jcs(
@@ -255,7 +255,7 @@ def test_sqlite_udfs_timestamps_json_paths_regex_fingerprint_and_session_user() 
     assert normalize_bq_timestamp("2026-11-25 10:00:00 UTC") == "2026-11-25T10:00:00+00:00"
     assert normalize_bq_timestamp("2026-11-25T10:00:00Z") == "2026-11-25T10:00:00+00:00"
     assert normalize_bq_timestamp(None) is None
-    assert parse_json_path_tokens("$.a['b.c'][0].d") == ["a", "b.c", 0, "d"]
+    assert _parse_json_path_tokens("$.a['b.c'][0].d") == ["a", "b.c", 0, "d"]
 
     conn = new_sqlite_bq_conn(
         current_date_utc="2026-11-25",
@@ -297,15 +297,15 @@ def test_sqlite_udfs_timestamps_json_paths_regex_fingerprint_and_session_user() 
 
 def test_aggregates_typed_ordering_quantiles_array_at_string_and_json_array() -> None:
     keys = [
-        typed_order_key([None], [False]),
-        typed_order_key([1], [False]),
-        typed_order_key([2], [False]),
+        _typed_order_key([None], [False]),
+        _typed_order_key([1], [False]),
+        _typed_order_key([2], [False]),
     ]
     assert keys[0] < keys[1] < keys[2]
     desc_keys = [
-        typed_order_key([2], [True]),
-        typed_order_key([1], [True]),
-        typed_order_key([None], [True]),
+        _typed_order_key([2], [True]),
+        _typed_order_key([1], [True]),
+        _typed_order_key([None], [True]),
     ]
     assert desc_keys[0] < desc_keys[1] < desc_keys[2]
 
@@ -349,7 +349,7 @@ def test_silver_udfs_non_jcs_json_padding_greatest_least_and_render() -> None:
     try:
         register_silver_sqlite_udfs(
             conn,
-            parse_tokens=parse_json_path_tokens,
+            parse_tokens=_parse_json_path_tokens,
             walk_tokens=lambda data, toks: (
                 (True, data[toks[0]])
                 if isinstance(data, dict) and toks[0] in data

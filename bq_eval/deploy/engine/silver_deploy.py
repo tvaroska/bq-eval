@@ -1,15 +1,18 @@
-"""Silver SQL rendering, stdlib top-level SELECT alias extraction (`S-25`), and routine auth."""
+"""Silver SQL rendering, stdlib top-level SELECT alias extraction, and routine auth."""
 
 from __future__ import annotations
 
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Unpack
 
-from bq_eval.core.contract.deploy_settings import DeploySettings, DeploySettingsOverrides
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.sql_manifest import manifest_paths_for_mode
+from bq_eval.core.engine.sql_text import (
+    extract_top_level_select_aliases as extract_top_level_select_aliases,
+)
 from bq_eval.deploy.contract.bootstrap import BootstrapValidationReport
 
 SILVER_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode("silver", layer="silver")
@@ -22,160 +25,6 @@ _GCS_METADATA_URI_RE = re.compile(
 )
 _SHAPE3_FMT_ALLOWED = frozenset({"JSON", "PARQUET", "NEWLINE_DELIMITED_JSON", "ICEBERG"})
 _SHAPE3_CACHE_MODES = frozenset({"", "MANUAL", "AUTOMATIC"})
-_TOKEN_RE = re.compile(
-    r"""
-    (?P<comment_line>(?:--|\#)[^\n]*)
-    |(?P<comment_block>/\*.*?\*/)
-    |(?P<triple_dq>[rRbB]?(?:\"\"\".*?\"\"\"))
-    |(?P<triple_sq>[rRbB]?(?:'''.*?'''))
-    |(?P<sq>[rRbB]?'(?:\\.|[^'\\])*')
-    |(?P<dq>[rRbB]?"(?:\\.|[^"\\])*")
-    |(?P<bt>`[^`]*`)
-    |(?P<word>[A-Za-z_][A-Za-z0-9_]*)
-    |(?P<punct>[(),.;])
-    |(?P<other>\S)
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-
-
-def _tokenize_sql(sql: str) -> list[tuple[str, str]]:
-    tokens: list[tuple[str, str]] = []
-    for match in _TOKEN_RE.finditer(sql):
-        kind = match.lastgroup
-        if kind in (None, "comment_line", "comment_block"):
-            continue
-        tokens.append((kind, match.group(0)))
-    return tokens
-
-
-def _skip_cte_block(tokens: Sequence[tuple[str, str]], start: int) -> int:
-    """Advance past `WITH cte AS (...), cte2 AS (...)` to the outer `SELECT` token."""
-    idx = start + 1
-    n = len(tokens)
-    while idx < n:
-        if idx < n and tokens[idx][0] == "word" and tokens[idx][1].upper() == "RECURSIVE":
-            idx += 1
-        # Expect CTE name -> AS -> ( ... )
-        if idx < n and tokens[idx][0] in {"word", "bt"}:
-            idx += 1
-        if idx < n and tokens[idx][0] == "word" and tokens[idx][1].upper() == "AS":
-            idx += 1
-        if idx < n and tokens[idx] == ("punct", "("):
-            depth = 1
-            idx += 1
-            while idx < n and depth > 0:
-                if tokens[idx] == ("punct", "("):
-                    depth += 1
-                elif tokens[idx] == ("punct", ")"):
-                    depth -= 1
-                idx += 1
-        if idx < n and tokens[idx] == ("punct", ","):
-            idx += 1
-            continue
-        break
-    return idx
-
-
-def _extract_item_alias(item_tokens: Sequence[tuple[str, str]]) -> str | None:
-    """Extract the projected column name of a single top-level SELECT item."""
-    if not item_tokens:
-        return None
-    # Scan top-level (paren_depth == 0) for explicit `AS <ident>` from right to left.
-    depth = 0
-    last_as_idx = -1
-    for i, tok in enumerate(item_tokens):
-        if tok == ("punct", "("):
-            depth += 1
-        elif tok == ("punct", ")"):
-            depth -= 1
-        elif depth == 0 and tok[0] == "word" and tok[1].upper() == "AS":
-            last_as_idx = i
-    if last_as_idx != -1 and last_as_idx + 1 < len(item_tokens):
-        alias_tok = item_tokens[last_as_idx + 1]
-        if alias_tok[0] in {"word", "bt"}:
-            return alias_tok[1].strip("`")
-
-    # Otherwise check trailing bare alias or dotted column reference (`t.col` or `col`).
-    last = item_tokens[-1]
-    if last[0] in {"word", "bt"}:
-        cand = last[1].strip("`")
-        if cand.upper() not in {"END", "NULL", "TRUE", "FALSE"}:
-            return cand
-    return None
-
-
-def _advance_to_outer_select(tokens: Sequence[tuple[str, str]]) -> int:
-    n = len(tokens)
-    idx = 0
-    if n >= 2 and tokens[0][0] == "word" and tokens[0][1].upper() == "CREATE":
-        depth = 0
-        while idx < n:
-            if tokens[idx] == ("punct", "("):
-                depth += 1
-            elif tokens[idx] == ("punct", ")"):
-                depth = max(0, depth - 1)
-            elif depth == 0 and tokens[idx][0] == "word" and tokens[idx][1].upper() == "AS":
-                idx += 1
-                break
-            idx += 1
-        if idx < n and tokens[idx] == ("punct", "("):
-            idx += 1
-    if idx < n and tokens[idx][0] == "word" and tokens[idx][1].upper() == "WITH":
-        idx = _skip_cte_block(tokens, idx)
-    return idx
-
-
-def _split_select_items(
-    tokens: Sequence[tuple[str, str]],
-    start: int,
-) -> list[list[tuple[str, str]]]:
-    items: list[list[tuple[str, str]]] = []
-    cur: list[tuple[str, str]] = []
-    depth = 0
-    stop_keywords = {"FROM", "WHERE", "GROUP", "ORDER", "LIMIT", "UNION", "EXCEPT", "INTERSECT"}
-    for tok in tokens[start:]:
-        if tok == ("punct", "("):
-            depth += 1
-            cur.append(tok)
-        elif tok == ("punct", ")"):
-            if depth == 0:
-                break
-            depth -= 1
-            cur.append(tok)
-        elif depth == 0 and tok == ("punct", ","):
-            items.append(cur)
-            cur = []
-        elif depth == 0 and (
-            tok == ("punct", ";") or (tok[0] == "word" and tok[1].upper() in stop_keywords)
-        ):
-            break
-        else:
-            cur.append(tok)
-    if cur:
-        items.append(cur)
-    return items
-
-
-def extract_top_level_select_aliases(sql: str) -> list[str]:
-    """Return ordered output column names projected by the outermost SELECT of a view or query (`S-25`)."""
-    tokens = _tokenize_sql(sql)
-    idx = _advance_to_outer_select(tokens)
-    if idx >= len(tokens) or tokens[idx][0] != "word" or tokens[idx][1].upper() != "SELECT":
-        return []
-    idx += 1
-    if (
-        idx < len(tokens)
-        and tokens[idx][0] == "word"
-        and tokens[idx][1].upper() in {"DISTINCT", "ALL"}
-    ):
-        idx += 1
-    aliases: list[str] = []
-    for item in _split_select_items(tokens, idx):
-        alias = _extract_item_alias(item)
-        if alias is not None:
-            aliases.append(alias)
-    return aliases
 
 
 _CREATED_OBJ_RE = re.compile(
@@ -244,14 +93,14 @@ _FORBIDDEN_OPEN_COLS: frozenset[str] = frozenset(
 )
 
 
-def validate_view_columns_ordered(
+def _validate_view_columns_ordered(
     view_sql: str,
     expected_columns: Sequence[str],
     *,
     view_name: str,
     exact: bool = False,
 ) -> list[str]:
-    """Verify expected schema columns appear in the outermost SELECT alias list in order (`S-25`)."""
+    """Verify expected schema columns appear in the outermost SELECT alias list in order."""
     projected = extract_top_level_select_aliases(view_sql)
     if not projected:
         return [f"{view_name}: failed to parse top-level SELECT column aliases"]
@@ -278,28 +127,13 @@ def validate_view_columns_ordered(
     return []
 
 
-def resolve_deploy_settings(
-    settings: DeploySettings | None = None,
-    **overrides: Unpack[DeploySettingsOverrides],
-) -> DeploySettings:
-    """Resolve a frozen validated `DeploySettings` from an optional base plus typed overrides."""
-    if settings is None:
-        return DeploySettings.model_validate(overrides)
-    if not overrides:
-        return settings
-    merged = settings.model_dump()
-    merged.update(overrides)
-    return DeploySettings.model_validate(merged)
-
-
 def build_silver_routine_authorizations(
-    settings: DeploySettings | None = None,
+    settings: DeploySettings,
     *,
     gold_dataset_id: str | None = None,
-    **overrides: Unpack[DeploySettingsOverrides],
 ) -> dict[str, tuple[tuple[str, str, str], ...]]:
     """Return `{target_dataset: ((project_id, routine_dataset, routine_id), ...)}` for 2-hop TVF auth."""
-    cfg = resolve_deploy_settings(settings, **overrides)
+    cfg = settings
     project_id = cfg.project_id
     silver_internal_dataset = cfg.silver_internal_dataset
     silver_ref_dataset = cfg.silver_ref_dataset
@@ -384,17 +218,25 @@ def build_silver_routine_authorizations(
         _add(silver_open_dataset, gold_routines)
     _add(silver_ref_dataset, ref_reading_tvfs)
     _add(silver_internal_dataset, (*outer_open_tvfs, *outer_restricted_tvfs))
+    event_reading_tvfs = (
+        (project_id, silver_internal_dataset, "events_landed"),
+        (project_id, silver_internal_dataset, "trace_aux_agg"),
+        (project_id, silver_open_dataset, "outcome_links"),
+    )
+    _add(cfg.effective_workflow_events_sor_dataset, event_reading_tvfs)
+    _add(cfg.effective_workflow_events_platform_dataset, event_reading_tvfs)
+    _add(cfg.effective_workflow_events_app_dataset, event_reading_tvfs)
     return {ds: tuple(entries) for ds, entries in auth_lists.items() if entries}
 
 
 def build_gold_view_authorizations(
-    *,
-    project_id: str,
-    gold_dataset_id: str = "agent_eval",
-    gold_internal_dataset: str = "agent_eval_internal",
-    silver_internal_dataset: str = "silver_internal",
+    settings: DeploySettings,
 ) -> dict[str, tuple[tuple[str, str, str], ...]]:
     """Return `{target_dataset: ((project_id, view_dataset, view_id), ...)}` for 2-hop Gold staging views."""
+    project_id = settings.project_id
+    gold_dataset_id = settings.dataset_id
+    gold_internal_dataset = settings.gold_internal_dataset
+    silver_internal_dataset = settings.silver_internal_dataset
     staged_views = (
         (project_id, gold_dataset_id, "v_staged_trace_eval"),
         (project_id, gold_dataset_id, "v_staged_outcomes"),
@@ -411,13 +253,20 @@ def build_gold_view_authorizations(
     return {ds: tuple(entries) for ds, entries in auth_lists.items() if entries}
 
 
-def _validate_one_silver_statement(  # noqa: PLR0913
-    *,
+@dataclass(frozen=True)
+class SilverValidationAccumulator:
+    """Shared validation counters and error buffers passed to `validate_silver_statements_offline`."""
+
+    unresolved: set[str]
+    errors: list[str]
+    checked: int = 0
+    skipped: int = 0
+
+
+def _validate_one_silver_statement(
     label: str,
     stmt: str,
-    silver_internal_dataset: str,
-    silver_open_dataset: str,
-    silver_restricted_dataset: str,
+    settings: DeploySettings,
     schema_cols_by_name: Mapping[str, list[str]],
     verified_tvfs: set[str],
 ) -> list[str]:
@@ -441,11 +290,12 @@ def _validate_one_silver_statement(  # noqa: PLR0913
     obj_dataset = parts[-2] if len(parts) >= 2 else ""
     obj_short = parts[-1]
     body_after_as = stmt[created.end() :]
-    is_open_or_base = obj_dataset == silver_open_dataset or (
-        obj_dataset == silver_internal_dataset and obj_short in _SILVER_INTERNAL_BASES
+    is_open_or_base = obj_dataset == settings.silver_open_dataset or (
+        obj_dataset == settings.silver_internal_dataset and obj_short in _SILVER_INTERNAL_BASES
     )
     if is_open_or_base and (
-        f"{silver_restricted_dataset}." in body_after_as or "shape3_payloads" in body_after_as
+        f"{settings.silver_restricted_dataset}." in body_after_as
+        or "shape3_payloads" in body_after_as
     ):
         stmt_errors.append(
             f"{label}: {obj_dataset}.{obj_short} must never read restricted/Shape-3 sources"
@@ -455,34 +305,25 @@ def _validate_one_silver_statement(  # noqa: PLR0913
         expected = schema_cols_by_name.get(obj_short)
         if expected is not None:
             stmt_errors.extend(
-                validate_view_columns_ordered(
+                _validate_view_columns_ordered(
                     stmt, expected, view_name=f"{label} ({obj_short})", exact=True
                 )
             )
-        if obj_dataset == silver_open_dataset:
+        if obj_dataset == settings.silver_open_dataset:
             leaked = sorted(set(extract_top_level_select_aliases(stmt)) & _FORBIDDEN_OPEN_COLS)
             if leaked:
                 stmt_errors.append(f"{label}: {obj_short} leaks restricted columns {leaked}")
     return stmt_errors
 
 
-def validate_silver_statements_offline(  # noqa: PLR0913
+def validate_silver_statements_offline(
     *,
     sql_dir: Path,
     stmts: Sequence[tuple[str, str]],
-    project_id: str,
-    silver_internal_dataset: str = "silver_internal",
-    silver_open_dataset: str,
-    silver_restricted_dataset: str,
-    connection_id: str,
-    payload_bucket: str,
-    shape3_prefix: str,
-    unresolved: set[str],
-    errors: list[str],
-    checked: int,
-    skipped: int,
+    settings: DeploySettings,
+    acc: SilverValidationAccumulator,
 ) -> BootstrapValidationReport:
-    """Validate Silver SQL statements against schema files, column order (`S-25`), and open isolation."""
+    """Validate Silver SQL statements against schema files, column order, and open isolation."""
     schema_dir = sql_dir / "silver" / "schema"
     schema_cols_by_name: dict[str, list[str]] = {}
     for schema_path in sorted(schema_dir.glob("*.json")):
@@ -494,35 +335,30 @@ def validate_silver_statements_offline(  # noqa: PLR0913
     verified_tvfs: set[str] = set()
 
     for label, stmt in stmts:
-        errors.extend(
+        acc.errors.extend(
             _validate_one_silver_statement(
-                label=label,
-                stmt=stmt,
-                silver_internal_dataset=silver_internal_dataset,
-                silver_open_dataset=silver_open_dataset,
-                silver_restricted_dataset=silver_restricted_dataset,
-                schema_cols_by_name=schema_cols_by_name,
-                verified_tvfs=verified_tvfs,
+                label,
+                stmt,
+                settings,
+                schema_cols_by_name,
+                verified_tvfs,
             )
         )
 
     missing_tvfs = sorted(_SILVER_TVF_SCHEMAS - verified_tvfs)
     if missing_tvfs:
-        errors.append(f"Silver bootstrap missing expected TVF definitions: {missing_tvfs}")
+        acc.errors.append(f"Silver bootstrap missing expected TVF definitions: {missing_tvfs}")
 
-    clean_prefix = shape3_prefix.strip().lstrip("/")
-    if clean_prefix and not clean_prefix.endswith("/"):
-        clean_prefix += "/"
     return BootstrapValidationReport(
         mode="silver",
-        project_id=project_id,
-        dataset_id=silver_open_dataset,
-        connection_id=connection_id,
-        payload_uri_pattern=f"gs://{payload_bucket}/{clean_prefix}*",
+        project_id=settings.project_id,
+        dataset_id=settings.silver_open_dataset,
+        connection_id=settings.connection_id,
+        payload_uri_pattern=settings.payload_uri_pattern,
         statement_count=len(stmts),
-        checked_count=checked,
-        skipped_count=skipped,
+        checked_count=acc.checked,
+        skipped_count=acc.skipped,
         schema_column_count=total_cols,
-        unresolved_placeholders=tuple(sorted(unresolved)),
-        errors=tuple(errors),
+        unresolved_placeholders=tuple(sorted(acc.unresolved)),
+        errors=tuple(acc.errors),
     )

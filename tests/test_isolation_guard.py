@@ -89,6 +89,12 @@ def _build_folder_rules() -> dict[str, FolderRule]:
             allowed_bq_eval_prefixes=("bq_eval",),
             forbidden_stdlib_roots=_BASE_FORBIDDEN_STDLIB,
         ),
+        "cli_product": FolderRule(
+            name="cli_product",
+            allowed_bq_eval_prefixes=("bq_eval",),
+            forbidden_bq_eval_prefixes=("bq_eval.demo", "bq_eval.runner"),
+            forbidden_stdlib_roots=_BASE_FORBIDDEN_STDLIB,
+        ),
         "demo_app": FolderRule(
             name="demo_app",
             allowed_bq_eval_prefixes=tuple(f"bq_eval.{d}" for d in PACKAGE_DEPS["demo"]),
@@ -139,7 +145,25 @@ _PREFIX_ROLE_MAP: tuple[tuple[str, str], ...] = (
 _EXACT_ROLE_MAP: dict[str, str] = {
     "__init__.py": "root",
     **{f"{pkg}/__init__.py": "root" for pkg in PACKAGE_DEPS if pkg != "demo"},
+    "cli/__init__.py": "cli_product",
+    "cli/__main__.py": "cli_product",
+    "cli/bootstrap_cmd.py": "cli_product",
+    "cli/transfer_cmd.py": "cli_product",
+    "cli/sme_cmd.py": "cli_product",
+    "cli/sme_io.py": "cli_product",
 }
+
+RECEIPT_SCRIPTS: tuple[str, ...] = (
+    "scripts/bq_dry_run.py",
+    "scripts/write_live_receipt.py",
+)
+
+RECEIPT_SCRIPT_RULE = FolderRule(
+    name="receipt_script",
+    allowed_bq_eval_prefixes=("bq_eval.core", "bq_eval.deploy"),
+    allowed_third_party_roots=frozenset({"scripts"}),
+    forbidden_stdlib_roots=_BASE_FORBIDDEN_STDLIB,
+)
 
 
 def _all_package_modules(root: Path = PACKAGE_DIR) -> list[Path]:
@@ -426,6 +450,22 @@ def test_unlisted_module_and_leaked_import_positive_controls(tmp_path: Path) -> 
         ),
         ("bq_eval/core/engine/probe.py", "import sqlglot"),
         ("bq_eval/finops/engine/probe.py", "import sqlglot"),
+        ("bq_eval/deploy/engine/probe.py", "import sqlglot"),
+        ("bq_eval/upload/engine/probe.py", "import sqlglot"),
+        ("bq_eval/demo/pipeline.py", "import sqlglot"),
+        ("bq_eval/runner/contract/probe.py", "import sqlglot"),
+        ("bq_eval/cli/app.py", "import sqlglot"),
+        ("bq_eval/cli/bootstrap_cmd.py", "import sqlglot"),
+        ("bq_eval/cli/transfer_cmd.py", "from sqlglot import exp"),
+        ("bq_eval/cli/sme_cmd.py", "import sqlglot"),
+        ("bq_eval/cli/capacity_cmd.py", "import sqlglot"),
+        ("bq_eval/cli/bootstrap_cmd.py", "from bq_eval.demo.pipeline import run_showcase_pipeline"),
+        (
+            "bq_eval/cli/transfer_cmd.py",
+            "from bq_eval.runner.engine.loader import OfflineSqlRunner",
+        ),
+        ("bq_eval/cli/sme_cmd.py", "import bq_eval.demo.loadgen"),
+        ("bq_eval/cli/__init__.py", "from bq_eval.demo import pipeline"),
         (
             "bq_eval/finops/engine/probe.py",
             "from bq_eval.runner.engine.loader import OfflineSqlRunner",
@@ -544,6 +584,23 @@ def test_subfolder_probes_fail_both_python_and_ast_grep_guards(tmp_path: Path) -
         ("bq_eval/core/engine/probe.py", "from bq_eval.runner.engine import loader\n"),
         ("bq_eval/upload/engine/probe.py", "from bq_eval.runner.engine import loader\n"),
         ("bq_eval/demo/probe.py", "from bq_eval.upload.engine import hook\n"),
+        ("bq_eval/core/engine/probe.py", "import sqlglot\n"),
+        ("bq_eval/finops/engine/probe.py", "from sqlglot import exp\n"),
+        ("bq_eval/deploy/engine/probe.py", "import sqlglot\n"),
+        ("bq_eval/upload/engine/probe.py", "import sqlglot\n"),
+        ("bq_eval/cli/bootstrap_cmd.py", "import sqlglot\n"),
+        (
+            "bq_eval/cli/bootstrap_cmd.py",
+            "from bq_eval.demo.pipeline import run_showcase_pipeline\n",
+        ),
+        (
+            "bq_eval/cli/transfer_cmd.py",
+            "from bq_eval.runner.engine.loader import OfflineSqlRunner\n",
+        ),
+        (
+            "bq_eval/cli/sme_io.py",
+            "from bq_eval.demo.pipeline import run_showcase_pipeline\n",
+        ),
     )
     for rel_path, bad_import in cases:
         probe_file = tmp_path / rel_path
@@ -563,7 +620,7 @@ def test_subfolder_probes_fail_both_python_and_ast_grep_guards(tmp_path: Path) -
 
 
 def test_ast_grep_flags_subprocess_in_core(tmp_path: Path) -> None:
-    """`ast-grep` catches list-subprocess, var/format SQL, aliased importlib/urllib, 4-dot escapes, and abs paths (`A-21`)."""
+    """`ast-grep` catches list-subprocess, var/format SQL, aliased importlib/urllib, 4-dot escapes, and abs paths."""
     ast_grep = _resolve_ast_grep_binary()
 
     a21_cases = (
@@ -583,6 +640,11 @@ def test_ast_grep_flags_subprocess_in_core(tmp_path: Path) -> None:
         ("bq_eval/finops/engine/probe.py", 'subprocess.run(["echo", "hi"], check=False)\n'),
         ("bq_eval/runner/engine/probe.py", 'subprocess.run(["echo", "hi"], check=False)\n'),
         ("bq_eval/upload/engine/probe.py", 'subprocess.run(["echo", "hi"], check=False)\n'),
+        ("bq_eval/core/engine/probe.py", 'out_path.write_text("x", encoding="utf-8")\n'),
+        ("bq_eval/core/engine/probe.py", "out_dir.mkdir(parents=True, exist_ok=True)\n"),
+        ("bq_eval/core/engine/probe.py", 'open("out.txt", "w")\n'),
+        ("bq_eval/core/engine/sme_kit.py", "import csv\n"),
+        ("bq_eval/core/engine/sme_kit.py", 'path.read_text(encoding="utf-8")\n'),
     )
     for rel_path, snippet in a21_cases:
         probe_file = tmp_path / rel_path
@@ -647,3 +709,103 @@ def test_all_production_modules_and_seed_files_respect_loc_ceilings() -> None:
                 oversized.append(f"{rel}: {loc} non-blank/non-comment lines (>= 500 seed ceiling)")
     assert seed_files_checked >= 1, "Expected at least one *_seeds.py module to guard"
     assert not oversized, "Structural LOC ceiling exceeded:\n" + "\n".join(oversized)
+
+
+def _top_level_optional_imports(source: str, *, module_rel_path: str) -> list[str]:
+    """Return top-level (non-TYPE_CHECKING) imports targeting demo, runner, or sqlglot."""
+    pkg_parts = list(Path(module_rel_path).parent.parts)
+    tree = ast.parse(source)
+    found: list[str] = []
+    for stmt in tree.body:
+        if isinstance(stmt, ast.If):
+            test = stmt.test
+            if (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+            ):
+                continue
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Import):
+                targets = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                targets = _import_from_targets(node, pkg_parts)
+            else:
+                continue
+            for target in targets:
+                if any(
+                    _matches_prefix(target, pfx)
+                    for pfx in ("bq_eval.demo", "bq_eval.runner", "sqlglot")
+                ):
+                    found.append(target)
+    return found
+
+
+def test_cli_modules_have_no_top_level_demo_runner_or_sqlglot_imports() -> None:
+    """No CLI module may import demo, runner, or sqlglot at module import time."""
+    violations: list[str] = []
+    for path in sorted((PACKAGE_DIR / "cli").glob("*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        bad = _top_level_optional_imports(path.read_text(encoding="utf-8"), module_rel_path=rel)
+        if bad:
+            violations.append(f"{rel}: {bad}")
+    assert not violations, "\n".join(violations)
+    assert _top_level_optional_imports(
+        "from bq_eval.demo.pipeline import run_showcase_pipeline\n",
+        module_rel_path="bq_eval/cli/app.py",
+    )
+    assert not _top_level_optional_imports(
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from bq_eval.demo.pipeline import CorpusChoice\n",
+        module_rel_path="bq_eval/cli/capacity_cmd.py",
+    )
+
+
+def _violations_for_receipt_script(source: str, *, script_rel_path: str) -> list[str]:
+    bad: list[str] = []
+    for target in _import_targets(source, module_rel_path=script_rel_path):
+        if target.split(".", 1)[0] == "scripts":
+            if target not in {"scripts", "scripts.bq_dry_run"} and not target.startswith(
+                "scripts.bq_dry_run."
+            ):
+                bad.append(target)
+            continue
+        if not _is_target_allowed(target, RECEIPT_SCRIPT_RULE):
+            bad.append(target)
+    return bad
+
+
+def test_receipt_scripts_respect_import_boundaries(tmp_path: Path) -> None:
+    """Receipt writers stay under the Python and ast-grep import guards."""
+    problems: list[str] = []
+    for rel in RECEIPT_SCRIPTS:
+        path = REPO_ROOT / rel
+        assert path.is_file(), f"Missing receipt script: {rel}"
+        for target in _violations_for_receipt_script(
+            path.read_text(encoding="utf-8"), script_rel_path=rel
+        ):
+            problems.append(f"{rel} -> {target}")
+    assert not problems, "\n".join(problems)
+
+    ast_grep = _resolve_ast_grep_binary()
+    for rel, snippet in (
+        ("scripts/bq_dry_run.py", "import sqlglot\n"),
+        ("scripts/bq_dry_run.py", "from bq_eval.demo.pipeline import run_showcase_pipeline\n"),
+        (
+            "scripts/write_live_receipt.py",
+            "from bq_eval.runner.engine.loader import OfflineSqlRunner\n",
+        ),
+        ("scripts/write_live_receipt.py", "from pydantic import BaseModel\n"),
+    ):
+        assert _violations_for_receipt_script(snippet, script_rel_path=rel), (rel, snippet)
+        probe = tmp_path / rel
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_text(snippet, encoding="utf-8")
+        res = subprocess.run(  # noqa: S603
+            [str(ast_grep), "scan", "--rule", str(AST_RULES_PATH), "."],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 1, f"ast-grep missed {rel}: {snippet!r}"
+        probe.unlink()

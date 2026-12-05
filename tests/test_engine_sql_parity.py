@@ -14,19 +14,21 @@ import pytest
 
 from bq_eval.cli.app import main as cli_main
 from bq_eval.cli.capacity_cmd import build_capacity_export_envelope
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import (
     FinOpsTrafficType,
     GenAISpanKind,
+    OTelGenAISpanRecord,
     ServingTrafficType,
     TracePayloadRecord,
 )
 from bq_eval.core.contract.sme import SmeExportManifest, SmeImportReceipt
-from bq_eval.core.engine.ports import BigQueryEvalBackend
 from bq_eval.core.engine.sql_eval import (
+    _escape_sql_xml_expr,
     build_ai_generate_table_judge_sql,
-    escape_sql_xml_expr,
 )
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
+from bq_eval.deploy.engine.bq_client import BigQueryEvalBackend
 from bq_eval.deploy.engine.handoff_contract import OUTWARD_CONTRACT_VIEWS
 from bq_eval.finops.contract.capacity_export import (
     CAPACITY_EXPORT_SCHEMA_VERSION,
@@ -42,12 +44,8 @@ from bq_eval.runner.engine.loader import OfflineSqlRunner
 from tests.conftest import SQL_DIR, make_span, normalize_ai_tvf_sql, parse_bigquery_sql
 
 
-@pytest.mark.sql_runner
-def test_three_pool_chargeback_python_vs_sql_parity(silver_gold_runner: OfflineSqlRunner) -> None:
-    """Python `allocate_focus_three_pool_hourly_chargeback` agrees with SQL `v_focus_three_pool_hourly_chargeback`."""
-    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
-    spans = [
-        # app-a (funded 2 GSU = 50% share) bursts to 80% demand on prod -> tenant burst spillover
+def _build_three_pool_parity_spans(base: datetime) -> list[OTelGenAISpanRecord]:
+    return [
         make_span(
             "tr-cb-a1",
             "sp-cb-a1",
@@ -75,7 +73,6 @@ def test_three_pool_chargeback_python_vs_sql_parity(silver_gold_runner: OfflineS
             base_time=base,
             attributes={"gcp.apphub.business_unit": "retail", "gcp.apphub.cost_center": "CC-A"},
         ),
-        # app-b (funded 2 GSU = 50% share) stays at 20% demand across eval + optimize -> involuntary spillover
         make_span(
             "tr-cb-b1",
             "sp-cb-b1",
@@ -104,7 +101,6 @@ def test_three_pool_chargeback_python_vs_sql_parity(silver_gold_runner: OfflineS
             base_time=base,
             attributes={"gcp.apphub.business_unit": "retail", "gcp.apphub.cost_center": "CC-B"},
         ),
-        # app-unpriced triggers unpriced NULL spillover propagation
         make_span(
             "tr-cb-u1",
             "sp-cb-u1",
@@ -121,7 +117,13 @@ def test_three_pool_chargeback_python_vs_sql_parity(silver_gold_runner: OfflineS
             attributes={"gcp.apphub.business_unit": "retail", "gcp.apphub.cost_center": "CC-U"},
         ),
     ]
-    populate_runner_from_spans(silver_gold_runner, spans)
+
+
+@pytest.mark.sql_runner
+def test_three_pool_chargeback_python_vs_sql_parity(silver_gold_runner: OfflineSqlRunner) -> None:
+    """Python `allocate_focus_three_pool_hourly_chargeback` agrees with SQL `v_focus_three_pool_hourly_chargeback`."""
+    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    populate_runner_from_spans(silver_gold_runner, _build_three_pool_parity_spans(base))
     silver_gold_runner.conn.execute(
         "UPDATE agent_eval__workload_thresholds SET funded_gsus = 2.0 "
         "WHERE apphub_application_id IN ('app-a', 'app-b')"
@@ -299,9 +301,9 @@ def test_judge_sql_builder_vs_step2_prompts_and_quota_guard_parity(
     )
     parsed_stmts = parse_bigquery_sql(normalize_ai_tvf_sql(py_sql))
     assert len(parsed_stmts) == 1
-    assert escape_sql_xml_expr("p.user_prompt") in py_sql
-    assert escape_sql_xml_expr("p.retrieved_context") in py_sql
-    assert escape_sql_xml_expr("p.final_response") in py_sql
+    assert _escape_sql_xml_expr("p.user_prompt") in py_sql
+    assert _escape_sql_xml_expr("p.retrieved_context") in py_sql
+    assert _escape_sql_xml_expr("p.final_response") in py_sql
     assert "WHERE t.rule0_pass\n" in py_sql
     assert "ERROR_OR_SLA_TAIL" in py_sql and "CANARY_100PCT" in py_sql
 
@@ -343,8 +345,7 @@ def test_outward_view_contract_mutation_fails_bootstrap_validation(tmp_path: Pat
         encoding="utf-8",
     )
     report, _ = validate_bootstrap_offline(
-        mode="gold-hub",
-        project_id="hub-proj",
+        DeploySettings(mode="gold-hub", project_id="hub-proj"),
         sql_dir=mut_sql,
     )
     assert not report.passed
@@ -652,9 +653,14 @@ def test_bigquery_eval_backend_multi_region_summaries_and_capacity_funded_gsus()
     backend = BigQueryEvalBackend(project_id="hub-proj", query_runner=_summary_runner)
     summaries = backend.read_summaries()
     assert "v_staged_agent_eval_and_finops_summary" in seen_sql[0]
-    assert set(summaries) == {"us-central1:shared-app", "europe-west1:shared-app"}
-    assert summaries["us-central1:shared-app"].total_traces == 10
-    assert summaries["europe-west1:shared-app"].total_traces == 25
+    assert set(summaries) == {("us-central1", "shared-app"), ("europe-west1", "shared-app")}
+    assert summaries[("us-central1", "shared-app")].total_traces == 10
+    assert summaries[("europe-west1", "shared-app")].total_traces == 25
+
+
+@pytest.mark.unit
+def test_capacity_export_envelope_uses_funded_gsus_and_cost_centers() -> None:
+    """`build_capacity_export_envelope` maps cost centers and splits burst vs involuntary spillover."""
 
     def _cap_runner(sql: str) -> Sequence[Mapping[str, object]]:
         if "v_capacity_hourly_burndown_export" in sql or "v_staged_capacity_hourly" in sql:

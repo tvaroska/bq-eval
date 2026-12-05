@@ -164,86 +164,80 @@ def test_watermark_catchup_late_trace_and_settle_boundary() -> None:
         assert r2.watermark_to_time.startswith("2026-11-25T11:10:00")
 
 
+def _seed_tombstone_and_job_region(region: OfflineSqlRunner) -> None:
+    t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    spans = [
+        make_span(
+            "tr-t1",
+            "sp-t1",
+            app_id="tomb-app",
+            outcome_id="out-primary",
+            base_time=t0,
+            attributes={"gcp.apphub.business_unit": "retail"},
+        ),
+        make_span(
+            "tr-t2",
+            "sp-t2",
+            app_id="tomb-app",
+            outcome_id="out-target",
+            offset_s=5,
+            base_time=t0,
+            attributes={"gcp.apphub.business_unit": "retail"},
+        ),
+    ]
+    jobs = [
+        BqQueryCostRow(
+            job_id="job-edit-1",
+            apphub_application_id="tomb-app",
+            outcome_id="out-target",
+            total_bytes_billed=1024**3,
+            total_slot_ms=100,
+            pricing_mode="on_demand",
+            query_cost_usd=0.10,
+        )
+    ]
+    populate_runner_from_spans(region, spans, bq_query_jobs=jobs)
+    region.load_rows(
+        "silver_internal.workflow_events_sor",
+        [
+            _close_ev("ev-c1", "out-primary", "tr-t1", "2026-11-25T10:05:00+00:00"),
+            _close_ev("ev-c2", "out-target", "tr-t2", "2026-11-25T10:05:00+00:00"),
+        ],
+        append=True,
+    )
+    region.load_rows(
+        "agent_eval.eval_results",
+        [
+            make_eval_result_row(
+                "ev-del-1", "run-1", "tr-t1", "tomb-app", evaluated_at="2026-11-25T10:06:00+00:00"
+            ),
+            make_eval_result_row(
+                "ev-keep-2", "run-1", "tr-t2", "tomb-app", evaluated_at="2026-11-25T10:06:00+00:00"
+            ),
+        ],
+        append=True,
+    )
+    region.set_current_timestamp("2026-11-25T10:20:00+00:00")
+    region.call_procedure(
+        "agent_eval.refresh_gold_open_staging",
+        "2026-11-25T09:00:00+00:00",
+        "2026-11-25T11:00:00+00:00",
+    )
+    region.call_procedure(
+        "agent_eval_internal.refresh_gold_restricted_staging",
+        "2026-11-25T09:00:00+00:00",
+        "2026-11-25T11:00:00+00:00",
+    )
+
+
 @pytest.mark.sql_runner
-def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> None:
-    """Merged-outcome tombstones, deleted verdicts, edited BQ jobs, and refused staging runs sync to Hub."""
+def test_tombstones_verdict_removal_and_job_edit_sync_to_hub() -> None:
+    """Merged-outcome tombstones, deleted verdicts, and edited BQ query jobs sync to Hub."""
     with (
         open_regional_runner(source_region="us-central1") as region,
         open_isolated_gold_hub_runner() as hub,
     ):
-        t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
-        spans = [
-            make_span(
-                "tr-t1",
-                "sp-t1",
-                app_id="tomb-app",
-                outcome_id="out-primary",
-                base_time=t0,
-                attributes={"gcp.apphub.business_unit": "retail"},
-            ),
-            make_span(
-                "tr-t2",
-                "sp-t2",
-                app_id="tomb-app",
-                outcome_id="out-target",
-                offset_s=5,
-                base_time=t0,
-                attributes={"gcp.apphub.business_unit": "retail"},
-            ),
-        ]
-        jobs = [
-            BqQueryCostRow(
-                job_id="job-edit-1",
-                apphub_application_id="tomb-app",
-                outcome_id="out-target",
-                total_bytes_billed=1024**3,
-                total_slot_ms=100,
-                pricing_mode="on_demand",
-                query_cost_usd=0.10,
-            )
-        ]
-        populate_runner_from_spans(region, spans, bq_query_jobs=jobs)
-        region.load_rows(
-            "silver_internal.workflow_events_sor",
-            [
-                _close_ev("ev-c1", "out-primary", "tr-t1", "2026-11-25T10:05:00+00:00"),
-                _close_ev("ev-c2", "out-target", "tr-t2", "2026-11-25T10:05:00+00:00"),
-            ],
-            append=True,
-        )
-        region.load_rows(
-            "agent_eval.eval_results",
-            [
-                make_eval_result_row(
-                    "ev-del-1",
-                    "run-1",
-                    "tr-t1",
-                    "tomb-app",
-                    evaluated_at="2026-11-25T10:06:00+00:00",
-                ),
-                make_eval_result_row(
-                    "ev-keep-2",
-                    "run-1",
-                    "tr-t2",
-                    "tomb-app",
-                    evaluated_at="2026-11-25T10:06:00+00:00",
-                ),
-            ],
-            append=True,
-        )
-
-        # Verdicts and query jobs reach the Hub only after open staging has published them in the region.
-        region.set_current_timestamp("2026-11-25T10:20:00+00:00")
-        region.call_procedure(
-            "agent_eval.refresh_gold_open_staging",
-            "2026-11-25T09:00:00+00:00",
-            "2026-11-25T11:00:00+00:00",
-        )
-        region.call_procedure(
-            "agent_eval_internal.refresh_gold_restricted_staging",
-            "2026-11-25T09:00:00+00:00",
-            "2026-11-25T11:00:00+00:00",
-        )
+        _seed_tombstone_and_job_region(region)
         transfer_region_to_hub_offline(
             region,
             hub,
@@ -258,7 +252,7 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
             ).rows
         } == {"out-primary", "out-target"}
 
-        # Now merge out-primary -> out-target, delete ev-del-1, and update job-edit-1 cost to $0.45.
+        # Merge out-primary -> out-target, delete ev-del-1, and update job-edit-1 cost to $0.45.
         region.load_rows(
             "silver_internal.workflow_events_sor",
             [
@@ -315,7 +309,22 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
         ).rows[0]
         assert float(str(job_row["query_cost_usd"])) == pytest.approx(0.45, abs=1e-12)
 
-        # Refused staging run must persist REFUSED row and surface DEGRADED in v_hub_handoff_health.
+
+@pytest.mark.sql_runner
+def test_refused_staging_surfaces_in_regional_and_hub_health() -> None:
+    """Refused staging run persists REFUSED row and surfaces STAGING_REFUSED in Hub and region health."""
+    with (
+        open_regional_runner(source_region="us-central1") as region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        _seed_tombstone_and_job_region(region)
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T09:00:00+00:00",
+            to_time="2026-11-25T11:00:00+00:00",
+        )
         region.set_session_user("unentitled-sa@example.invalid")
         region.set_current_timestamp("2026-11-25T11:45:00+00:00")
         with pytest.raises(RuntimeError, match="zero unit_entitlements"):
@@ -346,6 +355,224 @@ def test_tombstones_verdict_removal_job_edit_and_refused_staging_health() -> Non
         assert reg_health["staging_health_status"] == "STAGING_REFUSED"
         assert reg_health["last_staging_status"] == "REFUSED"
         assert "zero unit_entitlements" in str(reg_health["last_refusal_reason"])
+
+
+def _seed_tombstone_pair(region: OfflineSqlRunner) -> None:
+    t0 = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    spans = [
+        make_span(
+            "tr-del",
+            "sp-del",
+            app_id="tomb-guard-app",
+            outcome_id="out-del",
+            base_time=t0,
+            attributes={"gcp.apphub.business_unit": "retail"},
+        ),
+        make_span(
+            "tr-keep",
+            "sp-keep",
+            app_id="tomb-guard-app",
+            outcome_id="out-keep",
+            offset_s=5,
+            base_time=t0,
+            attributes={"gcp.apphub.business_unit": "retail"},
+        ),
+    ]
+    populate_runner_from_spans(region, spans)
+    region.load_rows(
+        "silver_internal.workflow_events_sor",
+        [
+            _close_ev("ev-g1", "out-del", "tr-del", "2026-11-25T10:05:00+00:00"),
+            _close_ev("ev-g2", "out-keep", "tr-keep", "2026-11-25T10:05:00+00:00"),
+        ],
+        append=True,
+    )
+    region.set_current_timestamp("2026-11-25T10:20:00+00:00")
+    region.call_procedure(
+        "agent_eval.refresh_gold_open_staging",
+        "2026-11-25T09:00:00+00:00",
+        "2026-11-25T11:00:00+00:00",
+    )
+    region.call_procedure(
+        "agent_eval_internal.refresh_gold_restricted_staging",
+        "2026-11-25T09:00:00+00:00",
+        "2026-11-25T11:00:00+00:00",
+    )
+
+
+def _tombstone_row(entity_type: str, entity_id: str, staged_at: str) -> dict[str, object]:
+    return {
+        "source_region": "us-central1",
+        "window_from_time": "2026-11-25T09:00:00+00:00",
+        "window_to_time": "2026-11-25T11:00:00+00:00",
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "reason": "removed",
+        "staged_at": staged_at,
+    }
+
+
+@pytest.mark.sql_runner
+def test_hub_tombstone_deletes_existing_trace_and_outcome_rows() -> None:
+    """Incoming trace and outcome tombstones delete out-of-window rows across all three Hub tables."""
+    with (
+        open_regional_runner(source_region="us-central1") as region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        _seed_tombstone_pair(region)
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T09:00:00+00:00",
+            to_time="2026-11-25T11:00:00+00:00",
+        )
+        region.load_rows(
+            "agent_eval_handoff.gold_handoff_tombstones",
+            [
+                _tombstone_row("trace", "tr-del", "2026-11-25T11:20:00+00:00"),
+                _tombstone_row("outcome", "out-del", "2026-11-25T11:20:00+00:00"),
+            ],
+            append=True,
+        )
+        # Disjoint transfer window [11:00, 12:00) ensures only the tombstone DELETE guards can remove 10:00 rows.
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T11:00:00+00:00",
+            to_time="2026-11-25T12:00:00+00:00",
+        )
+        assert {
+            str(r["trace_id"])
+            for r in hub.query(
+                "SELECT trace_id FROM `agent_eval_handoff.gold_handoff_trace_eval`"
+            ).rows
+        } == {"tr-keep"}
+        assert {
+            str(r["outcome_id"])
+            for r in hub.query(
+                "SELECT outcome_id FROM `agent_eval_handoff.gold_handoff_outcomes`"
+            ).rows
+        } == {"out-keep"}
+        assert {
+            str(r["outcome_id"])
+            for r in hub.query(
+                "SELECT outcome_id FROM `agent_eval_handoff.gold_handoff_outcome_traces`"
+            ).rows
+        } == {"out-keep"}
+
+
+@pytest.mark.sql_runner
+def test_hub_tombstone_anti_resurrection_blocks_older_replay() -> None:
+    """Out-of-order replay of an older batch cannot resurrect tombstoned trace, outcome, or outcome_trace rows."""
+    with (
+        open_regional_runner(source_region="us-central1") as region,
+        open_regional_runner(source_region="us-central1") as stale_region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        _seed_tombstone_pair(region)
+        _seed_tombstone_pair(stale_region)
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T09:00:00+00:00",
+            to_time="2026-11-25T11:00:00+00:00",
+        )
+        region.load_rows(
+            "agent_eval_handoff.gold_handoff_tombstones",
+            [
+                _tombstone_row("trace", "tr-del", "2026-11-25T11:20:00+00:00"),
+                _tombstone_row("outcome", "out-del", "2026-11-25T11:20:00+00:00"),
+            ],
+            append=True,
+        )
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T11:00:00+00:00",
+            to_time="2026-11-25T12:00:00+00:00",
+        )
+        # Replay stale_region's 10:20 snapshot (older than Hub's 11:20 tombstones) into Hub.
+        transfer_region_to_hub_offline(
+            stale_region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T09:00:00+00:00",
+            to_time="2026-11-25T11:00:00+00:00",
+            batch_id="xfer-us-central1-stale-replay",
+        )
+        assert {
+            str(r["trace_id"])
+            for r in hub.query(
+                "SELECT trace_id FROM `agent_eval_handoff.gold_handoff_trace_eval`"
+            ).rows
+        } == {"tr-keep"}
+        assert {
+            str(r["outcome_id"])
+            for r in hub.query(
+                "SELECT outcome_id FROM `agent_eval_handoff.gold_handoff_outcomes`"
+            ).rows
+        } == {"out-keep"}
+        assert {
+            str(r["outcome_id"])
+            for r in hub.query(
+                "SELECT outcome_id FROM `agent_eval_handoff.gold_handoff_outcome_traces`"
+            ).rows
+        } == {"out-keep"}
+
+
+@pytest.mark.sql_runner
+def test_hub_tombstone_upsert_is_monotonic_across_batches() -> None:
+    """Subsequent batches with newer or empty tombstones never wipe earlier Hub tombstones."""
+    with (
+        open_regional_runner(source_region="us-central1") as region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        _seed_tombstone_pair(region)
+        region.load_rows(
+            "agent_eval_handoff.gold_handoff_tombstones",
+            [_tombstone_row("trace", "tr-del", "2026-11-25T11:20:00+00:00")],
+            append=True,
+        )
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T11:00:00+00:00",
+            to_time="2026-11-25T12:00:00+00:00",
+        )
+        # Replace regional tombstones with only the newer 12:20 row (simulating regional TTL expiry).
+        region.load_rows(
+            "agent_eval_handoff.gold_handoff_tombstones",
+            [_tombstone_row("outcome", "out-later", "2026-11-25T12:20:00+00:00")],
+            append=False,
+        )
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T12:00:00+00:00",
+            to_time="2026-11-25T13:00:00+00:00",
+        )
+        # Empty-tombstone batch must also preserve all previously recorded Hub tombstones.
+        region.load_rows("agent_eval_handoff.gold_handoff_tombstones", [], append=False)
+        transfer_region_to_hub_offline(
+            region,
+            hub,
+            source_region="us-central1",
+            from_time="2026-11-25T13:00:00+00:00",
+            to_time="2026-11-25T14:00:00+00:00",
+        )
+        tomb_keys = {
+            (str(r["entity_type"]), str(r["entity_id"]))
+            for r in hub.query(
+                "SELECT entity_type, entity_id FROM `agent_eval_handoff.gold_handoff_tombstones`"
+            ).rows
+        }
+        assert tomb_keys == {("trace", "tr-del"), ("outcome", "out-later")}
 
 
 @pytest.mark.slow
@@ -434,18 +661,22 @@ def test_rendered_same_location_sql_executes_directly_on_offline_runner() -> Non
         runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
         runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
         for _, stmt in render_bootstrap_statements(
-            mode="gold",
-            project_id="test-proj",
-            source_region="us-central1",
-            gold_lookback_hours=720,
+            DeploySettings(
+                mode="gold",
+                project_id="test-proj",
+                source_region="us-central1",
+                gold_lookback_hours=720,
+            )
         ):
             runner.register_sql(stmt)
         # Create separate Hub handoff tables in `hub_handoff` inside the same runner.
         for _, stmt in render_bootstrap_statements(
-            mode="gold-hub",
-            project_id="hub-proj",
-            dataset_id="hub_eval",
-            gold_handoff_dataset="hub_handoff",
+            DeploySettings(
+                mode="gold-hub",
+                project_id="hub-proj",
+                dataset_id="hub_eval",
+                gold_handoff_dataset="hub_handoff",
+            )
         ):
             runner.register_sql(stmt)
 
@@ -519,7 +750,9 @@ def test_python_and_terraform_share_single_transfer_template_and_closure_rejects
         "SELECT 1 AS x FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m`;\n"
     )
     cpvo_path.write_text(cpvo_path.read_text(encoding="utf-8") + bad_view, encoding="utf-8")
-    report, _ = validate_bootstrap_offline(mode="gold-hub", project_id="hub-proj", sql_dir=mut_sql)
+    report, _ = validate_bootstrap_offline(
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_sql
+    )
     assert not report.passed
     assert any("undeclared" in err or "silver_open" in err for err in report.errors), report.errors
     assert timedelta(hours=DeploySettings().gold_lookback_hours).days == 30

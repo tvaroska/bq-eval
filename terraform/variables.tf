@@ -101,6 +101,26 @@ variable "handoff_active_window_hours" {
   }
 }
 
+variable "handoff_staleness_minutes" {
+  description = "Minutes of silence after which v_hub_handoff_health and v_regional_handoff_staging_health report STALLED (default 120: two missed 60m transfer windows)."
+  type        = number
+  default     = 120
+  validation {
+    condition     = var.handoff_staleness_minutes >= 1 && floor(var.handoff_staleness_minutes) == var.handoff_staleness_minutes
+    error_message = "handoff_staleness_minutes must be an integer >= 1."
+  }
+}
+
+variable "hub_expected_regions" {
+  description = "Optional list of source_region identifiers expected by v_hub_handoff_health so regions that never staged appear as NEVER_STAGED (empty by default)."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for r in var.hub_expected_regions : can(regex("^[a-zA-Z0-9_-]{2,32}$", r))])
+    error_message = "Every hub_expected_regions entry must be 2-32 alphanumeric, hyphen, or underscore characters."
+  }
+}
+
 variable "manage_apis" {
   description = "Whether this module enables required Google Cloud APIs (set false when APIs are managed externally)."
   type        = bool
@@ -301,6 +321,37 @@ variable "silver_restricted_dataset_id" {
   description = "BigQuery dataset ID for restricted Silver views and Shape-3 BigLake payloads."
   type        = string
   default     = "silver_restricted"
+}
+
+# Event landing datasets establish trust by landing place; writer IAM is granted outside base Terraform.
+variable "workflow_events_sor_dataset_id" {
+  description = "Optional BigQuery dataset ID where authoritative workflow_events_sor lands (defaults to silver_internal_dataset_id when empty). Writers: trusted system-of-record pipelines only; never application or gateway service accounts."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.workflow_events_sor_dataset_id == "" || can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.workflow_events_sor_dataset_id))
+    error_message = "workflow_events_sor_dataset_id must be empty or a valid BigQuery dataset identifier."
+  }
+}
+
+variable "workflow_events_platform_dataset_id" {
+  description = "Optional BigQuery dataset ID where platform-control workflow_events_platform lands (defaults to silver_internal_dataset_id when empty). Writers: platform and gateway control planes only; never application runtimes."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.workflow_events_platform_dataset_id == "" || can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.workflow_events_platform_dataset_id))
+    error_message = "workflow_events_platform_dataset_id must be empty or a valid BigQuery dataset identifier."
+  }
+}
+
+variable "workflow_events_app_dataset_id" {
+  description = "Optional BigQuery dataset ID where application workflow_events_app lands (defaults to silver_internal_dataset_id when empty). Writers: application runtimes emitting non-authoritative workflow and feedback events."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.workflow_events_app_dataset_id == "" || can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.workflow_events_app_dataset_id))
+    error_message = "workflow_events_app_dataset_id must be empty or a valid BigQuery dataset identifier."
+  }
 }
 
 variable "silver_shape3_prefix" {

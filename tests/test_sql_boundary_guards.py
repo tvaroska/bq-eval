@@ -1,4 +1,4 @@
-"""Gold-on-Silver SQL boundary, attribution gate (`S-16`), WORM, and mutant-killing guard tests."""
+"""Gold-on-Silver SQL boundary, attribution gate, WORM, and mutant-killing guard tests."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _cov_span(
 
 
 def test_attribution_coverage_unpriced_unattributed_fails_gate() -> None:
-    """`v_attribution_coverage` fails `passes_coverage_gate` on unpriced, unattributed, or unregistered apps (`S-16`)."""
+    """`v_attribution_coverage` fails `passes_coverage_gate` on unpriced, unattributed, or unregistered apps."""
     spans = [
         _cov_span("tr-cov-clean", "app-clean", outcome_id="out-clean-1"),
         _cov_span(
@@ -198,7 +198,7 @@ def test_rule0_repeat_loop_and_silent_empty_rag_gates() -> None:
 
 
 def test_write_and_tool_gates_fail_closed() -> None:
-    """`S-28`: Writes require attested args hash or matching commit; unregistered tools fail regulated tiers."""
+    """Writes require attested args hash or matching commit; unregistered tools fail regulated tiers."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans: list[OTelGenAISpanRecord] = []
     for idx, (tid, aid) in enumerate(
@@ -345,7 +345,7 @@ def test_write_and_tool_gates_fail_closed() -> None:
 
 
 def test_unknown_cost_is_null() -> None:
-    """`S-31`: Missing token usage and unpriced judge/model calls surface `unpriced_spans` and `NULL` costs."""
+    """Missing token usage and unpriced judge/model calls surface `unpriced_spans` and `NULL` costs."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [
         make_span(

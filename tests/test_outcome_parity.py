@@ -10,6 +10,7 @@ from typing import Any, Literal
 import pytest
 
 from bq_eval.cli.capacity_cmd import _load_corpus_bundle
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import FinOpsTrafficType, GenAISpanKind, OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.core.engine.cost import compute_span_cost_usd
@@ -61,13 +62,15 @@ def _get_720h_template() -> OfflineSqlRunner:
     tmpl.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
     tmpl.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
     for _, stmt in render_bootstrap_statements(
-        mode="gold",
-        project_id="showcase-project",
-        platform_traces_dataset_id="platform_traces",
-        platform_traces_table_id="_AllSpans",
-        platform_logs_dataset_id="platform_logs",
-        platform_logs_table_id="_AllLogs",
-        gold_lookback_hours=720,
+        DeploySettings(
+            mode="gold",
+            project_id="showcase-project",
+            platform_traces_dataset_id="platform_traces",
+            platform_traces_table_id="_AllSpans",
+            platform_logs_dataset_id="platform_logs",
+            platform_logs_table_id="_AllLogs",
+            gold_lookback_hours=720,
+        )
     ):
         tmpl.register_sql(stmt)
     tmpl.clear_temp_stages()
@@ -500,13 +503,13 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
             )
 
 
-@pytest.mark.sql_runner
-def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() -> None:
-    """With 720h look-back, staged/hub summaries and CPVO drop >30d rows and keep in-window apps CALIBRATED."""
+def _build_720h_lookback_fixtures() -> tuple[
+    list[OTelGenAISpanRecord], list[dict[str, object]], list[dict[str, object]]
+]:
     old_base = datetime(2026, 10, 1, 10, 0, 0, tzinfo=UTC)
     boundary_base = datetime(2026, 10, 26, 11, 0, 0, tzinfo=UTC)
     new_base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
-    old_spans = [
+    spans = [
         *[
             make_span(
                 f"tr-old-{i}",
@@ -526,17 +529,17 @@ def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() 
             offset_s=0,
             base_time=boundary_base,
         ),
-    ]
-    new_spans = [
-        make_span(
-            f"tr-new-{i:02d}",
-            f"sp-new-{i:02d}",
-            app_id="window-app",
-            outcome_id=f"out-new-{i:02d}",
-            offset_s=i,
-            base_time=new_base,
-        )
-        for i in range(12)
+        *[
+            make_span(
+                f"tr-new-{i:02d}",
+                f"sp-new-{i:02d}",
+                app_id="window-app",
+                outcome_id=f"out-new-{i:02d}",
+                offset_s=i,
+                base_time=new_base,
+            )
+            for i in range(12)
+        ],
     ]
     events = [
         *[
@@ -548,12 +551,7 @@ def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() 
             )
             for i in range(4)
         ],
-        _close_event(
-            "ev-old-4",
-            "out-old-4",
-            "tr-old-4",
-            event_time="2026-10-26T11:05:00+00:00",
-        ),
+        _close_event("ev-old-4", "out-old-4", "tr-old-4", event_time="2026-10-26T11:05:00+00:00"),
         *[
             _close_event(
                 f"ev-new-{i:02d}",
@@ -575,7 +573,6 @@ def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() 
             )
             for i in range(4)
         ],
-        # Boundary trace started 721h ago but judged 719h ago (inside 720h) must NOT trip orphan UNCALIBRATED.
         make_eval_result_row(
             "ver-old-4",
             "run-boundary",
@@ -594,9 +591,15 @@ def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() 
             for i in range(12)
         ],
     ]
+    return spans, events, verdicts
 
+
+@pytest.mark.sql_runner
+def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() -> None:
+    """With 720h look-back, staged/hub summaries and CPVO drop >30d rows and keep in-window apps CALIBRATED."""
+    spans, events, verdicts = _build_720h_lookback_fixtures()
     with _open_720h_gold_runner() as runner:
-        populate_runner_from_spans(runner, [*old_spans, *new_spans])
+        populate_runner_from_spans(runner, spans)
         runner.load_rows("silver_internal.workflow_events_sor", events, append=True)
         runner.load_rows("agent_eval.eval_results", verdicts, append=True)
         seed_sme_confusion(

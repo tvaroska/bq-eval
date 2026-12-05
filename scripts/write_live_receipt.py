@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from bq_eval.core.contract.deploy_settings import DeploySettings  # noqa: E402
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline  # noqa: E402
 from scripts.bq_dry_run import (  # noqa: E402
     collect_sql_and_template_files,
@@ -45,7 +46,7 @@ REQUIRED_LIVE_TVFS: tuple[str, ...] = (
 def compute_offline_bootstrap_counts(project_id: str = "showcase-project") -> dict[str, int]:
     """Recompute deterministic Silver schema column and Gold bootstrap statement counts offline."""
     report, _ = validate_bootstrap_offline(
-        mode="gold", project_id=project_id, dataset_id="agent_eval"
+        DeploySettings(mode="gold", project_id=project_id, dataset_id="agent_eval")
     )
     return {
         "silver_schema_columns_verified": report.schema_column_count,

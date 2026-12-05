@@ -258,7 +258,16 @@ calls_with_allowlist AS (
           0,
           1
         ) ASC,
-        am.effective_from DESC
+        am.effective_from DESC,
+        COALESCE(am.provider, '') ASC,
+        COALESCE(am.region, '') ASC,
+        COALESCE(am.environment, '') ASC,
+        COALESCE(am.business_unit, '') ASC,
+        COALESCE(am.risk_tier, '') ASC,
+        COALESCE(am.lifecycle_tier, '') ASC,
+        COALESCE(am.invokable_status, '') ASC,
+        IF(am.zdr_allowed, 0, 1) ASC,
+        COALESCE(am.migration_target_model, '') ASC
     ) AS allowlist_rn
   FROM `agent_eval.gold_call_costs`(from_time, to_time) AS w
   CROSS JOIN (
@@ -369,19 +378,45 @@ active_apps AS (
   SELECT *
   FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`
   WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY app_id
+    ORDER BY
+      effective_from DESC,
+      COALESCE(risk_tier, '') DESC,
+      COALESCE(business_unit, '') DESC,
+      COALESCE(payload_profile, '') DESC,
+      COALESCE(sampling_mode, '') DESC,
+      COALESCE(apphub_application_id, '') DESC,
+      COALESCE(service_name, '') DESC
+  ) = 1
 ),
 active_skills AS (
   SELECT *
   FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.skill_registry`
   WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id, skill_name ORDER BY effective_from DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY app_id, skill_name
+    ORDER BY
+      effective_from DESC,
+      skill_version DESC,
+      skill_sha256 DESC,
+      COALESCE(protected_block_sha256, '') DESC
+  ) = 1
 ),
 active_wt AS (
   -- Deduplicate threshold history to newest updated_at per app so multiple rows never double traces.
   SELECT *
   FROM `agent_eval.workload_thresholds`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY apphub_application_id
+    ORDER BY
+      updated_at DESC,
+      sla_latency_ms DESC,
+      COALESCE(max_tool_calls, -1) DESC,
+      COALESCE(max_repeated_tool_calls, -1) DESC,
+      COALESCE(cost_center, '') DESC,
+      COALESCE(funded_gsus, -1.0) DESC
+  ) = 1
 ),
 base_eval AS (
   SELECT
@@ -454,31 +489,43 @@ base_eval AS (
       AND t.protected_block_ok
       AND t.skill_pin_ok
     ) AS skill_gate_pass,
-    t.missing_parent_count,
+    t.missing_parent_cnt AS missing_parent_count,
     t.orphaned_activity_alert,
     -- The one list of core rules: the first clause a turn breaks gives its code, and `core_rule0_pass`
     -- below is "no code". Non-turn traces never reach it: `settled_traces` skips them.
     CASE
-      -- Turn completeness: missing roots, or errored/app-failed roots fail Rule 0.
+      -- Guards against counting rootless or runtime-only traces as completed turns without an app entry span (ADR-029, ADR-037).
       WHEN NOT t.has_root_span THEN 'NO_ROOT'
+      -- Guards against judging or verifying turns whose root application span ended in error (ADR-020, ADR-051).
       WHEN COALESCE(t.root_status, 'OK') = 'ERROR' THEN 'ROOT_ERR'
+      -- Guards against passing turns where the app self-reported a crash, kept separate from guardrail blocks (CRITICAL.md, ADR-051).
       WHEN t.app_failed THEN 'APP_FAIL'
-      -- Model & trace integrity: non-429 errors fail (retried 429s route to tail); orphan activity fails.
+      -- Guards against swallowed non-429 model errors while letting recovered HTTP 429 retries route to tail (ADR-051, specs/gold.md).
       WHEN COALESCE(wf.non_429_err_cnt, 0) > 0 THEN 'MODEL_ERR'
+      -- Guards against missing-parent tool or mutating traces while ignoring normal service-hop server orphans (ADR-037, specs/gold.md).
       WHEN t.orphaned_activity_alert THEN 'ORPHAN_ACT'
-      -- Tool hygiene: hard tool errors, per-app caps, repeated loops, empty ACL RAG, and sandbox errors fail.
+      -- Guards against passing or judging turns with failed tool calls (CRITICAL.md, ADR-051).
       WHEN COALESCE(tgr.tool_err_cnt, 0) > 0 THEN 'TOOL_ERR'
+      -- Guards against runaway per-turn tool-call loops beyond the application cap (ADR-014, specs/gold.md).
       WHEN t.tool_call_count > COALESCE(wt.max_tool_calls, 8) THEN 'TOOL_CAP'
+      -- Guards against stuck identical-argument tool retry loops beyond per-app repeat caps (ADR-050, specs/gold.md).
       WHEN COALESCE(t.repeated_tool_call_count, 0) > COALESCE(wt.max_repeated_tool_calls, 0)
         THEN 'TOOL_LOOP'
+      -- Guards against silent empty-RAG responses where ACL filtering dropped every retrieved document (ADR-033, ADR-050, specs/gold.md).
       WHEN COALESCE(tgr.empty_rag_cnt, 0) > 0 THEN 'EMPTY_RAG'
+      -- Guards against verifying turns whose code-executing sandbox call failed or did not run cleanly (specs/gold.md).
       WHEN COALESCE(tgr.sandbox_err_cnt, 0) > 0 THEN 'SANDBOX_ERR'
-      -- Regulated write & policy invariants: unapproved writes, orphan commits, denied models, skills/tools, block drift.
+      -- Guards against state-writing calls lacking attested RFC 8785 approval, SoD, TTL, or single-use check (ADR-029, ADR-041).
       WHEN COALESCE(tgr.unauth_write_cnt, 0) > 0 THEN 'UNAUTH_WRITE'
+      -- Guards against committed writes whose tool span was dropped at the 65,533 B OTLP limit or args mismatched (ADR-032, specs/gold.md).
       WHEN COALESCE(tgr.orphan_commit_cnt, 0) > 0 THEN 'ORPHAN_COMMIT'
+      -- Guards against calls to unapproved, inactive, or past-EOL models under the allow-list valid at call time (ADR-067, specs/gold.md).
       WHEN COALESCE(wf.denied_model_cnt, 0) > 0 THEN 'MODEL_DENY'
+      -- Guards against unapproved or unpinned skills bypassing authoritative skill_registry governance (ADR-032, specs/gold.md).
       WHEN t.unregistered_skill THEN 'UNREG_SKILL'
+      -- Guards against treating unregistered tools as read-only on regulated-tier applications (CRITICAL.md, ADR-029, specs/gold.md).
       WHEN NOT t.reg_tools_ok THEN 'UNREG_TOOL'
+      -- Guards against tampered or drifted protected prompt blocks versus authoritative skill_registry pins (CRITICAL.md, specs/gold.md).
       WHEN NOT t.protected_block_ok THEN 'BLOCK_DRIFT'
       ELSE CAST(NULL AS STRING)
     END AS core_rule0_fail_code,
@@ -517,7 +564,7 @@ base_eval AS (
     wf.unpriced_cnt AS calls_unpriced_count,
     wf.total_cost_usd AS calls_total_cost_usd
   FROM (
-    -- Unregistered or unbound apps fail closed to the strictest RL-1 risk tier.
+    -- Unregistered, unbound, or missing-tier apps fail closed to the strictest RL-1 risk tier.
     SELECT
       st0.*,
       ar0.risk_tier AS ar_risk_tier,
@@ -527,12 +574,12 @@ base_eval AS (
       IF(
         st0.unregistered_app OR COALESCE(st0.app_identity_bound, FALSE) IS FALSE,
         'RL-1',
-        COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-3b')
+        COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-1')
       ) AS effective_risk_tier,
       IF(
         st0.unregistered_app OR COALESCE(st0.app_identity_bound, FALSE) IS FALSE,
         'RL-1',
-        COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-3b')
+        COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-1')
       ) IN ('RL-1', 'RL-2', 'RL-3', 'RL-3a', 'RL-3b') AS is_regulated_tier,
       -- Compute shared regulated-tool and skill-integrity predicates once for identity, skill, and Rule 0 gates.
       (
@@ -540,7 +587,7 @@ base_eval AS (
           IF(
             st0.unregistered_app OR COALESCE(st0.app_identity_bound, FALSE) IS FALSE,
             'RL-1',
-            COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-3b')
+            COALESCE(st0.risk_tier, ar0.risk_tier, 'RL-1')
           ) IN ('RL-1', 'RL-2', 'RL-3', 'RL-3a', 'RL-3b')
         )
         OR COALESCE(st0.unregistered_tool_count, 0) = 0
@@ -562,7 +609,7 @@ base_eval AS (
         )
         OR st0.user_id_conflict_count > 0
       ) AS identity_spoof_detected,
-      COALESCE(st0.missing_parent_count, 0) AS missing_parent_count,
+      COALESCE(st0.missing_parent_count, 0) AS missing_parent_cnt,
       (
         COALESCE(st0.missing_parent_count, 0) > 0
         AND (

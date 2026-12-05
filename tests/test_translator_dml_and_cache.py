@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -12,11 +13,15 @@ from sqlglot import exp
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.runner.engine.cache import (
+    _compute_runner_engine_fingerprint,
+    _resolve_cache_dir,
+    _runner_engine_fingerprint,
+    compute_manifest_validation_fingerprint,
     compute_sql_tree_fingerprint,
+    is_manifest_validation_cached,
     load_staged_query,
     load_warehouse_template_disk,
-    resolve_cache_dir,
-    runner_engine_fingerprint,
+    save_manifest_validation_cached,
     save_staged_query,
     save_warehouse_template_disk,
 )
@@ -30,7 +35,7 @@ from bq_eval.runner.engine.procedures import canonical_procedure_key, parse_proc
 from bq_eval.runner.engine.rewriter import sqlite_table_name
 from bq_eval.runner.engine.tvf import (
     TableFunctionRegistry,
-    transpile_bigquery_sql,
+    _transpile_bigquery_sql,
     transpile_bigquery_staged,
 )
 
@@ -181,7 +186,7 @@ def test_tvf_param_shadowing_nested_hoisting_and_cycle_rejection(
     reg.register_ast(cyc_a)
     reg.register_ast(cyc_b)
     with pytest.raises(ValueError, match="cycle"):
-        transpile_bigquery_sql("SELECT * FROM `agent_eval.cyc_a`()", registry=reg)
+        _transpile_bigquery_sql("SELECT * FROM `agent_eval.cyc_a`()", registry=reg)
 
 
 def test_cache_fingerprints_stage_roundtrip_warehouse_template_and_corrupt_json_recovery(
@@ -190,14 +195,14 @@ def test_cache_fingerprints_stage_roundtrip_warehouse_template_and_corrupt_json_
     clean_sqlite_conn: sqlite3.Connection,
 ) -> None:
     monkeypatch.setenv("BQ_EVAL_RUNNER_CACHE_DIR", "off")
-    assert resolve_cache_dir() is None
+    assert _resolve_cache_dir() is None
     assert load_staged_query("fp1", "agent_eval", "SELECT 1") is None
 
     cache_dir = tmp_path / "runner_cache"
     monkeypatch.setenv("BQ_EVAL_RUNNER_CACHE_DIR", str(cache_dir))
-    assert resolve_cache_dir() == cache_dir
+    assert _resolve_cache_dir() == cache_dir
 
-    fp = runner_engine_fingerprint()
+    fp = _runner_engine_fingerprint()
     assert len(fp) == 24
     sql_a = tmp_path / "a.sql"
     sql_a.write_text("SELECT 1;", encoding="utf-8")
@@ -264,3 +269,51 @@ def test_procedures_parser_and_deploy_settings_shape3_prefix_sqli_rejection() ->
         DeploySettings(shape3_prefix="evil']); DROP TABLE x; --")
     with pytest.raises(ValueError, match="Invalid shape3_prefix"):
         DeploySettings(shape3_prefix="bq-eval/../escape/")
+
+
+def test_engine_fingerprint_invalidates_on_settings_manifest_version_and_validation_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutating deploy_settings, sql_manifest, package version, or SQL/schemas invalidates cache keys."""
+    pkg_src = Path(__file__).resolve().parents[1] / "bq_eval"
+    pkg_copy = tmp_path / "bq_eval"
+    shutil.copytree(pkg_src, pkg_copy, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    base_fp = _compute_runner_engine_fingerprint(pkg_copy)
+
+    for rel in (
+        "core/contract/deploy_settings.py",
+        "core/contract/sql_manifest.py",
+        "__init__.py",
+        "core/engine/resources.py",
+        "core/engine/manifest_validator.py",
+        "core/engine/sql_read_set.py",
+        "runner/contract/spec.py",
+    ):
+        target = pkg_copy / rel
+        original = target.read_bytes()
+        target.write_bytes(original + b"\n# cache key mutation\n")
+        assert _compute_runner_engine_fingerprint(pkg_copy) != base_fp, rel
+        target.write_bytes(original)
+
+    cache_dir = tmp_path / "manifest_cache"
+    monkeypatch.setenv("BQ_EVAL_RUNNER_CACHE_DIR", str(cache_dir))
+    sql_dir = tmp_path / "sql"
+    (sql_dir / "gold" / "schema" / "outward").mkdir(parents=True)
+    (sql_dir / "gold" / "a.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sql_dir / "gold" / "schema" / "outward" / "v.json").write_text("[]", encoding="utf-8")
+
+    mfp1 = compute_manifest_validation_fingerprint(sql_dir)
+    assert not is_manifest_validation_cached(mfp1)
+    save_manifest_validation_cached(mfp1)
+    assert is_manifest_validation_cached(mfp1)
+
+    (sql_dir / "gold" / "schema" / "outward" / "v.json").write_text(
+        '[{"name":"x"}]', encoding="utf-8"
+    )
+    mfp2 = compute_manifest_validation_fingerprint(sql_dir)
+    assert mfp2 != mfp1
+    assert not is_manifest_validation_cached(mfp2)
+
+    (sql_dir / "stray.sql").write_text("SELECT 2;\n", encoding="utf-8")
+    assert compute_manifest_validation_fingerprint(sql_dir) != mfp2

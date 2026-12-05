@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
-from bq_eval.runner.contract.spec import RunnerConfig
+from bq_eval.runner.contract.spec import RunnerConfig, RunnerQueryResult
 from bq_eval.runner.engine.bronze_bridge import (
     BRONZE_LOG_EXTRA_COLS,
     BRONZE_SPAN_EXTRA_COLS,
@@ -22,7 +24,9 @@ from bq_eval.runner.engine.bronze_bridge import (
     copy_runner,
     populate_runner_from_spans,
 )
-from bq_eval.runner.engine.loader import OfflineSqlRunner
+from bq_eval.runner.engine.fixtures import EXPLICIT_TS_RE, coerce_nested, load_jsonl_rows
+from bq_eval.runner.engine.loader import EmptyQueryResultError, OfflineSqlRunner
+from bq_eval.runner.engine.sqlite_udfs import normalize_bq_timestamp
 from tests.conftest import SQL_DIR, make_eval_result_row, make_span, seed_sme_confusion
 
 SILVER_SCHEMA_DIR = SQL_DIR / "silver" / "schema"
@@ -66,10 +70,12 @@ def open_regional_runner(
         template.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
         template.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
         for _, stmt in render_bootstrap_statements(
-            mode="gold",
-            project_id="test-proj",
-            gold_lookback_hours=720,
-            source_region=source_region,
+            DeploySettings(
+                mode="gold",
+                project_id="test-proj",
+                gold_lookback_hours=720,
+                source_region=source_region,
+            )
         ):
             template.register_sql(stmt)
         template.clear_temp_stages()
@@ -92,7 +98,9 @@ def open_isolated_gold_hub_runner() -> OfflineSqlRunner:
     key = ("gold-hub",)
     if key not in _booted:
         template = OfflineSqlRunner(config)
-        for _, stmt in render_bootstrap_statements(mode="gold-hub", project_id="hub-proj"):
+        for _, stmt in render_bootstrap_statements(
+            DeploySettings(mode="gold-hub", project_id="hub-proj")
+        ):
             template.register_sql(stmt)
         template.clear_temp_stages()
         _booted[key] = template
@@ -504,12 +512,20 @@ def run_rendered_gcs_bridge_offline(
         else:
             export_preamble.append(stmt)
     region.execute_script(";\n".join(export_preamble) + ";")
+    batch_m = re.search(r"DECLARE\s+v_batch\s+STRING\s+DEFAULT\s+('[^']+')", export_sql)
+    from_m = re.search(
+        r"DECLARE\s+v_from\s+TIMESTAMP\s+DEFAULT\s+(TIMESTAMP\s+'[^']+')", export_sql
+    )
+    to_m = re.search(r"DECLARE\s+v_to\s+TIMESTAMP\s+DEFAULT\s+(TIMESTAMP\s+'[^']+')", export_sql)
+    v_batch_lit = batch_m.group(1) if batch_m else "'xfer-us-central1-gcs-bridge'"
+    v_from_lit = from_m.group(1) if from_m else "TIMESTAMP '2026-11-25 09:00:00.000000 UTC'"
+    v_to_lit = to_m.group(1) if to_m else "TIMESTAMP '2026-11-25 11:00:00.000000 UTC'"
     # Capture EXPORT DATA queries while region temp tables remain active on the same connection.
     for uri, select_sql in export_selects:
         sql_with_vars = (
-            select_sql.replace("v_batch", "'xfer-us-central1-gcs-bridge'")
-            .replace("v_from", "TIMESTAMP '2026-11-25 09:00:00.000000 UTC'")
-            .replace("v_to", "TIMESTAMP '2026-11-25 11:00:00.000000 UTC'")
+            select_sql.replace("v_batch", v_batch_lit)
+            .replace("v_from", v_from_lit)
+            .replace("v_to", v_to_lit)
         )
         res = region.query(sql_with_vars)
         rows = [dict(r) for r in res.rows]
@@ -531,3 +547,111 @@ def run_rendered_gcs_bridge_offline(
         cols, rows = gcs_store[uri]
         hub.load_rows(stage_fqn, rows, extra_columns=cols, append=False)
     hub.execute_script(executable_load_sql)
+
+
+def _json_strings_equal(actual: str, expected: str) -> bool:
+    if not (actual[:1] in "{[" and expected[:1] in "{["):
+        return False
+    try:
+        return bool(json.loads(actual) == json.loads(expected))
+    except json.JSONDecodeError:
+        return False
+
+
+def _values_match(actual: object, expected: object) -> bool:
+    matched = False
+    if isinstance(expected, bool):
+        matched = actual in (0, 1, True, False) and bool(actual) is expected
+    elif isinstance(expected, int):
+        matched = type(actual) is int and actual == expected
+    elif isinstance(expected, (dict, list)) and isinstance(actual, str):
+        try:
+            matched = json.loads(actual) == coerce_nested(expected)
+        except json.JSONDecodeError:
+            matched = False
+    elif isinstance(expected, str) and isinstance(actual, str):
+        if actual == expected:
+            matched = True
+        elif EXPLICIT_TS_RE.fullmatch(expected) and EXPLICIT_TS_RE.fullmatch(actual):
+            matched = normalize_bq_timestamp(actual) == normalize_bq_timestamp(expected)
+        else:
+            matched = _json_strings_equal(actual, expected)
+    else:
+        matched = actual == expected
+    return matched
+
+
+def _rows_match(actual: Mapping[str, object], expected: Mapping[str, object]) -> bool:
+    if set(actual.keys()) != set(expected.keys()):
+        return False
+    return all(_values_match(actual[k], expected[k]) for k in expected)
+
+
+def assert_query_matches(
+    runner: OfflineSqlRunner,
+    sql: str,
+    expected: Sequence[Mapping[str, object]] | Path,
+) -> RunnerQueryResult:
+    """Run `sql` on `runner` and fail loudly if empty for non-empty expected rows or on row mismatch.
+
+    Takes an `OfflineSqlRunner`, BigQuery SQL string, and expected rows (sequence of mappings or
+    path to a JSONL file). Returns the `RunnerQueryResult` on match; raises
+    `EmptyQueryResultError` on silent 0-row output for non-empty expectations or `AssertionError`
+    on row mismatch.
+    """
+    expected_rows = (
+        load_jsonl_rows(expected) if isinstance(expected, Path) else [dict(r) for r in expected]
+    )
+    result = runner.query(sql)
+    if expected_rows and not result.rows:
+        raise EmptyQueryResultError(
+            f"Query returned 0 rows for non-empty expected set ({len(expected_rows)} rows). "
+            f"Transpiled SQLite SQL: {result.sqlite_sql}"
+        )
+    actual_rows = [dict(r) for r in result.rows]
+    if len(actual_rows) != len(expected_rows) or not all(
+        _rows_match(a, e) for a, e in zip(actual_rows, expected_rows, strict=True)
+    ):
+        first_diff = next(
+            (
+                f"row {i}: actual={a!r} expected={e!r}"
+                for i, (a, e) in enumerate(zip(actual_rows, expected_rows, strict=False))
+                if not _rows_match(a, e)
+            ),
+            f"actual_len={len(actual_rows)} expected_len={len(expected_rows)}",
+        )
+        raise AssertionError(
+            f"Query rows mismatch ({len(actual_rows)} vs {len(expected_rows)}): {first_diff}"
+        )
+    return result
+
+
+def extract_selected_candidates_query(  # noqa: PLR0913
+    quota_sql: str,
+    *,
+    rubric_id: str = "groundedness_4pt_v1",
+    quota_date_utc: str = "2026-11-21",
+    now_utc: str = "2026-11-21T12:00:00Z",
+    headroom_tokens: int = 1000,
+    lookback_hours: int = 24,
+    canary_pct: int = 100,
+    select_cols: str = "trace_id, apphub_application_id, est_call_tokens",
+) -> str:
+    """Extract the `_quota_selected_candidates` SELECT from `quota_guard.sql` with bound test params."""
+    start_marker = "CREATE OR REPLACE TEMP TABLE _quota_selected_candidates AS\n"
+    end_marker = ";\n\n    SET v_selected_count"
+    inner = quota_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
+    return (
+        inner.replace("p_rubric_id", f"'{rubric_id}'")
+        .replace("v_quota_date_utc", f"DATE '{quota_date_utc}'")
+        .replace("v_now_utc", f"TIMESTAMP '{now_utc}'")
+        .replace("v_lookback_hours", str(lookback_hours))
+        .replace("v_call_headroom_tokens", str(headroom_tokens))
+        .replace("v_eval_run_id", "'sched_test_run'")
+        .replace("COALESCE(p_canary_sample_pct, 10)", str(canary_pct))
+        .replace(
+            "SELECT * EXCEPT (app_cumulative_tokens, global_cumulative_tokens, "
+            "app_remaining_today, global_remaining_today)",
+            f"SELECT {select_cols}",
+        )
+    )

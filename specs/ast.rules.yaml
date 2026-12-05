@@ -6,7 +6,9 @@
 #    core, finops, and runner; only cli may import everything.
 # 3. Layers: */contract/ imports only pydantic and contracts; */engine/ never imports pydantic,
 #    demo or cli; demo/render/ imports no calculation modules.
-# 4. Pure packages (core, finops, runner) never import/call subprocess (list or shell) or urllib;
+# 4. Pure packages (core, finops, runner, upload) never import/call subprocess or urllib;
+#    sqlglot is isolated strictly to runner/engine/; product CLI modules never import demo or runner;
+#    receipt scripts (scripts/bq_dry_run.py, scripts/write_live_receipt.py) import only core/deploy/scripts.bq_dry_run;
 #    SQLAlchemy ORM, shell=True subprocesses, dynamic/formatted SQL, and variable-passed SQL execute() are banned.
 # tests/test_isolation_guard.py enforces the same rules in Python.
 
@@ -500,3 +502,173 @@ rule:
     - pattern: $DB.executemany($QUERY)
     - pattern: $DB.executemany($QUERY, $$$)
     - pattern: $DB.executescript($QUERY)
+---
+id: no-sqlglot-outside-runner-engine
+language: Python
+severity: error
+message: "Optional-dependency violation: sqlglot is isolated to bq_eval/runner/engine/ and must never be imported by core, finops, deploy, upload, demo, cli, or runner/contract."
+files:
+  - "**/bq_eval/core/**/*.py"
+  - "**/bq_eval/finops/**/*.py"
+  - "**/bq_eval/deploy/**/*.py"
+  - "**/bq_eval/upload/**/*.py"
+  - "**/bq_eval/demo/**/*.py"
+  - "**/bq_eval/cli/**/*.py"
+  - "**/bq_eval/runner/contract/**/*.py"
+metadata:
+  test_path: "bq_eval/deploy/engine/probe.py"
+  invalid_examples:
+    - "import sqlglot"
+    - "import json, sqlglot"
+    - "import sqlglot.expressions as exp"
+    - "from sqlglot import exp"
+    - "from sqlglot.dialects import bigquery"
+  valid_examples:
+    - "from bq_eval.core.engine.sql_text import split_sql_statements"
+    - "import json"
+rule:
+  any:
+    - kind: import_statement
+      regex: "(?s)^import\\s+(.+,\\s*)*sqlglot(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "(?s)^from\\s+sqlglot(\\b|\\.)"
+---
+id: product-cli-no-demo-or-runner
+language: Python
+severity: error
+message: "Boundary violation (product CLI): product command modules must never import bq_eval.demo or bq_eval.runner."
+files:
+  - "**/bq_eval/cli/__init__.py"
+  - "**/bq_eval/cli/__main__.py"
+  - "**/bq_eval/cli/bootstrap_cmd.py"
+  - "**/bq_eval/cli/transfer_cmd.py"
+  - "**/bq_eval/cli/sme_cmd.py"
+  - "**/bq_eval/cli/sme_io.py"
+metadata:
+  test_path: "bq_eval/cli/bootstrap_cmd.py"
+  invalid_examples:
+    - "from bq_eval.demo.pipeline import run_showcase_pipeline"
+    - "import bq_eval.demo.loadgen"
+    - "from bq_eval.runner.engine.loader import OfflineSqlRunner"
+    - "import bq_eval.runner.contract.spec"
+    - "from bq_eval import demo"
+    - "from .. import runner"
+    - "from ..demo import pipeline"
+  valid_examples:
+    - "from bq_eval.core.contract.deploy_settings import DeploySettings"
+    - "from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline"
+rule:
+  any:
+    - kind: import_statement
+      regex: "(?s)^import\\s+(.+,\\s*)*bq_eval\\.(demo|runner)(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "(?s)^from\\s+(bq_eval\\.|\\.{2,}\\s*)(demo|runner)(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "(?s)^from\\s+(bq_eval|\\.{2,})\\s+import\\s+(.*[\\s,(])?(demo|runner)\\b"
+---
+id: receipt-scripts-import-boundaries
+language: Python
+severity: error
+message: "Boundary violation (receipt scripts): scripts/bq_dry_run.py and scripts/write_live_receipt.py may import only stdlib, bq_eval.core, bq_eval.deploy, and scripts.bq_dry_run (no sqlglot, demo, runner, finops, upload, cli, pydantic, LLM SDKs, dynamic imports, or shell=True)."
+files:
+  - "**/scripts/bq_dry_run.py"
+  - "**/scripts/write_live_receipt.py"
+metadata:
+  test_path: "scripts/bq_dry_run.py"
+  invalid_examples:
+    - "import sqlglot"
+    - "from sqlglot import exp"
+    - "from bq_eval.demo.pipeline import run_showcase_pipeline"
+    - "from bq_eval.runner.engine.loader import OfflineSqlRunner"
+    - "from bq_eval.finops.engine.spend import compute_pareto_frontier"
+    - "from bq_eval.upload.engine.hook import AsyncReferenceUploadHook"
+    - "from bq_eval.cli.app import main"
+    - "from pydantic import BaseModel"
+    - "from google.genai import Client"
+    - "import importlib"
+    - "subprocess.run(cmd, shell=True)"
+  valid_examples:
+    - "from bq_eval.core.contract.deploy_settings import DeploySettings"
+    - "from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline"
+    - "from scripts.bq_dry_run import collect_sql_and_template_files"
+rule:
+  any:
+    - kind: import_statement
+      regex: "(?s)^import\\s+(.+,\\s*)*(sqlglot|pydantic|examples|benchmarks|importlib|google\\.genai|vertexai|openai|anthropic|langchain|llama_index|bq_eval\\.(finops|runner|upload|demo|cli))(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "(?s)^from\\s+(sqlglot|pydantic|examples|benchmarks|importlib|google\\.genai|vertexai|openai|anthropic|langchain|llama_index|bq_eval\\.(finops|runner|upload|demo|cli))(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "(?s)^from\\s+bq_eval\\s+import\\s+(.*[\\s,(])?(finops|runner|upload|demo|cli)\\b"
+    - kind: import_from_statement
+      regex: "(?s)^from\\s+google\\s+import\\s+(.*[\\s,(])?genai\\b"
+    - pattern: __import__($$$)
+    - pattern: importlib.import_module($$$)
+    - pattern: import_module($$$)
+    - pattern: subprocess.$FN($$$, shell=True)
+    - pattern: subprocess.$FN($$$, shell=True, $$$)
+    - pattern: subprocess.$FN(shell=True)
+    - pattern: subprocess.$FN(shell=True, $$$)
+    - pattern: os.system($$$)
+---
+id: no-file-writes-in-core-engine
+language: Python
+severity: error
+message: "Isolation violation (core/engine/): core engine modules must never write, create, or delete files or call open()."
+files:
+  - "**/bq_eval/core/engine/**/*.py"
+metadata:
+  test_path: "bq_eval/core/engine/probe.py"
+  invalid_examples:
+    - 'open("out.txt", "w")'
+    - 'path.open("w", encoding="utf-8")'
+    - 'path.write_text("hi", encoding="utf-8")'
+    - 'path.write_bytes(b"hi")'
+    - "path.mkdir(parents=True, exist_ok=True)"
+    - "path.unlink()"
+    - "os.makedirs(out_dir, exist_ok=True)"
+  valid_examples:
+    - 'sql_path.read_text(encoding="utf-8")'
+    - "json.dumps(payload)"
+rule:
+  any:
+    - pattern: open($$$)
+    - pattern: $P.open($$$)
+    - pattern: $P.write_text($$$)
+    - pattern: $P.write_bytes($$$)
+    - pattern: $P.mkdir($$$)
+    - pattern: $P.unlink($$$)
+    - pattern: $P.rmdir($$$)
+    - pattern: $P.touch($$$)
+    - pattern: $P.rename($$$)
+    - pattern: os.makedirs($$$)
+    - pattern: os.mkdir($$$)
+    - pattern: os.remove($$$)
+    - pattern: os.unlink($$$)
+    - pattern: shutil.rmtree($$$)
+---
+id: no-file-or-csv-io-in-sme-kit
+language: Python
+severity: error
+message: "Boundary violation (core/engine/sme_kit.py): sme_kit.py is pure logic and must never perform file reads/writes or CSV I/O."
+files:
+  - "**/bq_eval/core/engine/sme_kit.py"
+metadata:
+  test_path: "bq_eval/core/engine/sme_kit.py"
+  invalid_examples:
+    - "import csv"
+    - "from csv import DictWriter"
+    - 'path.read_text(encoding="utf-8")'
+    - "path.read_bytes()"
+    - "csv.DictWriter(fh, fieldnames=cols)"
+  valid_examples:
+    - "import hashlib"
+    - "json.loads(raw_bytes.decode('utf-8'))"
+rule:
+  any:
+    - kind: import_statement
+      regex: "(?s)^import\\s+(.+,\\s*)*csv(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "(?s)^from\\s+csv(\\b|\\.)"
+    - pattern: $P.read_text($$$)
+    - pattern: $P.read_bytes($$$)
+    - pattern: csv.$FN($$$)

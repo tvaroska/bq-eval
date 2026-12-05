@@ -1,4 +1,4 @@
-"""Silver M18-10 Shape-3 BigLake resolution, missing-ref flags, and async upload hook tests."""
+"""Silver Shape-3 BigLake resolution, missing-ref flags, and async upload hook tests."""
 
 from __future__ import annotations
 
@@ -251,7 +251,7 @@ def test_shape3_rows(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_regulated_write_error_surfaces(tmp_path: Path) -> None:
-    """`A-27`: Regulated WORM retries writes, invokes error callback, runs non-daemon, fails `flush`/`close`, and allows identical retry."""
+    """Regulated WORM retries writes, invokes error callback, runs non-daemon, fails `flush`/`close`, and allows identical retry."""
     seen_errors: list[tuple[str, str]] = []
 
     class _FlakyWriter:
@@ -330,7 +330,7 @@ def test_regulated_write_error_surfaces(tmp_path: Path) -> None:
     with pytest.raises(AuditWriteError, match="transient storage fault"):
         override_hook.close()
 
-    # LocalDirectoryStorageWriter is idempotent on identical content, rejects conflicting duplicate and path escape (`T-20`).
+    # LocalDirectoryStorageWriter is idempotent on identical content, rejects conflicting duplicate and path escape.
     local_writer = LocalDirectoryStorageWriter(
         tmp_path / "worm_out", base_path="gs://audit-worm-bucket"
     )

@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
-from bq_eval.core.engine.ports import (
-    EvalBackend,
-    WarehouseEvalBackend,
+from bq_eval.core.engine.ports import HourlyBurndownBackend
+from bq_eval.core.engine.summary_rows import (
     parse_required_float,
     parse_required_int,
 )
@@ -54,21 +53,13 @@ def mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow:
 
 
 def hourly_burndown_rows(
-    backend: EvalBackend | WarehouseEvalBackend,
+    backend: HourlyBurndownBackend,
     spans: Sequence[OTelGenAISpanRecord] = (),
     *,
     prefer_staged: bool = False,
 ) -> list[HourlyBurndownExportRow]:
-    """Return hourly burndown export rows via warehouse (live or Split-SA staged) or offline port."""
-    if isinstance(backend, WarehouseEvalBackend):
-        view_name = (
-            "v_staged_capacity_hourly_burndown_export"
-            if prefer_staged
-            else "v_capacity_hourly_burndown_export"
-        )
-        sql = (
-            f"SELECT * FROM `{backend.project_id}.{backend.dataset_id}.{view_name}` "  # noqa: S608
-            "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
-        )
-        return [mapping_to_hourly_row(r) for r in backend.run_query(sql)]
-    return [mapping_to_hourly_row(r) for r in backend.evaluate_hourly_burndown_dicts(spans)]
+    """Return hourly burndown export rows via any `HourlyBurndownBackend` port."""
+    return [
+        mapping_to_hourly_row(r)
+        for r in backend.read_hourly_burndown(spans, prefer_staged=prefer_staged)
+    ]

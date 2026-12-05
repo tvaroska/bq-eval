@@ -10,20 +10,19 @@ import subprocess
 import tempfile
 import warnings
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Unpack
 
-from bq_eval.core.contract.deploy_settings import (
-    DeploySettings,
-    DeploySettingsBodyOverrides,
-)
+from bq_eval.core.contract.deploy_settings import DeploySettings
+from bq_eval.core.contract.otel import OTelGenAISpanRecord
+from bq_eval.core.contract.results import SQLTraceEvalSummary
 from bq_eval.core.contract.sql_manifest import manifest_stage_for_path
-from bq_eval.core.engine.ports import QueryRunner
+from bq_eval.core.engine.ports import QueryRunner, SummaryKey
 from bq_eval.core.engine.sql_eval import validate_sql_identifier
+from bq_eval.core.engine.summary_rows import mapping_to_summary
 from bq_eval.deploy.engine.silver_deploy import (
     build_gold_view_authorizations,
     build_silver_routine_authorizations,
-    resolve_deploy_settings,
 )
 
 DEFAULT_MAX_BYTES_BILLED: int = 10_737_418_240
@@ -43,6 +42,24 @@ _NOISY_WARNING_SUBSTRINGS: tuple[str, ...] = (
 
 SubprocessRunner = Callable[..., subprocess.CompletedProcess[str]]
 WhichFn = Callable[[str], str | None]
+
+
+@dataclass(frozen=True)
+class CliProcessHooks:
+    """Injectable subprocess and PATH lookup hooks for BigQuery CLI adapters."""
+
+    which_fn: WhichFn = shutil.which
+    run_cmd: SubprocessRunner = subprocess.run
+
+
+@dataclass(frozen=True)
+class BootstrapApplyOptions:
+    """Runtime execution options for `apply_bootstrap_statements`."""
+
+    ensure_traces_link: bool = False
+    apply_silver_routine_auth: bool = True
+    labels: Mapping[str, str] | None = None
+    hooks: CliProcessHooks = CliProcessHooks()
 
 
 def _clean_cli_detail(stdout: str, stderr: str) -> str:
@@ -117,7 +134,7 @@ def batch_bootstrap_statements(
 
 
 def format_bq_job_labels(extra_labels: Mapping[str, str] | None = None) -> tuple[str, ...]:
-    """Build validated `--label=k:v` flags always stamping `workload:bq-eval` (`S-26`)."""
+    """Build validated `--label=k:v` flags always stamping `workload:bq-eval`."""
     merged: dict[str, str] = {"workload": "bq-eval"}
     if extra_labels:
         for raw_k, raw_v in extra_labels.items():
@@ -143,14 +160,13 @@ def _resolve_max_bytes_billed(explicit: int | None) -> int:
     return parsed
 
 
-def bq_cli_query_runner(  # noqa: PLR0913
+def bq_cli_query_runner(
     project_id: str,
     *,
     labels: Mapping[str, str] | None = None,
     max_rows: int = 100_000,
     maximum_bytes_billed: int | None = None,
-    which_fn: WhichFn = shutil.which,
-    run_cmd: SubprocessRunner = subprocess.run,
+    hooks: CliProcessHooks | None = None,
 ) -> QueryRunner:
     """Return a `QueryRunner` executing GoogleSQL via `bq` with `--max_rows` and `--maximum_bytes_billed` guards."""
     valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
@@ -159,12 +175,13 @@ def bq_cli_query_runner(  # noqa: PLR0913
     eff_bytes_cap = _resolve_max_bytes_billed(maximum_bytes_billed)
     bytes_flags = (f"--maximum_bytes_billed={eff_bytes_cap}",) if eff_bytes_cap > 0 else ()
     label_flags = format_bq_job_labels(labels)
+    eff_hooks = hooks or CliProcessHooks()
 
     def _run(sql: str) -> Sequence[Mapping[str, object]]:
-        bq_bin = which_fn("bq")
+        bq_bin = eff_hooks.which_fn("bq")
         if bq_bin is None:
             raise OSError("`bq` CLI not found on PATH; install Google Cloud SDK or pass a runner.")
-        proc = run_cmd(
+        proc = eff_hooks.run_cmd(
             [
                 bq_bin,
                 "query",
@@ -204,7 +221,7 @@ def bq_cli_query_runner(  # noqa: PLR0913
     return _run
 
 
-def ensure_observability_traces_link(
+def _ensure_observability_traces_link(
     project_id: str,
     *,
     location: str = "us",
@@ -326,7 +343,7 @@ def _merge_dataset_access_entries(
     return filtered
 
 
-def apply_dataset_routine_authorizations(
+def _apply_dataset_routine_authorizations(
     project_id: str,
     authorizations: Mapping[str, Sequence[tuple[str, str, str]]],
     *,
@@ -334,7 +351,7 @@ def apply_dataset_routine_authorizations(
     which_fn: WhichFn = shutil.which,
     run_cmd: SubprocessRunner = subprocess.run,
 ) -> list[str]:
-    """Re-apply BigQuery dataset routine & authorized-view ACLs after DDL updates (`S-21`)."""
+    """Re-apply BigQuery dataset routine & authorized-view ACLs after DDL updates."""
     valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
     bq_bin = which_fn("bq")
     if bq_bin is None:
@@ -433,17 +450,17 @@ def _apply_empty_shape3_standin(
     return []
 
 
-def _handle_batch_failure(  # noqa: PLR0913
-    *,
-    batch_name: str,
-    batch_labels: Sequence[str],
+def _handle_batch_failure(
+    batch: tuple[str, tuple[str, ...]],
     detail: str,
     bq_cmd_base: Sequence[str],
-    valid_project: str,
-    silver_restricted_dataset: str,
+    settings: DeploySettings,
     run_cmd: SubprocessRunner,
 ) -> tuple[bool, list[str]]:
     """Return `(should_continue, errors)` for a failed bootstrap SQL batch."""
+    batch_name, batch_labels = batch
+    valid_project = settings.project_id
+    silver_restricted_dataset = settings.silver_restricted_dataset
     lower_detail = detail.lower()
     if batch_name == "silver_shape3" and "without any associated files" in lower_detail:
         warnings.warn(
@@ -470,59 +487,47 @@ def _run_bootstrap_reauth(
     *,
     include_gold_routines: bool,
     include_gold_views: bool,
-    which_fn: WhichFn,
-    run_cmd: SubprocessRunner,
+    hooks: CliProcessHooks,
 ) -> list[str]:
     if cfg.mode not in ("silver", "regional-eval", "gold"):
         return []
     has_gold = cfg.mode in ("regional-eval", "gold")
     auth_map = build_silver_routine_authorizations(
-        settings=cfg,
+        cfg,
         gold_dataset_id=cfg.dataset_id if (has_gold and include_gold_routines) else None,
     )
     view_auth_map = (
-        build_gold_view_authorizations(
-            project_id=cfg.project_id,
-            gold_dataset_id=cfg.dataset_id,
-            gold_internal_dataset=cfg.gold_internal_dataset,
-            silver_internal_dataset=cfg.silver_internal_dataset,
-        )
-        if (has_gold and include_gold_views)
-        else None
+        build_gold_view_authorizations(cfg) if (has_gold and include_gold_views) else None
     )
-    return apply_dataset_routine_authorizations(
+    return _apply_dataset_routine_authorizations(
         cfg.project_id,
         auth_map,
         view_authorizations=view_auth_map,
-        which_fn=which_fn,
-        run_cmd=run_cmd,
+        which_fn=hooks.which_fn,
+        run_cmd=hooks.run_cmd,
     )
 
 
-def apply_bootstrap_statements(  # noqa: PLR0913
-    project_id: str,
+def apply_bootstrap_statements(
+    settings: DeploySettings,
     stmts: Sequence[tuple[str, str]],
     *,
-    settings: DeploySettings | None = None,
-    ensure_traces_link: bool = False,
-    apply_silver_routine_auth: bool = True,
-    labels: Mapping[str, str] | None = None,
-    which_fn: WhichFn = shutil.which,
-    run_cmd: SubprocessRunner = subprocess.run,
-    **overrides: Unpack[DeploySettingsBodyOverrides],
+    options: BootstrapApplyOptions | None = None,
 ) -> list[str]:
-    """Execute rendered bootstrap DDL, functions, and views sequentially, stopping on first failure (`S-21`)."""
-    cfg = resolve_deploy_settings(settings, project_id=project_id, **overrides)
-    bq_bin = which_fn("bq")
+    """Execute rendered bootstrap DDL, functions, and views sequentially, stopping on first failure."""
+    cfg = settings
+    eff_opts = options or BootstrapApplyOptions()
+    hooks = eff_opts.hooks
+    bq_bin = hooks.which_fn("bq")
     if bq_bin is None:
         raise ValueError("`bq` CLI not found on PATH; install Google Cloud SDK to use --apply.")
 
-    if ensure_traces_link and cfg.mode in ("silver", "regional-eval", "gold"):
-        link_errors = ensure_observability_traces_link(
+    if eff_opts.ensure_traces_link and cfg.mode in ("silver", "regional-eval", "gold"):
+        link_errors = _ensure_observability_traces_link(
             cfg.project_id,
             location=cfg.location,
-            which_fn=which_fn,
-            run_cmd=run_cmd,
+            which_fn=hooks.which_fn,
+            run_cmd=hooks.run_cmd,
         )
         if link_errors:
             return link_errors
@@ -534,14 +539,14 @@ def apply_bootstrap_statements(  # noqa: PLR0913
         f"--location={cfg.location}",
         "--use_legacy_sql=false",
         "--format=none",
-        *format_bq_job_labels(labels),
+        *format_bq_job_labels(eff_opts.labels),
     ]
 
     batch_errors: list[str] = []
     silver_routines_applied = False
     gold_core_applied = False
     for batch_name, batch_labels, script_sql in batch_bootstrap_statements(stmts):
-        proc = run_cmd(
+        proc = hooks.run_cmd(
             bq_cmd_base,
             input=script_sql,
             text=True,
@@ -551,13 +556,11 @@ def apply_bootstrap_statements(  # noqa: PLR0913
         if proc.returncode != 0:
             detail = _clean_cli_detail(proc.stdout, proc.stderr)
             keep_going, errs = _handle_batch_failure(
-                batch_name=batch_name,
-                batch_labels=batch_labels,
-                detail=detail,
-                bq_cmd_base=bq_cmd_base,
-                valid_project=cfg.project_id,
-                silver_restricted_dataset=cfg.silver_restricted_dataset,
-                run_cmd=run_cmd,
+                (batch_name, batch_labels),
+                detail,
+                bq_cmd_base,
+                cfg,
+                hooks.run_cmd,
             )
             if keep_going:
                 continue
@@ -572,10 +575,81 @@ def apply_bootstrap_statements(  # noqa: PLR0913
             cfg,
             include_gold_routines=gold_core_applied or not batch_errors,
             include_gold_views=not batch_errors,
-            which_fn=which_fn,
-            run_cmd=run_cmd,
+            hooks=hooks,
         )
-        if apply_silver_routine_auth and (not batch_errors or silver_routines_applied)
+        if eff_opts.apply_silver_routine_auth and (not batch_errors or silver_routines_applied)
         else []
     )
     return [*batch_errors, *auth_errors]
+
+
+class BigQueryEvalBackend:
+    """Cloud BigQuery adapter implementing `WarehouseEvalBackend` via an injectable `QueryRunner`."""
+
+    def __init__(
+        self,
+        *,
+        project_id: str,
+        dataset_id: str = "agent_eval",
+        query_runner: QueryRunner | None = None,
+    ) -> None:
+        self.project_id = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+        self.dataset_id = validate_sql_identifier(dataset_id, "dataset_id")
+        self._query_runner = query_runner
+
+    def run_query(self, sql: str) -> Sequence[Mapping[str, object]]:
+        """Run a read-only query through the configured `QueryRunner`."""
+        if self._query_runner is None:
+            raise ValueError(
+                "BigQueryEvalBackend requires an explicit query_runner callable "
+                "(for CLI execution, pass `bq_cli_query_runner(project_id)` from `bq_eval.deploy.engine.bq_client`)."
+            )
+        return self._query_runner(sql)
+
+    def read_summaries(
+        self,
+        *,
+        rubric_id: str = "groundedness_4pt_v1",
+        summary_view: str = "v_staged_agent_eval_and_finops_summary",
+    ) -> dict[SummaryKey, SQLTraceEvalSummary]:
+        """Read `(source_region, app_id)` evaluation & FinOps summaries from BigQuery views.
+
+        Defaults to `v_staged_agent_eval_and_finops_summary` so BigQuery queries never hit
+        unmaterialized view planner limits. Always keys rows by `(source_region, apphub_application_id)`.
+        """
+        valid_rubric = validate_sql_identifier(rubric_id, "rubric_id")
+        valid_view = validate_sql_identifier(summary_view, "summary_view")
+        sql = (
+            f"SELECT * FROM `{self.project_id}.{self.dataset_id}.{valid_view}` "  # noqa: S608
+            f"WHERE rubric_id = '{valid_rubric}' OR calibration_status = 'UNJUDGED' "
+            "ORDER BY source_region, apphub_application_id"
+        )
+        rows = self.run_query(sql)
+        selected: dict[SummaryKey, SQLTraceEvalSummary] = {}
+        for raw_row in rows:
+            summary = mapping_to_summary(raw_row)
+            key: SummaryKey = (summary.source_region, summary.apphub_application_id)
+            if summary.rubric_id == valid_rubric:
+                selected[key] = summary
+            elif key not in selected and summary.calibration_status == "UNJUDGED":
+                selected[key] = summary.model_copy(update={"rubric_id": valid_rubric})
+        return selected
+
+    def read_hourly_burndown(
+        self,
+        spans: Sequence[OTelGenAISpanRecord] = (),
+        *,
+        prefer_staged: bool = False,
+    ) -> Sequence[Mapping[str, object]]:
+        """Read hourly `v_capacity_hourly_burndown_export` (or staged) rows from BigQuery."""
+        _ = spans
+        view_name = (
+            "v_staged_capacity_hourly_burndown_export"
+            if prefer_staged
+            else "v_capacity_hourly_burndown_export"
+        )
+        sql = (
+            f"SELECT * FROM `{self.project_id}.{self.dataset_id}.{view_name}` "  # noqa: S608
+            "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
+        )
+        return self.run_query(sql)

@@ -5,7 +5,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.24 /uv /uvx /bin/
 WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-install-project --no-dev --no-config
+RUN uv sync --frozen --no-install-project --no-dev --extra demo --no-config
 
 COPY bq_eval/ bq_eval/
 COPY sql/ sql/
@@ -16,7 +16,7 @@ COPY benchmarks/results/m2_live_receipt.json \
      benchmarks/results/bq_dry_run_receipt.json \
      benchmarks/results/SHA256SUMS \
      benchmarks/results/
-RUN uv sync --frozen --no-dev --no-config \
+RUN uv sync --frozen --no-dev --extra demo --no-config \
   && rm -rf /usr/local/lib/python3.12/site-packages/pip* \
             /usr/local/lib/python3.12/site-packages/setuptools* \
             /usr/local/lib/python3.12/site-packages/wheel* \

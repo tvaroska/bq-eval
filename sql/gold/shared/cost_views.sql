@@ -42,7 +42,10 @@ CREATE OR REPLACE VIEW `agent_eval.v_infra_cost_estimate` AS
 WITH active_wt AS (
   SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, storage_usd_per_outcome, is_external_counterparty
   FROM `${WORKLOAD_THRESHOLDS_RELATION}`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id
+    ORDER BY updated_at DESC, COALESCE(storage_usd_per_outcome, -1.0) DESC, IF(COALESCE(is_external_counterparty, FALSE), 1, 0) DESC, sla_latency_ms DESC
+  ) = 1
 ),
 nw AS (
   SELECT w.source_region, w.outcome_id, w.trace_id, w.span_id, w.parent_span_id, COALESCE(w.service_name, 'agent-service') AS svc,
@@ -56,6 +59,7 @@ nw AS (
 ),
 rk AS (
   SELECT nw.*, ROW_NUMBER() OVER (PARTITION BY nw.source_region, nw.trace_id, nw.svc ORDER BY CASE WHEN nw.nok = 'SERVER' THEN 0 WHEN nw.nok = 'INTERNAL' THEN 1 ELSE 2 END, IF(nw.parent_span_id IS NULL, 0, 1), nw.start_time ASC, nw.span_id ASC) AS srn
+  -- Exclude external counterparties from internal CPVO infrastructure estimates (`sql/gold/regional/ddl.sql`).
   FROM nw WHERE NOT nw.icp
 ),
 oi AS (
@@ -103,7 +107,10 @@ CREATE OR REPLACE VIEW `agent_eval.v_counterparty_spend` AS
 WITH active_wt AS (
   SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, is_external_counterparty
   FROM `${WORKLOAD_THRESHOLDS_RELATION}`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id
+    ORDER BY updated_at DESC, IF(COALESCE(is_external_counterparty, FALSE), 1, 0) DESC, sla_latency_ms DESC
+  ) = 1
 )
 SELECT
   w.source_region,

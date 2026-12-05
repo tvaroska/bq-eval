@@ -113,20 +113,20 @@ deduped_spans AS (
     MAX(r.t_skill_name) OVER (PARTITION BY r.trace_id) AS tr_skill_name,
     MAX(r.t_session_id) OVER (PARTITION BY r.trace_id) AS tr_session_id,
     MAX(r.t_receive_time) OVER (PARTITION BY r.trace_id) AS tr_receive_time,
-    ROW_NUMBER() OVER (PARTITION BY r.trace_id, r.span_id ORDER BY r.prio ASC) AS span_rn
+    ROW_NUMBER() OVER (
+      PARTITION BY r.trace_id, r.span_id
+      ORDER BY r.prio ASC, r.start_time ASC, COALESCE(r.span_name, '') ASC
+    ) AS span_rn
   FROM raw_spans AS r
-),
-active_alloc_cc AS (
-  SELECT app_id, cost_center
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`
-  WHERE effective_to IS NULL AND app_id IS NOT NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY effective_from DESC, allocation_id ASC) = 1
 ),
 active_wt AS (
   -- Deduplicate append-only threshold history to the newest row per application so spans never fan out.
   SELECT apphub_application_id, cost_center
   FROM `agent_eval.workload_thresholds`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY apphub_application_id
+    ORDER BY updated_at DESC, COALESCE(cost_center, '') DESC, sla_latency_ms DESC
+  ) = 1
 )
 SELECT
   u.trace_id, u.span_id, u.parent_span_id, u.span_name, u.apphub_application_id,
@@ -153,12 +153,21 @@ SELECT
 FROM deduped_spans AS u
 LEFT JOIN outs ON COALESCE(u.raw_outcome_id, u.tr_outcome_id) = outs.outcome_id
 LEFT JOIN active_wt AS wt ON u.apphub_application_id = wt.apphub_application_id
-LEFT JOIN active_alloc_cc AS ca ON u.apphub_application_id = ca.app_id
+-- Read SCD-2 capacity_allocations as of span start_time so re-running old windows keeps historical cost centers (`specs/capacity.md`).
+LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations` AS ca
+  ON u.apphub_application_id = ca.app_id
+  AND ca.app_id IS NOT NULL
+  AND ca.effective_from <= u.start_time
+  AND (ca.effective_to IS NULL OR u.start_time < ca.effective_to)
 WHERE u.span_rn = 1
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY u.trace_id, u.span_id
+  ORDER BY IF(ca.allocation_id IS NOT NULL, 0, 1) ASC, ca.effective_from DESC, ca.allocation_id ASC
+) = 1
 );
 
 CREATE OR REPLACE VIEW `agent_eval.v_regional_app_effective_risk_tier` AS
 SELECT '${SOURCE_REGION}' AS source_region, COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id, COUNT(*) AS trace_cnt,
-  MIN(CASE WHEN unregistered_app OR COALESCE(app_identity_bound, FALSE) IS FALSE THEN 'RL-1' ELSE COALESCE(risk_tier, 'RL-3b') END) AS effective_risk_tier
+  MIN(CASE WHEN unregistered_app OR COALESCE(app_identity_bound, FALSE) IS FALSE THEN 'RL-1' ELSE COALESCE(risk_tier, 'RL-1') END) AS effective_risk_tier
 FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.traces_open`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), CURRENT_TIMESTAMP())
 GROUP BY 1, 2;

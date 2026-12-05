@@ -15,7 +15,7 @@ from bq_eval.core.contract.pricing import (
 )
 
 
-def resolve_span_sku(
+def _resolve_span_sku(
     span: OTelGenAISpanRecord,
     sku: ModelPricingSKU | None = None,
 ) -> ModelPricingSKU | None:
@@ -41,23 +41,12 @@ def resolve_span_sku(
     return resolved
 
 
-def meets_min_cache_floor(
-    span: OTelGenAISpanRecord,
-    sku: ModelPricingSKU | None = None,
-) -> bool:
-    """Return True when total prompt context meets or exceeds SKU `min_cache_tokens`."""
-    resolved = resolve_span_sku(span, sku)
-    if resolved is None:
-        return True
-    return span.prompt_context_tokens >= resolved.min_cache_tokens
-
-
-def is_span_long_context_cliff(
+def _is_span_long_context_cliff(
     span: OTelGenAISpanRecord,
     sku: ModelPricingSKU | None = None,
 ) -> bool:
     """Return True iff total prompt context exceeds its resolved SKU's long-context cliff."""
-    resolved = resolve_span_sku(span, sku)
+    resolved = _resolve_span_sku(span, sku)
     if resolved is None:
         return False
     return (
@@ -71,7 +60,7 @@ def compute_span_burndown_tokens(
     sku: ModelPricingSKU | None = None,
 ) -> float:
     """Compute SKU-aware serving burndown tokens (1P cliffs + 3P cache-write/5x output weights)."""
-    resolved = resolve_span_sku(span, sku)
+    resolved = _resolve_span_sku(span, sku)
     if resolved is None:
         return compute_weighted_burndown_tokens(
             input_tokens=span.input_tokens,
@@ -102,7 +91,7 @@ def compute_span_burndown_tokens(
     )
 
 
-def paygo_multiplier_for_span(
+def _paygo_multiplier_for_span(
     span: OTelGenAISpanRecord,
     sku: ModelPricingSKU,
 ) -> float:
@@ -125,7 +114,7 @@ def compute_span_cost_usd(
     Set `include_committed_list_equivalent=False` to price `PROVISIONED_THROUGHPUT` spans at
     `0.0` incremental PayGo USD and prevent double-counting against committed PT fixed costs.
     """
-    resolved = resolve_span_sku(span, sku)
+    resolved = _resolve_span_sku(span, sku)
     if resolved is None:
         return 0.0
     if (
@@ -136,7 +125,7 @@ def compute_span_cost_usd(
 
     uncached_input = span.uncached_input_tokens
     output_and_thinking = span.output_tokens + span.thinking_tokens
-    if is_span_long_context_cliff(span, resolved):
+    if _is_span_long_context_cliff(span, resolved):
         cw5_rate = resolved.long_context_input_usd_per_1m * resolved.burndown_cache_write_5m_weight
         cw1_rate = resolved.long_context_input_usd_per_1m * resolved.burndown_cache_write_1h_weight
         base_usd = (
@@ -154,4 +143,4 @@ def compute_span_cost_usd(
             + (span.cache_write_1h_tokens / 1e6) * resolved.effective_cache_write_1h_usd_per_1m
             + (output_and_thinking / 1e6) * resolved.output_usd_per_1m
         )
-    return base_usd * paygo_multiplier_for_span(span, resolved)
+    return base_usd * _paygo_multiplier_for_span(span, resolved)

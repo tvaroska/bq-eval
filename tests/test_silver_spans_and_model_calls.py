@@ -1,4 +1,4 @@
-"""Silver M18-4 & M18-5 tests: `spans`, `model_calls`, and SCD-2 reference lookups."""
+"""Silver & tests: `spans`, `model_calls`, and SCD-2 reference lookups."""
 
 from __future__ import annotations
 
@@ -145,19 +145,25 @@ def test_model_calls_rows() -> None:
         assert plat_tool_call["input_tokens"] == 64
 
         # Verify consecutive HTTP 429 caller_retry_count reset and window-edge margin membership.
+        retry_specs = (
+            ("c000000000000001", "00:05:00", "00:05:01", "00:05:02", 2, "429", 429, None),
+            ("c000000000000002", "00:05:02", "00:05:03", "00:05:04", 2, "429", 429, None),
+            ("c000000000000003", "00:05:04", "00:05:05", "00:05:06", 1, "", 200, 5),
+            ("c000000000000004", "00:05:06", "00:05:07", "00:05:08", 1, "", 200, 5),
+        )
         runner.load_rows(
             "obs_traces._AllSpans",
             [
                 {
                     "trace_id": "cccc0000000000000000000000000001",
-                    "span_id": "c000000000000001",
+                    "span_id": sid,
                     "parent_span_id": None,
                     "name": "generate_content",
                     "kind": 1,
-                    "start_time": "2026-11-26 00:05:00 UTC",
-                    "end_time": "2026-11-26 00:05:01 UTC",
-                    "receive_time": "2026-11-26 00:05:02 UTC",
-                    "status": {"code": 2, "message": "429"},
+                    "start_time": f"2026-11-26 {st} UTC",
+                    "end_time": f"2026-11-26 {et} UTC",
+                    "receive_time": f"2026-11-26 {rt} UTC",
+                    "status": {"code": code, "message": msg},
                     "instrumentation_scope": {"name": "test.sdk"},
                     "resource": {"attributes": json.dumps({"service.name": "bq-eval-adk-v2"})},
                     "attributes": json.dumps(
@@ -165,79 +171,17 @@ def test_model_calls_rows() -> None:
                             "gen_ai.operation.name": "generate_content",
                             "gen_ai.agent.name": "retry_agent",
                             "gen_ai.request.model": "gemini-3.8-flash",
-                            "http.response.status_code": 429,
+                            "http.response.status_code": http_code,
                             "gen_ai.usage.input_tokens": 10,
+                            **(
+                                {"gen_ai.usage.output_tokens": out_tok}
+                                if out_tok is not None
+                                else {}
+                            ),
                         }
                     ),
-                },
-                {
-                    "trace_id": "cccc0000000000000000000000000001",
-                    "span_id": "c000000000000002",
-                    "parent_span_id": None,
-                    "name": "generate_content",
-                    "kind": 1,
-                    "start_time": "2026-11-26 00:05:02 UTC",
-                    "end_time": "2026-11-26 00:05:03 UTC",
-                    "receive_time": "2026-11-26 00:05:04 UTC",
-                    "status": {"code": 2, "message": "429"},
-                    "instrumentation_scope": {"name": "test.sdk"},
-                    "resource": {"attributes": json.dumps({"service.name": "bq-eval-adk-v2"})},
-                    "attributes": json.dumps(
-                        {
-                            "gen_ai.operation.name": "generate_content",
-                            "gen_ai.agent.name": "retry_agent",
-                            "gen_ai.request.model": "gemini-3.8-flash",
-                            "http.response.status_code": 429,
-                            "gen_ai.usage.input_tokens": 10,
-                        }
-                    ),
-                },
-                {
-                    "trace_id": "cccc0000000000000000000000000001",
-                    "span_id": "c000000000000003",
-                    "parent_span_id": None,
-                    "name": "generate_content",
-                    "kind": 1,
-                    "start_time": "2026-11-26 00:05:04 UTC",
-                    "end_time": "2026-11-26 00:05:05 UTC",
-                    "receive_time": "2026-11-26 00:05:06 UTC",
-                    "status": {"code": 1, "message": ""},
-                    "instrumentation_scope": {"name": "test.sdk"},
-                    "resource": {"attributes": json.dumps({"service.name": "bq-eval-adk-v2"})},
-                    "attributes": json.dumps(
-                        {
-                            "gen_ai.operation.name": "generate_content",
-                            "gen_ai.agent.name": "retry_agent",
-                            "gen_ai.request.model": "gemini-3.8-flash",
-                            "http.response.status_code": 200,
-                            "gen_ai.usage.input_tokens": 10,
-                            "gen_ai.usage.output_tokens": 5,
-                        }
-                    ),
-                },
-                {
-                    "trace_id": "cccc0000000000000000000000000001",
-                    "span_id": "c000000000000004",
-                    "parent_span_id": None,
-                    "name": "generate_content",
-                    "kind": 1,
-                    "start_time": "2026-11-26 00:05:06 UTC",
-                    "end_time": "2026-11-26 00:05:07 UTC",
-                    "receive_time": "2026-11-26 00:05:08 UTC",
-                    "status": {"code": 1, "message": ""},
-                    "instrumentation_scope": {"name": "test.sdk"},
-                    "resource": {"attributes": json.dumps({"service.name": "bq-eval-adk-v2"})},
-                    "attributes": json.dumps(
-                        {
-                            "gen_ai.operation.name": "generate_content",
-                            "gen_ai.agent.name": "retry_agent",
-                            "gen_ai.request.model": "gemini-3.8-flash",
-                            "http.response.status_code": 200,
-                            "gen_ai.usage.input_tokens": 10,
-                            "gen_ai.usage.output_tokens": 5,
-                        }
-                    ),
-                },
+                }
+                for sid, st, et, rt, code, msg, http_code, out_tok in retry_specs
             ],
             append=True,
         )

@@ -1,6 +1,4 @@
-"""Assertion groups of `test_shipped_sql_fail_closed_and_boundary_branches`, and the query extractor
-they share with the quota tests. They sit outside the test file because of the 800-line cap.
-"""
+"""Focused fail-closed SQL guard and boundary tests across Gold cost, eval, quota, and FinOps views."""
 
 from __future__ import annotations
 
@@ -9,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from bq_eval import __version__
 from bq_eval.core.contract.otel import (
     FinOpsTrafficType,
     GenAISpanKind,
@@ -25,42 +24,15 @@ from tests.conftest import (
     open_runner_for_spans,
     seed_sme_confusion,
 )
+from tests.support import extract_selected_candidates_query
+
+pytestmark = pytest.mark.sql_runner
 
 
-def extract_selected_candidates_query(  # noqa: PLR0913
-    quota_sql: str,
-    *,
-    rubric_id: str = "groundedness_4pt_v1",
-    quota_date_utc: str = "2026-11-21",
-    now_utc: str = "2026-11-21T12:00:00Z",
-    headroom_tokens: int = 1000,
-    lookback_hours: int = 24,
-    canary_pct: int = 100,
-    select_cols: str = "trace_id, apphub_application_id, est_call_tokens",
-) -> str:
-    start_marker = "CREATE OR REPLACE TEMP TABLE _quota_selected_candidates AS\n"
-    end_marker = ";\n\n    SET v_selected_count"
-    inner = quota_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
-    return (
-        inner.replace("p_rubric_id", f"'{rubric_id}'")
-        .replace("v_quota_date_utc", f"DATE '{quota_date_utc}'")
-        .replace("v_now_utc", f"TIMESTAMP '{now_utc}'")
-        .replace("v_lookback_hours", str(lookback_hours))
-        .replace("v_call_headroom_tokens", str(headroom_tokens))
-        .replace("v_eval_run_id", "'sched_test_run'")
-        .replace("COALESCE(p_canary_sample_pct, 10)", str(canary_pct))
-        .replace(
-            "SELECT * EXCEPT (app_cumulative_tokens, global_cumulative_tokens, "
-            "app_remaining_today, global_remaining_today)",
-            f"SELECT {select_cols}",
-        )
-    )
-
-
-def assert_unregistered_and_cliff_and_tool_loop_sql_guards() -> None:
-    """Guard `'unregistered_app'` fallback, exact `200K` (`input + cache_read`) cliff, `min_cache_tokens`, and `8`-vs-`9` tools."""
+def test_unregistered_app_200k_cliff_and_min_cache_floor_guards() -> None:
+    """Guard `'unregistered_app'` fallback, exact `200K` (`input + cache_read`) cliff, and `min_cache_tokens`."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
-    spans: list[OTelGenAISpanRecord] = [
+    spans = [
         make_span(
             "tr-unreg-1",
             "sp-unreg-1",
@@ -107,6 +79,44 @@ def assert_unregistered_and_cliff_and_tool_loop_sql_guards() -> None:
             base_time=base,
         ),
     ]
+    with open_runner_for_spans(spans) as runner:
+        wf_200k = runner.query(
+            "SELECT apphub_application_id, is_long_context_cliff, meets_min_cache_floor, span_cost_usd "
+            "FROM `agent_eval.v_trace_waterfall` WHERE trace_id = 'tr-unreg-1'"
+        ).rows[0]
+        wf_200k_cached = runner.query(
+            "SELECT is_long_context_cliff FROM `agent_eval.v_trace_waterfall` "
+            "WHERE trace_id = 'tr-cliff-200k-cached'"
+        ).rows[0]
+        wf_200001 = runner.query(
+            "SELECT is_long_context_cliff FROM `agent_eval.v_trace_waterfall` "
+            "WHERE trace_id = 'tr-cliff-200001'"
+        ).rows[0]
+        wf_sub_floor = runner.query(
+            "SELECT meets_min_cache_floor, min_cache_tokens FROM `agent_eval.v_trace_waterfall` "
+            "WHERE trace_id = 'tr-sub-cache-floor'"
+        ).rows[0]
+        eval_unreg = runner.query(
+            "SELECT apphub_application_id, effective_risk_tier "
+            "FROM `agent_eval.v_trace_sql_evaluation` WHERE trace_id = 'tr-unreg-1'"
+        ).rows[0]
+
+    assert wf_200k["apphub_application_id"] == "unregistered_app"
+    assert eval_unreg["apphub_application_id"] == "unregistered_app"
+    assert eval_unreg["effective_risk_tier"] == "RL-1"
+    assert int(str(wf_200k["is_long_context_cliff"])) == 0
+    assert int(str(wf_200k["meets_min_cache_floor"])) == 1
+    assert float(str(wf_200k["span_cost_usd"])) == pytest.approx(0.036, abs=1e-12)
+    assert int(str(wf_200k_cached["is_long_context_cliff"])) == 0
+    assert int(str(wf_200001["is_long_context_cliff"])) == 1
+    assert int(str(wf_sub_floor["min_cache_tokens"])) == 1024
+    assert int(str(wf_sub_floor["meets_min_cache_floor"])) == 0
+
+
+def test_tool_loop_8_vs_9_worm_snapshot_and_orphan_commit_guards() -> None:
+    """Guard 8-vs-9 tool-loop boundary, WORM snapshot policy verdicts, and reverse orphan commits."""
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    spans: list[OTelGenAISpanRecord] = []
     for count_tag, n_tools in (("tr-tools-8", 8), ("tr-tools-9", 9)):
         root_id = f"sp-{count_tag}-root"
         spans.append(
@@ -139,38 +149,6 @@ def assert_unregistered_and_cliff_and_tool_loop_sql_guards() -> None:
             )
 
     with open_runner_for_spans(spans) as runner:
-        wf_200k = runner.query(
-            "SELECT apphub_application_id, is_long_context_cliff, meets_min_cache_floor, span_cost_usd "
-            "FROM `agent_eval.v_trace_waterfall` WHERE trace_id = 'tr-unreg-1'"
-        ).rows[0]
-        wf_200k_cached = runner.query(
-            "SELECT is_long_context_cliff FROM `agent_eval.v_trace_waterfall` "
-            "WHERE trace_id = 'tr-cliff-200k-cached'"
-        ).rows[0]
-        wf_200001 = runner.query(
-            "SELECT is_long_context_cliff FROM `agent_eval.v_trace_waterfall` "
-            "WHERE trace_id = 'tr-cliff-200001'"
-        ).rows[0]
-        wf_sub_floor = runner.query(
-            "SELECT meets_min_cache_floor, min_cache_tokens FROM `agent_eval.v_trace_waterfall` "
-            "WHERE trace_id = 'tr-sub-cache-floor'"
-        ).rows[0]
-        eval_unreg = runner.query(
-            "SELECT apphub_application_id, effective_risk_tier "
-            "FROM `agent_eval.v_trace_sql_evaluation` WHERE trace_id = 'tr-unreg-1'"
-        ).rows[0]
-
-        assert wf_200k["apphub_application_id"] == "unregistered_app"
-        assert eval_unreg["apphub_application_id"] == "unregistered_app"
-        assert eval_unreg["effective_risk_tier"] == "RL-1"
-        assert int(str(wf_200k["is_long_context_cliff"])) == 0
-        assert int(str(wf_200k["meets_min_cache_floor"])) == 1
-        assert float(str(wf_200k["span_cost_usd"])) == pytest.approx(0.036, abs=1e-12)
-        assert int(str(wf_200k_cached["is_long_context_cliff"])) == 0
-        assert int(str(wf_200001["is_long_context_cliff"])) == 1
-        assert int(str(wf_sub_floor["min_cache_tokens"])) == 1024
-        assert int(str(wf_sub_floor["meets_min_cache_floor"])) == 0
-
         s1_t8 = runner.query(
             "SELECT step1_pass FROM `agent_eval.v_step1_trace_eval` WHERE trace_id = 'tr-tools-8'"
         ).rows[0]
@@ -190,7 +168,7 @@ def assert_unregistered_and_cliff_and_tool_loop_sql_guards() -> None:
             "SELECT silver_sql_version, snapshot_sha256, policy_verdicts_json "
             "FROM `agent_eval.v_gold_worm_snapshot_candidates` WHERE trace_id = 'tr-tools-8'"
         ).rows[0]
-        assert worm_row["silver_sql_version"] == "v0.7.0"
+        assert worm_row["silver_sql_version"] == __version__
         assert len(str(worm_row["snapshot_sha256"])) == 64
         worm_verdicts = json.loads(str(worm_row["policy_verdicts_json"]))
         assert worm_verdicts["rule0_pass"] is True
@@ -233,9 +211,7 @@ def assert_unregistered_and_cliff_and_tool_loop_sql_guards() -> None:
         assert int(str(ent_t8_after_orphan["rule0_pass"])) == 0
 
 
-def assert_dedup_cpvo_rule0_and_nfr_sql_guards() -> None:
-    """Guard eval dedup DESC order, unverified CPVO denominator, Rule-0 filters, NFR gate fail, and lane default."""
-    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+def _build_dedup_cpvo_spans(base: datetime) -> list[OTelGenAISpanRecord]:
     spans: list[OTelGenAISpanRecord] = []
     for i in range(12):
         r0 = i < 10
@@ -282,7 +258,6 @@ def assert_dedup_cpvo_rule0_and_nfr_sql_guards() -> None:
                     base_time=base,
                 )
             )
-
     spans.append(
         make_span(
             "tr-unk-lane",
@@ -297,8 +272,13 @@ def assert_dedup_cpvo_rule0_and_nfr_sql_guards() -> None:
             base_time=base,
         )
     )
+    return spans
 
-    with open_runner_for_spans(spans) as runner:
+
+def test_eval_dedup_cpvo_unverified_rule0_nfr_and_traffic_lane_guards() -> None:
+    """Guard eval dedup DESC order, unverified CPVO denominator, Rule-0 filters, NFR gate fail, and lane default."""
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    with open_runner_for_spans(_build_dedup_cpvo_spans(base)) as runner:
         eval_rows: list[dict[str, object]] = [
             make_eval_result_row(
                 "ev-g-00-old",
@@ -426,62 +406,42 @@ def assert_dedup_cpvo_rule0_and_nfr_sql_guards() -> None:
     assert lane_row["traffic_lane"] == "prod"
 
 
-def assert_quota_views_and_procedure_sql_guards() -> None:
-    """Guard `FAILED_BILLED`, exact cap boundary, and procedure candidate-selection SQL."""
-    quota_path = SQL_DIR / "gold" / "regional" / "quota_guard.sql"
-    quota_text = quota_path.read_text(encoding="utf-8")
-    assert "IF COALESCE(v_quota_exceeded, TRUE) THEN" in quota_text
-    assert "UNNEST(v_app_batches)" in quota_text
-    assert "MERGE INTO `agent_eval.eval_daily_quota_state`" in quota_text
-    assert "UPDATE `agent_eval.eval_daily_quota_state`" in quota_text
-    assert "COALESCE(status, '') = ''" in quota_text
-    assert "ordinal_score BETWEEN 1 AND 4" in quota_text
-    assert "EXCEPTION WHEN ERROR THEN" in quota_text
-    assert "SET status = 'FAILED_BILLED'" in quota_text
+def _quota_guard_config_row() -> dict[str, object]:
+    return {
+        "quota_name": "default_step2_daily_cap",
+        "apphub_application_id": "*",
+        "daily_judge_token_cap": 10_000,
+        "per_app_default_token_cap": 6_000,
+        "max_output_tokens": 1_000,
+        "thinking_budget_tokens": 0,
+        "updated_at": "2026-11-21T00:00:00+00:00",
+    }
+
+
+def test_quota_sql_contract_and_failed_billed_cap_boundary_guards() -> None:
+    """Guard quota SQL tokens, `FAILED_BILLED` reservation accounting, and exact cap boundary."""
+    quota_text = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
+    for token in (
+        "IF COALESCE(v_quota_exceeded, TRUE) THEN",
+        "UNNEST(v_app_batches)",
+        "MERGE INTO `agent_eval.eval_daily_quota_state`",
+        "UPDATE `agent_eval.eval_daily_quota_state`",
+        "COALESCE(status, '') = ''",
+        "ordinal_score BETWEEN 1 AND 4",
+        "EXCEPTION WHEN ERROR THEN",
+        "SET status = 'FAILED_BILLED'",
+    ):
+        assert token in quota_text
 
     base = datetime(2026, 11, 21, 11, 10, 0, tzinfo=UTC)
-    cand_specs = [
-        ("tr-p-a1", "o1", "app-a", 0),
-        ("tr-p-a2", "o2", "app-a", 60),
-        ("tr-p-a3", "o3", "app-a", 120),
-        ("tr-p-b1", "o4", "app-b", 180),
-        ("tr-p-b2", "o5", "app-b", 240),
-    ]
-    spans = [
-        make_span(tid, f"sp-{tid}", app_id=app_id, outcome_id=oid, offset_s=off, base_time=base)
-        for tid, oid, app_id, off in cand_specs
-    ]
-    payloads = [
-        TracePayloadRecord(
-            trace_id=tid,
-            apphub_application_id=app_id,
-            ingested_at=base + timedelta(seconds=off),
-            user_prompt="x" * 6600,
-            retrieved_context="",
-            final_response="ok",
-        )
-        for tid, _, app_id, off in cand_specs
-    ]
+    spans = [make_span("tr-q-base", "sp-q-base", app_id="app-q", outcome_id="o-q", base_time=base)]
     with open_runner_for_spans(
         spans,
-        payloads=payloads,
         current_date_utc="2026-11-21",
         current_timestamp_utc="2026-11-21T12:00:00+00:00",
     ) as runner:
         runner.load_rows(
-            "agent_eval.eval_daily_quota_config",
-            [
-                {
-                    "quota_name": "default_step2_daily_cap",
-                    "apphub_application_id": "*",
-                    "daily_judge_token_cap": 10_000,
-                    "per_app_default_token_cap": 6_000,
-                    "max_output_tokens": 1_000,
-                    "thinking_budget_tokens": 0,
-                    "updated_at": "2026-11-21T00:00:00+00:00",
-                }
-            ],
-            append=False,
+            "agent_eval.eval_daily_quota_config", [_quota_guard_config_row()], append=False
         )
         runner.load_rows(
             "agent_eval.eval_daily_quota_reservations",
@@ -588,6 +548,42 @@ def assert_quota_views_and_procedure_sql_guards() -> None:
         assert int(str(g_exact["tokens_remaining_today"])) == 0
         assert int(str(g_exact["quota_available"])) == 0
 
+
+def test_quota_procedure_candidate_selection_headroom_order() -> None:
+    """Procedure candidate selection respects per-app and global headroom order."""
+    quota_text = (SQL_DIR / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8")
+    base = datetime(2026, 11, 21, 11, 10, 0, tzinfo=UTC)
+    cand_specs = [
+        ("tr-p-a1", "o1", "app-a", 0),
+        ("tr-p-a2", "o2", "app-a", 60),
+        ("tr-p-a3", "o3", "app-a", 120),
+        ("tr-p-b1", "o4", "app-b", 180),
+        ("tr-p-b2", "o5", "app-b", 240),
+    ]
+    spans = [
+        make_span(tid, f"sp-{tid}", app_id=app_id, outcome_id=oid, offset_s=off, base_time=base)
+        for tid, oid, app_id, off in cand_specs
+    ]
+    payloads = [
+        TracePayloadRecord(
+            trace_id=tid,
+            apphub_application_id=app_id,
+            ingested_at=base + timedelta(seconds=off),
+            user_prompt="x" * 6600,
+            retrieved_context="",
+            final_response="ok",
+        )
+        for tid, _, app_id, off in cand_specs
+    ]
+    with open_runner_for_spans(
+        spans,
+        payloads=payloads,
+        current_date_utc="2026-11-21",
+        current_timestamp_utc="2026-11-21T12:00:00+00:00",
+    ) as runner:
+        runner.load_rows(
+            "agent_eval.eval_daily_quota_config", [_quota_guard_config_row()], append=False
+        )
         runner.load_rows("agent_eval.eval_results", (), append=False)
         runner.load_rows("agent_eval.eval_daily_quota_reservations", (), append=False)
         selected = runner.query(extract_selected_candidates_query(quota_text)).rows

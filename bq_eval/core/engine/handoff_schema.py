@@ -19,6 +19,7 @@ from bq_eval.core.contract.handoff import (
     HandoffStringKind,
     HandoffStringOrigin,
 )
+from bq_eval.core.contract.sql_manifest import OUTWARD_CONTRACT_VIEWS
 
 STRING_CLASSES_FILE = "string_classes.json"
 
@@ -28,7 +29,7 @@ _ALLOWED_BQ_TYPES: frozenset[str] = frozenset(
 )
 
 
-def validate_schema_column(
+def _validate_schema_column(
     table_name: str,
     item: object,
     seen: set[str],
@@ -82,7 +83,7 @@ def _validate_schema_rows(
     specs: list[HandoffColumnSpec] = []
     seen: set[str] = set()
     for item in raw_rows:
-        spec, col_errs = validate_schema_column(table_name, item, seen)
+        spec, col_errs = _validate_schema_column(table_name, item, seen)
         errs.extend(col_errs)
         if spec is not None:
             specs.append(spec)
@@ -169,7 +170,7 @@ def _string_class_mismatches(
     return errs
 
 
-def load_handoff_string_classes(
+def _load_handoff_string_classes(
     sql_dir: Path,
     schemas: Mapping[str, tuple[HandoffColumnSpec, ...]],
 ) -> tuple[dict[str, dict[str, HandoffStringClass]], list[str]]:
@@ -226,5 +227,45 @@ def load_handoff_schemas(
         specs, table_errs = _validate_schema_rows(table_name, raw)
         errs.extend(table_errs)
         schemas[table_name] = specs
-    errs.extend(load_handoff_string_classes(sql_dir, schemas)[1])
+    errs.extend(_load_handoff_string_classes(sql_dir, schemas)[1])
+    return schemas, errs
+
+
+def load_outward_view_schemas(
+    sql_dir: Path,
+) -> tuple[dict[str, tuple[HandoffColumnSpec, ...]], list[str]]:
+    """Load and validate all `sql/gold/schema/outward/*.json` outward contract files.
+
+    Takes the SQL root directory. Returns `{view_name: ordered_column_specs}` plus one error
+    message per missing/extra schema file or malformed column entry. Raises `OSError` or
+    `json.JSONDecodeError` when a schema file cannot be read or parsed as JSON.
+    """
+    outward_dir = sql_dir / "gold" / "schema" / "outward"
+    if not outward_dir.is_dir():
+        return {}, [f"Missing outward view contract directory: {outward_dir}"]
+    actual = {p.stem for p in outward_dir.glob("*.json")}
+    expected = set(OUTWARD_CONTRACT_VIEWS)
+    errs: list[str] = []
+    if actual != expected:
+        errs.append(
+            "sql/gold/schema/outward/ mismatch: "
+            f"missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
+        )
+    schemas: dict[str, tuple[HandoffColumnSpec, ...]] = {}
+    for vname in OUTWARD_CONTRACT_VIEWS:
+        path = outward_dir / f"{vname}.json"
+        if not path.is_file():
+            continue
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list) or not raw:
+            errs.append(f"sql/gold/schema/outward/{vname}.json must be a non-empty JSON list")
+            continue
+        specs: list[HandoffColumnSpec] = []
+        seen: set[str] = set()
+        for item in raw:
+            spec, col_errs = _validate_schema_column(vname, item, seen)
+            errs.extend(col_errs)
+            if spec is not None:
+                specs.append(spec)
+        schemas[vname] = tuple(specs)
     return schemas, errs

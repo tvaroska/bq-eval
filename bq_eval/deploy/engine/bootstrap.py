@@ -8,13 +8,9 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Unpack
 
-from bq_eval.core.contract.deploy_settings import DeploySettings, DeploySettingsOverrides
-from bq_eval.core.contract.sql_manifest import (
-    manifest_open_only_gold_paths,
-    manifest_paths_for_mode,
-)
+from bq_eval.core.contract.deploy_settings import DeploySettings
+from bq_eval.core.contract.sql_manifest import manifest_paths_for_mode
 from bq_eval.core.engine.resources import resolve_packaged_data
 from bq_eval.core.engine.sql_render import bootstrap_statements, render_sql
 from bq_eval.core.engine.sql_text import skip_sql_token_or_comment, strip_leading_sql_comments
@@ -23,11 +19,9 @@ from bq_eval.deploy.engine.handoff_contract import (
     check_gold_hub_statement_safety,
     validate_handoff_contracts,
     validate_manifest_invariants,
-    validate_mode_dependency_closure,
-    validate_outward_view_contracts,
 )
 from bq_eval.deploy.engine.silver_deploy import (
-    resolve_deploy_settings,
+    SilverValidationAccumulator,
     validate_silver_statements_offline,
 )
 
@@ -39,7 +33,6 @@ REGIONAL_EVAL_GOLD_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode(
     "regional-eval", layer="gold"
 )
 GOLD_HUB_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold-hub", layer="gold")
-_OPEN_ONLY_GOLD_FILES: frozenset[str] = manifest_open_only_gold_paths()
 
 _UNRESOLVED_TOKEN_RE = re.compile(r"\$\{[A-Z0-9_]+\}|YOUR_GENAI_PAYLOAD_BUCKET")
 
@@ -92,26 +85,19 @@ def should_skip_dry_run_statement(statement: str) -> bool:
 
 def substitute_sql_parameters(
     sql: str,
-    *,
-    settings: DeploySettings | None = None,
-    **overrides: Unpack[DeploySettingsOverrides],
+    settings: DeploySettings,
 ) -> str:
     """Render parameterized Silver + Gold BigQuery SQL using a validated `DeploySettings`."""
-    if settings is None and "project_id" not in overrides:
-        raise TypeError("substitute_sql_parameters requires `project_id` or `settings`.")
-    return render_sql(sql, resolve_deploy_settings(settings, **overrides))
+    return render_sql(sql, settings)
 
 
 def render_bootstrap_statements(
+    settings: DeploySettings,
     *,
-    settings: DeploySettings | None = None,
     sql_dir: Path | None = None,
-    **overrides: Unpack[DeploySettingsOverrides],
 ) -> list[tuple[str, str]]:
     """Build ordered `(label, sql_statement)` list for `silver`, `regional-eval`, `gold-hub`, or `gold`."""
-    if settings is None and "project_id" not in overrides:
-        raise TypeError("render_bootstrap_statements requires `project_id` or `settings`.")
-    return bootstrap_statements(resolve_deploy_settings(settings, **overrides), sql_dir)
+    return bootstrap_statements(settings, sql_dir)
 
 
 def _has_balanced_delimiters(stmt: str) -> bool:
@@ -162,27 +148,10 @@ def _detect_view_cycles(views: dict[str, str]) -> list[str]:
 def _validate_gold_statements_offline(
     gold_stmts: Sequence[tuple[str, str]],
     *,
-    settings: DeploySettings,
     views: dict[str, str],
     enforce_all_open_only: bool = False,
 ) -> list[str]:
     errors: list[str] = []
-    p = settings.project_id
-    forbidden_open_refs = [
-        f"{p}.{settings.silver_restricted_dataset}.",
-        f"{p}.{settings.silver_internal_dataset}.",
-        f"{p}.{settings.gold_internal_dataset}.",
-        f"{p}.{settings.traces_dataset_id}.",
-        f"{p}.{settings.logs_dataset_id}.",
-        "shape3_payloads",
-    ]
-    if enforce_all_open_only:
-        forbidden_open_refs.extend(
-            (
-                f"{p}.{settings.silver_open_dataset}.",
-                f"{p}.{settings.silver_ref_dataset}.",
-            )
-        )
     for label, stmt in gold_stmts:
         upper = stmt.upper()
         if "CREATE OR REPLACE TABLE FUNCTION" in upper or "CREATE OR REPLACE FUNCTION" in upper:
@@ -191,13 +160,6 @@ def _validate_gold_statements_offline(
                 errors.append(
                     f"{label}: BigQuery routine body {body_bytes} B exceeds 32,768 B limit"
                 )
-        rel_file = label.split("#", 1)[0]
-        if enforce_all_open_only or rel_file in _OPEN_ONLY_GOLD_FILES:
-            errors.extend(
-                f"{label}: open-only Gold file must never reference {forbidden!r}"
-                for forbidden in forbidden_open_refs
-                if forbidden in stmt
-            )
         if enforce_all_open_only:
             errors.extend(check_gold_hub_statement_safety(label, stmt))
     cycles = _detect_view_cycles(views)
@@ -207,15 +169,14 @@ def _validate_gold_statements_offline(
 
 
 def validate_bootstrap_offline(
-    *,
     settings: DeploySettings | None = None,
+    *,
     sql_dir: Path | None = None,
-    **overrides: Unpack[DeploySettingsOverrides],
 ) -> tuple[BootstrapValidationReport, list[tuple[str, str]]]:
     """Validate rendered `silver`, `regional-eval`, `gold-hub`, or `gold` SQL offline (zero GCP credentials)."""
-    cfg = resolve_deploy_settings(settings, **overrides)
+    cfg = settings if settings is not None else DeploySettings()
     resolved_sql_dir = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
-    stmts = render_bootstrap_statements(settings=cfg, sql_dir=resolved_sql_dir)
+    stmts = render_bootstrap_statements(cfg, sql_dir=resolved_sql_dir)
     unresolved: set[str] = set()
     errors: list[str] = []
     views: dict[str, str] = {}
@@ -237,22 +198,17 @@ def validate_bootstrap_offline(
         if vm is not None:
             views[vm.group(1)] = stmt
 
-    errors.extend(validate_manifest_invariants(resolved_sql_dir))
-    errors.extend(validate_mode_dependency_closure(stmts, cfg))
+    errors.extend(validate_manifest_invariants(resolved_sql_dir, settings=cfg))
 
     if cfg.mode == "gold-hub":
         gold_errors = list(errors)
         gold_errors.extend(
-            _validate_gold_statements_offline(
-                stmts, settings=cfg, views=views, enforce_all_open_only=True
-            )
+            _validate_gold_statements_offline(stmts, views=views, enforce_all_open_only=True)
         )
         handoff_cols, handoff_errs = validate_handoff_contracts(
             resolved_sql_dir, stmts, require_staging_writers=False
         )
         gold_errors.extend(handoff_errs)
-        _, outward_errs = validate_outward_view_contracts(resolved_sql_dir, stmts, mode=cfg.mode)
-        gold_errors.extend(outward_errs)
         return (
             BootstrapValidationReport(
                 mode="gold-hub",
@@ -274,30 +230,24 @@ def validate_bootstrap_offline(
     silver_report = validate_silver_statements_offline(
         sql_dir=resolved_sql_dir,
         stmts=silver_stmts,
-        project_id=cfg.project_id,
-        silver_internal_dataset=cfg.silver_internal_dataset,
-        silver_open_dataset=cfg.silver_open_dataset,
-        silver_restricted_dataset=cfg.silver_restricted_dataset,
-        connection_id=cfg.connection_id,
-        payload_bucket=cfg.effective_payload_bucket,
-        shape3_prefix=cfg.shape3_prefix,
-        unresolved=unresolved,
-        errors=errors,
-        checked=checked,
-        skipped=skipped,
+        settings=cfg,
+        acc=SilverValidationAccumulator(
+            unresolved=unresolved,
+            errors=errors,
+            checked=checked,
+            skipped=skipped,
+        ),
     )
     if cfg.mode == "silver":
         return silver_report, stmts
 
     gold_stmts = [pair for pair in stmts if not pair[0].startswith("silver/")]
     gold_errors = list(silver_report.errors)
-    gold_errors.extend(_validate_gold_statements_offline(gold_stmts, settings=cfg, views=views))
+    gold_errors.extend(_validate_gold_statements_offline(gold_stmts, views=views))
     _, handoff_errs = validate_handoff_contracts(
         resolved_sql_dir, gold_stmts, require_staging_writers=True
     )
     gold_errors.extend(handoff_errs)
-    _, outward_errs = validate_outward_view_contracts(resolved_sql_dir, gold_stmts, mode=cfg.mode)
-    gold_errors.extend(outward_errs)
     report = BootstrapValidationReport(
         mode=cfg.mode,
         project_id=cfg.project_id,

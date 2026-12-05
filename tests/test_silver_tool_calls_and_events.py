@@ -1,4 +1,4 @@
-"""Silver M18-6 & M18-7 tests: JCS vectors, `tool_calls`/`tool_calls_open`, `events`/`events_open`, `outcome_links`."""
+"""Silver & tests: JCS vectors, `tool_calls`/`tool_calls_open`, `events`/`events_open`, `outcome_links`."""
 
 from __future__ import annotations
 

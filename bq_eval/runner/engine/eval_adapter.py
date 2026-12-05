@@ -5,17 +5,17 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, timedelta
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import (
-    BqQueryCostRow,
     ConfusionMatrix,
     SQLTraceEvalSummary,
 )
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS
-from bq_eval.core.engine.ports import mapping_to_summary
-from bq_eval.core.engine.sql_eval import build_ai_generate_table_judge_sql
+from bq_eval.core.engine.ports import SummaryKey, TraceEvalOptions
+from bq_eval.core.engine.summary_rows import mapping_to_summary
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import (
     GOLD_BOOT_ORDER as GOLD_BOOT_ORDER,
@@ -115,41 +115,48 @@ def _resolve_per_app_rubric_pairs(
     return sme_ordinal_pairs
 
 
-def _make_sme_row(  # noqa: PLR0913
+@dataclass(frozen=True)
+class _SmeTarget:
+    app_id: str
+    rub_id: str
+    labeled_at_iso: str
+
+
+@dataclass(frozen=True)
+class _SmeScorePair:
+    h_ord: int | None
+    h_pass: bool | None
+    j_ord: int | None
+    j_pass: bool | None
+    sampling_stratum: str = "HEALTHY_POPULATION"
+
+
+def _make_sme_row(
     prefix: str,
     seq: int,
-    app_id: str,
-    rub_id: str,
-    labeled_at_iso: str,
-    *,
-    h_ord: int | None,
-    h_pass: bool | None,
-    j_ord: int | None,
-    j_pass: bool | None,
-    sampling_stratum: str = "HEALTHY_POPULATION",
+    target: _SmeTarget,
+    scores: _SmeScorePair,
 ) -> dict[str, object]:
     return {
         "label_id": f"{prefix}-{seq}",
         "trace_id": f"sme-tr-{seq}",
-        "apphub_application_id": app_id,
-        "rubric_id": rub_id,
+        "apphub_application_id": target.app_id,
+        "rubric_id": target.rub_id,
         "rater_id": "offline_sme",
-        "sampling_stratum": sampling_stratum,
+        "sampling_stratum": scores.sampling_stratum,
         "rule0_pass": True,
-        "human_ordinal_score": h_ord,
-        "human_pass": h_pass,
-        "judge_ordinal_score": j_ord,
-        "judge_pass": j_pass,
-        "labeled_at": labeled_at_iso,
+        "human_ordinal_score": scores.h_ord,
+        "human_pass": scores.h_pass,
+        "judge_ordinal_score": scores.j_ord,
+        "judge_pass": scores.j_pass,
+        "labeled_at": target.labeled_at_iso,
     }
 
 
-def _append_cm_rows(  # noqa: PLR0913
+def _append_cm_rows(
     rows: list[dict[str, object]],
     seq: int,
-    app_id: str,
-    rub_id: str,
-    labeled_at_iso: str,
+    target: _SmeTarget,
     strata_cms: Sequence[tuple[str, ConfusionMatrix]],
     *,
     include_ordinals: bool,
@@ -163,32 +170,24 @@ def _append_cm_rows(  # noqa: PLR0913
             (1 if include_ordinals else None, False, 4 if include_ordinals else None, True, cm.fp),
         )
         for h_ord, h_pass, j_ord, j_pass, count in cells:
+            scores = _SmeScorePair(
+                h_ord=h_ord,
+                h_pass=h_pass,
+                j_ord=j_ord,
+                j_pass=j_pass,
+                sampling_stratum=stratum,
+            )
             for _ in range(count):
                 seq += 1
-                rows.append(
-                    _make_sme_row(
-                        prefix,
-                        seq,
-                        app_id,
-                        rub_id,
-                        labeled_at_iso,
-                        h_ord=h_ord,
-                        h_pass=h_pass,
-                        j_ord=j_ord,
-                        j_pass=j_pass,
-                        sampling_stratum=stratum,
-                    )
-                )
+                rows.append(_make_sme_row(prefix, seq, target, scores))
     return seq
 
 
-def _sme_rows_for_app_rubric(  # noqa: PLR0913
-    app_id: str,
-    rub_id: str,
+def _sme_rows_for_app_rubric(
+    target: _SmeTarget,
     passing_score: int,
     strata_cms: Sequence[tuple[str, ConfusionMatrix]],
     pairs: Sequence[tuple[int, int]] | None,
-    labeled_at_iso: str,
     seq: int,
 ) -> tuple[list[dict[str, object]], int]:
     rows: list[dict[str, object]] = []
@@ -196,9 +195,7 @@ def _sme_rows_for_app_rubric(  # noqa: PLR0913
         seq = _append_cm_rows(
             rows,
             seq,
-            app_id,
-            rub_id,
-            labeled_at_iso,
+            target,
             strata_cms,
             include_ordinals=(pairs is None),
         )
@@ -206,19 +203,13 @@ def _sme_rows_for_app_rubric(  # noqa: PLR0913
         prefix = "sme-ord" if strata_cms else "sme-pair"
         for h_ord, j_ord in pairs:
             seq += 1
-            rows.append(
-                _make_sme_row(
-                    prefix,
-                    seq,
-                    app_id,
-                    rub_id,
-                    labeled_at_iso,
-                    h_ord=int(h_ord),
-                    h_pass=None if strata_cms else (int(h_ord) >= passing_score),
-                    j_ord=int(j_ord),
-                    j_pass=None if strata_cms else (int(j_ord) >= passing_score),
-                )
+            scores = _SmeScorePair(
+                h_ord=int(h_ord),
+                h_pass=None if strata_cms else (int(h_ord) >= passing_score),
+                j_ord=int(j_ord),
+                j_pass=None if strata_cms else (int(j_ord) >= passing_score),
             )
+            rows.append(_make_sme_row(prefix, seq, target, scores))
     return rows, seq
 
 
@@ -243,13 +234,12 @@ def _build_sme_label_rows(
             passing_score = (
                 CANONICAL_RUBRICS[rub_id].passing_score if rub_id in CANONICAL_RUBRICS else 3
             )
+            target = _SmeTarget(app_id=app_id, rub_id=rub_id, labeled_at_iso=labeled_at_iso)
             batch, seq = _sme_rows_for_app_rubric(
-                app_id,
-                rub_id,
+                target,
                 passing_score,
                 _resolve_per_app_rubric_strata_cms(sme_confusion, app_id, rub_id),
                 _resolve_per_app_rubric_pairs(sme_ordinal_pairs, app_id, rub_id),
-                labeled_at_iso,
                 seq,
             )
             sme_rows.extend(batch)
@@ -348,40 +338,26 @@ def _build_offline_eval_rows(
 def _select_summaries_for_rubric(
     all_res: Mapping[tuple[str, str], SQLTraceEvalSummary],
     rubric_id: str,
-) -> dict[str, SQLTraceEvalSummary]:
-    """Select exact-rubric summaries and allow fallback only for `UNJUDGED` placeholders."""
-    selected: dict[str, SQLTraceEvalSummary] = {}
-    for (app_id, rub), summary in all_res.items():
+) -> dict[SummaryKey, SQLTraceEvalSummary]:
+    """Select exact-rubric summaries keyed by `(source_region, app_id)` with `UNJUDGED` fallback."""
+    selected: dict[SummaryKey, SQLTraceEvalSummary] = {}
+    for (_app_id, rub), summary in all_res.items():
+        key: SummaryKey = (summary.source_region, summary.apphub_application_id)
         if rub == rubric_id:
-            selected[app_id] = summary
-        elif app_id not in selected and summary.calibration_status == "UNJUDGED":
-            selected[app_id] = summary.model_copy(update={"rubric_id": rubric_id})
+            selected[key] = summary
+        elif key not in selected and summary.calibration_status == "UNJUDGED":
+            selected[key] = summary.model_copy(update={"rubric_id": rubric_id})
     return selected
 
 
 class OfflineEvalBackend:
     """In-memory Silver + Gold BigQuery SQL evaluation adapter (`bq_eval.runner`)."""
 
-    def _run_eval_session(  # noqa: PLR0913
+    def _run_eval_session(
         self,
         spans: Sequence[OTelGenAISpanRecord],
+        options: TraceEvalOptions,
         *,
-        judge_outcomes: Mapping[str, bool] | None = None,
-        rubric_outcomes_by_id: Mapping[str, Mapping[str, bool]] | None = None,
-        sme_confusion: ConfusionMatrix
-        | Mapping[str, ConfusionMatrix]
-        | Mapping[tuple[str, str], ConfusionMatrix]
-        | Mapping[tuple[str, str, str], ConfusionMatrix]
-        | None = None,
-        rubric_id: str = "groundedness_4pt_v1",
-        judge_cost_per_call_usd: float = 0.0025,
-        sme_ordinal_pairs: Sequence[tuple[int, int]]
-        | Mapping[str, Sequence[tuple[int, int]]]
-        | Mapping[tuple[str, str], Sequence[tuple[int, int]]]
-        | None = None,
-        sampling_strata: Mapping[str, str] | None = None,
-        sla_latency_ms: float = 5000.0,
-        bq_query_jobs: Sequence[BqQueryCostRow] = (),
         include_burndown: bool = False,
     ) -> tuple[dict[tuple[str, str], SQLTraceEvalSummary], Sequence[Mapping[str, object]]]:
         if not spans:
@@ -397,14 +373,16 @@ class OfflineEvalBackend:
             populate_runner_from_spans(
                 runner,
                 spans,
-                sla_latency_ms=sla_latency_ms,
-                bq_query_jobs=bq_query_jobs,
+                sla_latency_ms=options.sla_latency_ms,
+                bq_query_jobs=options.bq_query_jobs,
             )
-            rubric_map = _collect_rubric_outcomes(rubric_id, judge_outcomes, rubric_outcomes_by_id)
+            rubric_map = _collect_rubric_outcomes(
+                options.rubric_id, options.judge_outcomes, options.rubric_outcomes_by_id
+            )
             if rubric_map:
                 runner.load_rows(
                     "agent_eval.model_pricing_catalog",
-                    [_fixed_judge_pricing_row(judge_cost_per_call_usd)],
+                    [_fixed_judge_pricing_row(options.judge_cost_per_call_usd)],
                     append=True,
                 )
             trace_eval_rows = {
@@ -417,16 +395,16 @@ class OfflineEvalBackend:
             app_ids = sorted({str(r["apphub_application_id"]) for r in trace_eval_rows.values()})
             evaluated_at_iso = (max_end + timedelta(minutes=1)).isoformat()
             eval_rows = _build_offline_eval_rows(
-                rubric_map, trace_eval_rows, sampling_strata, evaluated_at_iso
+                rubric_map, trace_eval_rows, options.sampling_strata, evaluated_at_iso
             )
             if eval_rows:
                 runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
 
             sme_rows = _build_sme_label_rows(
                 app_ids,
-                sorted(set(rubric_map) | {rubric_id}),
-                sme_confusion,
-                sme_ordinal_pairs,
+                sorted(set(rubric_map) | {options.rubric_id}),
+                options.sme_confusion,
+                options.sme_ordinal_pairs,
                 evaluated_at_iso,
             )
             if sme_rows:
@@ -447,121 +425,54 @@ class OfflineEvalBackend:
             out: dict[tuple[str, str], SQLTraceEvalSummary] = {}
             for r in raw_rows:
                 summary = mapping_to_summary(r)
-                if summary.calibration_status == "UNJUDGED" and rubric_id != summary.rubric_id:
-                    summary = summary.model_copy(update={"rubric_id": rubric_id})
+                if (
+                    summary.calibration_status == "UNJUDGED"
+                    and options.rubric_id != summary.rubric_id
+                ):
+                    summary = summary.model_copy(update={"rubric_id": options.rubric_id})
                 out[(summary.apphub_application_id, summary.rubric_id)] = summary
             return out, hourly_rows
 
-    def evaluate_all_rubrics(  # noqa: PLR0913
+    def evaluate_all_rubrics(
         self,
         spans: Sequence[OTelGenAISpanRecord],
         *,
-        judge_outcomes: Mapping[str, bool] | None = None,
-        rubric_outcomes_by_id: Mapping[str, Mapping[str, bool]] | None = None,
-        sme_confusion: ConfusionMatrix
-        | Mapping[str, ConfusionMatrix]
-        | Mapping[tuple[str, str], ConfusionMatrix]
-        | Mapping[tuple[str, str, str], ConfusionMatrix]
-        | None = None,
-        rubric_id: str = "groundedness_4pt_v1",
-        judge_cost_per_call_usd: float = 0.0025,
-        sme_ordinal_pairs: Sequence[tuple[int, int]]
-        | Mapping[str, Sequence[tuple[int, int]]]
-        | Mapping[tuple[str, str], Sequence[tuple[int, int]]]
-        | None = None,
-        sampling_strata: Mapping[str, str] | None = None,
-        sla_latency_ms: float = 5000.0,
-        bq_query_jobs: Sequence[BqQueryCostRow] = (),
+        options: TraceEvalOptions | None = None,
     ) -> dict[tuple[str, str], SQLTraceEvalSummary]:
         """Evaluate Silver + Gold SQL across one or more rubrics and return `(app_id, rubric_id)` summaries."""
-        summaries, _ = self._run_eval_session(
-            spans,
-            judge_outcomes=judge_outcomes,
-            rubric_outcomes_by_id=rubric_outcomes_by_id,
-            sme_confusion=sme_confusion,
-            rubric_id=rubric_id,
-            judge_cost_per_call_usd=judge_cost_per_call_usd,
-            sme_ordinal_pairs=sme_ordinal_pairs,
-            sampling_strata=sampling_strata,
-            sla_latency_ms=sla_latency_ms,
-            bq_query_jobs=bq_query_jobs,
-        )
+        summaries, _ = self._run_eval_session(spans, options or TraceEvalOptions())
         return summaries
 
-    def evaluate_traces_and_burndown(  # noqa: PLR0913
+    def evaluate_traces_and_burndown(
         self,
         spans: Sequence[OTelGenAISpanRecord],
         *,
-        judge_outcomes: Mapping[str, bool] | None = None,
-        sme_confusion: ConfusionMatrix
-        | Mapping[str, ConfusionMatrix]
-        | Mapping[tuple[str, str], ConfusionMatrix]
-        | Mapping[tuple[str, str, str], ConfusionMatrix]
-        | None = None,
-        rubric_id: str = "groundedness_4pt_v1",
-        judge_cost_per_call_usd: float = 0.0025,
-        sme_ordinal_pairs: Sequence[tuple[int, int]]
-        | Mapping[str, Sequence[tuple[int, int]]]
-        | Mapping[tuple[str, str], Sequence[tuple[int, int]]]
-        | None = None,
-        sampling_strata: Mapping[str, str] | None = None,
-        sla_latency_ms: float = 5000.0,
-        bq_query_jobs: Sequence[BqQueryCostRow] = (),
-    ) -> tuple[dict[str, SQLTraceEvalSummary], Sequence[Mapping[str, object]]]:
-        """Evaluate application summaries and hourly burndown in one Silver + Gold runner session."""
-        all_res, hourly_rows = self._run_eval_session(
-            spans,
-            judge_outcomes=judge_outcomes,
-            sme_confusion=sme_confusion,
-            rubric_id=rubric_id,
-            judge_cost_per_call_usd=judge_cost_per_call_usd,
-            sme_ordinal_pairs=sme_ordinal_pairs,
-            sampling_strata=sampling_strata,
-            sla_latency_ms=sla_latency_ms,
-            bq_query_jobs=bq_query_jobs,
-            include_burndown=True,
-        )
-        return _select_summaries_for_rubric(all_res, rubric_id), hourly_rows
+        options: TraceEvalOptions | None = None,
+    ) -> tuple[dict[SummaryKey, SQLTraceEvalSummary], Sequence[Mapping[str, object]]]:
+        """Evaluate `(source_region, app_id)` summaries and hourly burndown in one Silver + Gold runner session."""
+        eff = options or TraceEvalOptions()
+        all_res, hourly_rows = self._run_eval_session(spans, eff, include_burndown=True)
+        return _select_summaries_for_rubric(all_res, eff.rubric_id), hourly_rows
 
-    def evaluate_traces(  # noqa: PLR0913
+    def evaluate_traces(
         self,
         spans: Sequence[OTelGenAISpanRecord],
         *,
-        judge_outcomes: Mapping[str, bool] | None = None,
-        sme_confusion: ConfusionMatrix
-        | Mapping[str, ConfusionMatrix]
-        | Mapping[tuple[str, str], ConfusionMatrix]
-        | Mapping[tuple[str, str, str], ConfusionMatrix]
-        | None = None,
-        rubric_id: str = "groundedness_4pt_v1",
-        judge_cost_per_call_usd: float = 0.0025,
-        sme_ordinal_pairs: Sequence[tuple[int, int]]
-        | Mapping[str, Sequence[tuple[int, int]]]
-        | Mapping[tuple[str, str], Sequence[tuple[int, int]]]
-        | None = None,
-        sampling_strata: Mapping[str, str] | None = None,
-        sla_latency_ms: float = 5000.0,
-        bq_query_jobs: Sequence[BqQueryCostRow] = (),
-    ) -> dict[str, SQLTraceEvalSummary]:
-        """Evaluate traces through Silver + Gold SQL and return per-application summaries."""
-        all_res = self.evaluate_all_rubrics(
-            spans,
-            judge_outcomes=judge_outcomes,
-            sme_confusion=sme_confusion,
-            rubric_id=rubric_id,
-            judge_cost_per_call_usd=judge_cost_per_call_usd,
-            sme_ordinal_pairs=sme_ordinal_pairs,
-            sampling_strata=sampling_strata,
-            sla_latency_ms=sla_latency_ms,
-            bq_query_jobs=bq_query_jobs,
-        )
-        return _select_summaries_for_rubric(all_res, rubric_id)
+        options: TraceEvalOptions | None = None,
+    ) -> dict[SummaryKey, SQLTraceEvalSummary]:
+        """Evaluate traces through Silver + Gold SQL and return `(source_region, app_id)` summaries."""
+        eff = options or TraceEvalOptions()
+        all_res = self.evaluate_all_rubrics(spans, options=eff)
+        return _select_summaries_for_rubric(all_res, eff.rubric_id)
 
-    def evaluate_hourly_burndown_dicts(
+    def read_hourly_burndown(
         self,
-        spans: Sequence[OTelGenAISpanRecord],
+        spans: Sequence[OTelGenAISpanRecord] = (),
+        *,
+        prefer_staged: bool = False,
     ) -> Sequence[Mapping[str, object]]:
         """Evaluate Silver + Gold `v_capacity_hourly_burndown_export` rows locally."""
+        _ = prefer_staged
         if not spans:
             return ()
         max_end = max(s.end_time.astimezone(UTC) for s in spans)
@@ -577,28 +488,6 @@ class OfflineEvalBackend:
                 "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` "
                 "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
             ).rows
-
-    def build_judge_sql(  # noqa: PLR0913
-        self,
-        *,
-        project_id: str,
-        dataset_id: str = "agent_eval",
-        rubric_id: str = "groundedness_4pt_v1",
-        canary_sample_pct: int = 5,
-        run_id: str | None = None,
-        judge_model: str | None = None,
-        include_rule0_failures: bool = False,
-    ) -> str:
-        """Build the stratified Tier-2 judge SQL statement over Silver `trace_payloads`."""
-        return build_ai_generate_table_judge_sql(
-            project_id=project_id,
-            dataset_id=dataset_id,
-            rubric_id=rubric_id,
-            canary_sample_pct=canary_sample_pct,
-            run_id=run_id,
-            judge_model=judge_model,
-            include_rule0_failures=include_rule0_failures,
-        )
 
 
 def evaluate_step1_traces(

@@ -7,7 +7,7 @@ SELECT
   source_region,
   apphub_application_id,
   COUNT(*) AS trace_cnt,
-  MIN(COALESCE(effective_risk_tier, risk_tier, 'RL-3b')) AS effective_risk_tier
+  MIN(COALESCE(effective_risk_tier, risk_tier, 'RL-1')) AS effective_risk_tier
 FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval`
 WHERE trace_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
   AND trace_start_time < CURRENT_TIMESTAMP()
@@ -58,7 +58,7 @@ regions AS (
   UNION DISTINCT
   SELECT source_region FROM latest_run
   UNION DISTINCT
-  SELECT source_region FROM tomb_counts
+  SELECT source_region FROM tomb_counts${HUB_EXPECTED_REGIONS_SQL}
 )
 SELECT
   r.source_region,
@@ -77,8 +77,11 @@ SELECT
   COALESCE(tc.tombstone_count, 0) AS tombstone_count,
   TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), COALESCE(b.last_transferred_at, lr.last_staging_at), MINUTE) AS staleness_minutes,
   CASE
+    -- Refusal names what to fix so it beats stalled; stalled must never hide behind degraded or healthy.
+    WHEN b.last_transferred_at IS NULL AND lr.last_staging_at IS NULL AND COALESCE(tc.tombstone_count, 0) = 0 THEN 'NEVER_STAGED'
     WHEN COALESCE(lr.last_staging_status, 'UNKNOWN') = 'REFUSED' THEN 'STAGING_REFUSED'
     WHEN b.last_transferred_at IS NULL THEN 'NEVER_TRANSFERRED'
+    WHEN TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), COALESCE(b.last_transferred_at, lr.last_staging_at), MINUTE) > ${HANDOFF_STALENESS_MINUTES} THEN 'STALLED'
     WHEN COALESCE(rc.refused_staging_runs, 0) > 0 THEN 'DEGRADED_RECENT_REFUSAL'
     ELSE 'HEALTHY'
   END AS health_status

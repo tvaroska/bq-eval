@@ -87,7 +87,15 @@ WITH ro AS (
     TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
     CURRENT_TIMESTAMP()
   )
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY outcome_id ORDER BY is_closed DESC, close_time DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY outcome_id
+    ORDER BY
+      is_closed DESC,
+      close_time DESC,
+      open_time DESC,
+      COALESCE(closing_trace_id, '') DESC,
+      COALESCE(outcome_status, '') DESC
+  ) = 1
 ),
 rollup_out AS (
   SELECT

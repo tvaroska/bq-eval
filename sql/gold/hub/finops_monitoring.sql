@@ -44,32 +44,96 @@ FROM `${REQUEST_RECONCILIATION_RELATION}`
 GROUP BY 1, 2, 3, 4;
 
 CREATE OR REPLACE VIEW `agent_eval.v_focus_three_pool_hourly_chargeback` AS
-WITH active_apps AS (
-  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, app_id
+WITH lane_raw AS (
+  SELECT
+    TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
+    w.source_region,
+    w.apphub_application_id,
+    CASE
+      WHEN w.finops_traffic_type IN ('production_inference', 'conflict_escalation') THEN 'prod'
+      WHEN w.finops_traffic_type IN ('agent_gym_eval', 'autorater_judge', 'shadow_eval') THEN 'eval'
+      WHEN w.finops_traffic_type = 'optimize' THEN 'optimize'
+      ELSE 'prod'
+    END AS traffic_lane,
+    SUM(IF(UPPER(w.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0)) AS raw_pt_burndown_tokens,
+    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0)) AS raw_paygo_burndown_tokens,
+    COUNTIF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND w.span_cost_usd IS NULL) AS unpriced_paygo_spans,
+    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(w.span_cost_usd, 0.0), 0.0)) AS raw_paygo_spillover_usd,
+    SUM(w.weighted_burndown_tokens) AS raw_total_weighted_burndown_tokens,
+    COUNTIF(w.span_cost_usd IS NULL) AS unpriced_spans,
+    SUM(COALESCE(w.span_cost_usd, 0.0)) AS raw_list_equivalent_cost_usd
+  FROM `agent_eval.v_trace_waterfall` AS w
+  WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
+  GROUP BY 1, 2, 3, 4
+),
+active_hours AS (
+  SELECT DISTINCT source_region, usage_hour
+  FROM lane_raw
+),
+reg_rows AS (
+  SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
+    app_id,
+    apphub_application_id,
+    service_name,
+    environment,
+    effective_from,
+    effective_to
   FROM `${APP_REGISTRY_RELATION}`
-  WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, app_id ORDER BY effective_from DESC) = 1
+),
+-- Join SCD-2 app_registry, capacity_allocations, and capacity_pools as of usage_hour so re-runs keep historical pool shares (`specs/capacity.md`).
+active_apps AS (
+  SELECT h.source_region, h.usage_hour, r.app_id
+  FROM active_hours AS h
+  INNER JOIN reg_rows AS r
+    ON h.source_region = r.source_region
+    AND r.effective_from <= h.usage_hour
+    AND (r.effective_to IS NULL OR h.usage_hour < r.effective_to)
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY h.source_region, h.usage_hour, r.app_id
+    ORDER BY r.effective_from DESC, COALESCE(r.apphub_application_id, '') DESC, COALESCE(r.service_name, '') DESC, COALESCE(r.environment, '') DESC
+  ) = 1
 ),
 active_wt AS (
   SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, cost_center, funded_gsus
   FROM `${WORKLOAD_THRESHOLDS_RELATION}`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id
+    ORDER BY updated_at DESC, COALESCE(cost_center, '') DESC, COALESCE(funded_gsus, -1.0) DESC, sla_latency_ms DESC
+  ) = 1
 ),
-active_alloc AS (
+alloc_rows AS (
   SELECT
     ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
     app_id,
-    MAX(cost_center) AS cost_center,
+    cost_center,
     runtime_pool_id,
-    COALESCE(runtime_pool_id, '__unpooled__') AS pool_key,
-    SUM(funded_units) AS funded_gsus
+    funded_units,
+    effective_from,
+    effective_to
   FROM `${CAPACITY_ALLOCATIONS_RELATION}`
-  WHERE effective_to IS NULL AND app_id IS NOT NULL
-  GROUP BY 1, 2, 4, 5
+  WHERE app_id IS NOT NULL
+),
+active_alloc AS (
+  SELECT
+    h.source_region,
+    h.usage_hour,
+    ca.app_id,
+    MAX(ca.cost_center) AS cost_center,
+    ca.runtime_pool_id,
+    COALESCE(ca.runtime_pool_id, '__unpooled__') AS pool_key,
+    SUM(ca.funded_units) AS funded_gsus
+  FROM active_hours AS h
+  INNER JOIN alloc_rows AS ca
+    ON h.source_region = ca.source_region
+    AND ca.effective_from <= h.usage_hour
+    AND (ca.effective_to IS NULL OR h.usage_hour < ca.effective_to)
+  GROUP BY 1, 2, 3, 5, 6
 ),
 app_funding AS (
   SELECT
     a.source_region,
+    a.usage_hour,
     a.app_id AS apphub_application_id,
     COALESCE(ca.cost_center, wt.cost_center, 'UNASSIGNED') AS cost_center,
     ca.runtime_pool_id,
@@ -78,62 +142,73 @@ app_funding AS (
     COALESCE(
       SAFE_DIVIDE(
         COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0),
-        NULLIF(SUM(COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0)) OVER (PARTITION BY a.source_region, a.app_id), 0.0)
+        NULLIF(SUM(COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0)) OVER (PARTITION BY a.source_region, a.usage_hour, a.app_id), 0.0)
       ),
-      SAFE_DIVIDE(1.0, CAST(COUNT(*) OVER (PARTITION BY a.source_region, a.app_id) AS FLOAT64))
+      SAFE_DIVIDE(1.0, CAST(COUNT(*) OVER (PARTITION BY a.source_region, a.usage_hour, a.app_id) AS FLOAT64))
     ) AS app_pool_share
   FROM active_apps AS a
-  LEFT JOIN active_alloc AS ca ON a.source_region = ca.source_region AND a.app_id = ca.app_id
+  LEFT JOIN active_alloc AS ca ON a.source_region = ca.source_region AND a.usage_hour = ca.usage_hour AND a.app_id = ca.app_id
   LEFT JOIN active_wt AS wt ON a.source_region = wt.source_region AND a.app_id = wt.apphub_application_id
 ),
-pool_orders AS (
+pool_rows AS (
   SELECT
     ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
     runtime_pool_id,
+    renewal_type,
+    committed_units,
+    effective_from,
+    effective_to
+  FROM `${CAPACITY_POOLS_RELATION}`
+),
+pool_orders AS (
+  SELECT
+    h.source_region,
+    h.usage_hour,
+    cp.runtime_pool_id,
     SAFE_DIVIDE(
-      SUM(IF(renewal_type = 'FIXED_TERM', committed_units, 0.0)),
-      NULLIF(SUM(committed_units), 0.0)
+      SUM(IF(cp.renewal_type = 'FIXED_TERM', cp.committed_units, 0.0)),
+      NULLIF(SUM(cp.committed_units), 0.0)
     ) AS fixed_term_order_share,
     SAFE_DIVIDE(
-      SUM(IF(renewal_type = 'AUTO_RENEW', committed_units, 0.0)),
-      NULLIF(SUM(committed_units), 0.0)
+      SUM(IF(cp.renewal_type = 'AUTO_RENEW', cp.committed_units, 0.0)),
+      NULLIF(SUM(cp.committed_units), 0.0)
     ) AS auto_renew_order_share
-  FROM `${CAPACITY_POOLS_RELATION}`
-  WHERE effective_to IS NULL
-  GROUP BY 1, 2
+  FROM active_hours AS h
+  INNER JOIN pool_rows AS cp
+    ON h.source_region = cp.source_region
+    AND cp.effective_from <= h.usage_hour
+    AND (cp.effective_to IS NULL OR h.usage_hour < cp.effective_to)
+  GROUP BY 1, 2, 3
 ),
 pool_funding AS (
   SELECT
     source_region,
+    usage_hour,
     pool_key,
     COALESCE(SUM(funded_gsus), 0.0) AS pool_total_funded_gsus
   FROM app_funding
-  GROUP BY 1, 2
+  GROUP BY 1, 2, 3
 ),
 lane_hourly AS (
   SELECT
-    TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
-    w.source_region,
-    w.apphub_application_id,
+    lr.usage_hour,
+    lr.source_region,
+    lr.apphub_application_id,
     COALESCE(af.cost_center, 'UNASSIGNED') AS cost_center,
     af.runtime_pool_id,
     COALESCE(af.pool_key, '__unpooled__') AS pool_key,
     COALESCE(af.funded_gsus, 0.0) AS funded_gsus,
-    CASE
-      WHEN w.finops_traffic_type IN ('production_inference', 'conflict_escalation') THEN 'prod'
-      WHEN w.finops_traffic_type IN ('agent_gym_eval', 'autorater_judge', 'shadow_eval') THEN 'eval'
-      WHEN w.finops_traffic_type = 'optimize' THEN 'optimize'
-      ELSE 'prod'
-    END AS traffic_lane,
-    SUM(IF(UPPER(w.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS pt_burndown_tokens,
-    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0) * COALESCE(af.app_pool_share, 1.0)) AS paygo_burndown_tokens,
-    IF(COUNTIF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(w.span_cost_usd, 0.0), 0.0) * COALESCE(af.app_pool_share, 1.0))) AS paygo_spillover_usd,
-    SUM(w.weighted_burndown_tokens * COALESCE(af.app_pool_share, 1.0)) AS total_weighted_burndown_tokens,
-    IF(COUNTIF(w.span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(w.span_cost_usd * COALESCE(af.app_pool_share, 1.0))) AS list_equivalent_cost_usd
-  FROM `agent_eval.v_trace_waterfall` AS w
-  LEFT JOIN app_funding AS af ON w.source_region = af.source_region AND w.apphub_application_id = af.apphub_application_id
-  WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
-  GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+    lr.traffic_lane,
+    lr.raw_pt_burndown_tokens * COALESCE(af.app_pool_share, 1.0) AS pt_burndown_tokens,
+    lr.raw_paygo_burndown_tokens * COALESCE(af.app_pool_share, 1.0) AS paygo_burndown_tokens,
+    IF(lr.unpriced_paygo_spans > 0, CAST(NULL AS FLOAT64), lr.raw_paygo_spillover_usd * COALESCE(af.app_pool_share, 1.0)) AS paygo_spillover_usd,
+    lr.raw_total_weighted_burndown_tokens * COALESCE(af.app_pool_share, 1.0) AS total_weighted_burndown_tokens,
+    IF(lr.unpriced_spans > 0, CAST(NULL AS FLOAT64), lr.raw_list_equivalent_cost_usd * COALESCE(af.app_pool_share, 1.0)) AS list_equivalent_cost_usd
+  FROM lane_raw AS lr
+  LEFT JOIN app_funding AS af
+    ON lr.source_region = af.source_region
+    AND lr.usage_hour = af.usage_hour
+    AND lr.apphub_application_id = af.apphub_application_id
 ),
 hourly_totals AS (
   SELECT
@@ -144,8 +219,8 @@ hourly_totals AS (
     COALESCE(po.fixed_term_order_share, 0.0) AS fixed_term_order_share,
     COALESCE(po.auto_renew_order_share, 0.0) AS auto_renew_order_share
   FROM lane_hourly AS lh
-  LEFT JOIN pool_funding AS pf ON lh.source_region = pf.source_region AND lh.pool_key = pf.pool_key
-  LEFT JOIN pool_orders AS po ON lh.source_region = po.source_region AND lh.runtime_pool_id = po.runtime_pool_id
+  LEFT JOIN pool_funding AS pf ON lh.source_region = pf.source_region AND lh.usage_hour = pf.usage_hour AND lh.pool_key = pf.pool_key
+  LEFT JOIN pool_orders AS po ON lh.source_region = po.source_region AND lh.usage_hour = po.usage_hour AND lh.runtime_pool_id = po.runtime_pool_id
 )
 SELECT
   source_region,
@@ -159,6 +234,7 @@ SELECT
   total_weighted_burndown_tokens,
   fixed_term_order_share,
   auto_renew_order_share,
+  -- Flag eval and optimize traffic consuming Provisioned Throughput during daytime hours (`specs/capacity.md`).
   (
     traffic_lane IN ('eval', 'optimize')
     AND pt_burndown_tokens > 0.0
@@ -264,7 +340,7 @@ SELECT
     COUNTIF(event_type = 'feedback.thumbs_up'),
     NULLIF(COUNTIF(event_type IN ('feedback.thumbs_up', 'feedback.thumbs_down')), 0)
   ) AS positive_feedback_rate,
-  ARRAY_AGG(feedback_reason IGNORE NULLS ORDER BY event_time DESC LIMIT 1)[SAFE_OFFSET(0)] AS latest_feedback_reason
+  ARRAY_AGG(feedback_reason IGNORE NULLS ORDER BY event_time DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS latest_feedback_reason
 FROM ${NUDGE_EVENTS_SOURCE}
 WHERE nudge_id IS NOT NULL
 GROUP BY 1, 2, 3;
@@ -273,10 +349,14 @@ CREATE OR REPLACE VIEW `agent_eval.v_live_slo_and_429_breaches` AS
 WITH active_wt AS (
   SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, sla_latency_ms
   FROM `${WORKLOAD_THRESHOLDS_RELATION}`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id ORDER BY updated_at DESC) = 1
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id
+    ORDER BY updated_at DESC, sla_latency_ms DESC, COALESCE(cost_center, '') DESC
+  ) = 1
 ),
 bucketed AS (
   SELECT
+    -- 300 s buckets match BigQuery's >= 5m detective monitoring floor; sub-minute shedding stays in the gateway (`ADR-032`).
     TIMESTAMP_SECONDS(300 * DIV(UNIX_SECONDS(w.start_time), 300)) AS window_5m_start,
     w.source_region,
     w.apphub_application_id,

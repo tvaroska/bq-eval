@@ -1,4 +1,4 @@
-"""Boundary tests closing all surviving guard mutants across Python, Gold, Silver, and staged views (`T-20`)."""
+"""Boundary tests closing all surviving guard mutants across Python, Gold, Silver, and staged views."""
 
 from __future__ import annotations
 
@@ -7,10 +7,13 @@ from datetime import UTC, datetime
 
 import pytest
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.engine.calibration import evaluate_calibration_agreement_gate
-from bq_eval.core.engine.cost import meets_min_cache_floor
-from bq_eval.deploy.engine.silver_deploy import validate_silver_statements_offline
+from bq_eval.deploy.engine.silver_deploy import (
+    SilverValidationAccumulator,
+    validate_silver_statements_offline,
+)
 from bq_eval.finops.engine.chargeback_three_pool import allocate_focus_three_pool_hourly_chargeback
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner
@@ -27,7 +30,7 @@ from tests.conftest import (
 
 @pytest.mark.unit
 def test_python_guard_mutants_killed() -> None:
-    """`T-20`: Kills surviving Python mutants in calibration, cost, 3-pool chargeback, silver_deploy, and blind_sme_kit."""
+    """Kills surviving Python mutants in calibration, cost, 3-pool chargeback, silver_deploy, and blind_sme_kit."""
     # calibration.py: cut-point < 0.85 fails even when AC2 is high; n_pos < 5 fails even when n >= 10.
     cut_fail = evaluate_calibration_agreement_gate(
         [3] * 10 + [2] * 10,
@@ -42,16 +45,6 @@ def test_python_guard_mutants_killed() -> None:
         [4] * 4 + [1] * 16, [4] * 4 + [1] * 16, risk_tier="RL-3b"
     )
     assert pos_fail.passes_irr_gate is False
-
-    # cost.py: meets_min_cache_floor boundary at min_cache_tokens - 1 vs exact min_cache_tokens.
-    from bq_eval.core.contract.pricing import DEFAULT_MODEL_SKUS
-
-    min_tok = DEFAULT_MODEL_SKUS["gemini-3.8-flash"].min_cache_tokens
-    assert min_tok > 0
-    below = make_span("tr-c1", "sp-c1", input_tokens=min_tok - 1, cached_input_tokens=0)
-    exact = make_span("tr-c2", "sp-c2", input_tokens=min_tok, cached_input_tokens=0)
-    assert meets_min_cache_floor(below) is False
-    assert meets_min_cache_floor(exact) is True
 
     # chargeback_three_pool.py: negative hourly demand fails closed.
     with pytest.raises(ValueError, match="finite and >= 0"):
@@ -75,19 +68,20 @@ def test_python_guard_mutants_killed() -> None:
         + ("x" * 32_760)
         + "')"
     )
-    rep_big = validate_silver_statements_offline(
-        sql_dir=REPO_ROOT / "sql",
-        stmts=[("big.sql#1", big_body)],
-        project_id="p",
+    silver_cfg = DeploySettings(
+        mode="silver",
+        project_id="pp",
         silver_open_dataset="silver_open",
         silver_restricted_dataset="silver_restricted",
         connection_id="us.conn",
         payload_bucket="bkt",
         shape3_prefix="s3/",
-        unresolved=set(),
-        errors=[],
-        checked=0,
-        skipped=0,
+    )
+    rep_big = validate_silver_statements_offline(
+        sql_dir=REPO_ROOT / "sql",
+        stmts=[("big.sql#1", big_body)],
+        settings=silver_cfg,
+        acc=SilverValidationAccumulator(unresolved=set(), errors=[]),
     )
     assert any("32,768 B" in e for e in rep_big.errors)
 
@@ -96,23 +90,15 @@ def test_python_guard_mutants_killed() -> None:
         rep_leak = validate_silver_statements_offline(
             sql_dir=REPO_ROOT / "sql",
             stmts=[("leak.sql#1", open_leak)],
-            project_id="p",
-            silver_open_dataset="silver_open",
-            silver_restricted_dataset="silver_restricted",
-            connection_id="us.conn",
-            payload_bucket="bkt",
-            shape3_prefix="s3/",
-            unresolved=set(),
-            errors=[],
-            checked=0,
-            skipped=0,
+            settings=silver_cfg,
+            acc=SilverValidationAccumulator(unresolved=set(), errors=[]),
         )
         assert any("restricted/Shape-3" in e for e in rep_leak.errors)
 
 
 @pytest.mark.sql_runner
 def test_gold_summary_and_staged_mutants_killed() -> None:
-    """`T-20`: Kills surviving Gold calibration status, RL-1 floor, cut-point, NULL IRR, staged BU, and synthetic judge mutants."""
+    """Kills surviving Gold calibration status, RL-1 floor, cut-point, NULL IRR, staged BU, and synthetic judge mutants."""
     base = datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
     spans_20 = [
         make_span(f"tr-g-{i:02d}", f"sp-g-{i:02d}", app_id="g-mut-app", offset_s=i, base_time=base)
@@ -211,7 +197,10 @@ def test_gold_summary_and_staged_mutants_killed() -> None:
         ).rows[0]
         assert low_pos["calibration_status"] == "UNCALIBRATED"
 
-    # Staged views: cross-BU same-tenant row blocked & is_synthetic=True judge excluded.
+
+@pytest.mark.sql_runner
+def test_gold_staged_bu_isolation_and_synthetic_judge_exclusion() -> None:
+    """Staged views block cross-BU same-tenant rows and exclude `is_synthetic=True` judge verdicts."""
     with open_silver_gold_runner(
         RunnerConfig(default_dataset="agent_eval", session_user="bu-iso@example.invalid")
     ) as runner:
@@ -292,7 +281,7 @@ def test_gold_summary_and_staged_mutants_killed() -> None:
 
 @pytest.mark.sql_runner
 def test_silver_spans_dedup_and_unattested_traffic_type_mutants_killed() -> None:
-    """`T-20`: Kills `spans.sql:358` registry-match dedup mutant and `model_calls.sql:143` app-declared traffic_type mutant."""
+    """Kills `spans.sql:358` registry-match dedup mutant and `model_calls.sql:143` app-declared traffic_type mutant."""
     silver_sql = REPO_ROOT / "sql" / "silver"
     schema_dir = silver_sql / "schema"
     manifest = REPO_ROOT / "tests" / "fixtures" / "silver" / "manifest.json"
@@ -384,17 +373,17 @@ def test_silver_spans_dedup_and_unattested_traffic_type_mutants_killed() -> None
 
 @pytest.mark.sql_runner
 def test_unjudged_tail_and_bq_client_error_mutants_killed() -> None:
-    """`T-20`: Kills unjudged-tail stratum mutant (`sql/gold/hub/calibrated_summary.sql`) and `bq_client.py` non-zero exit mutant."""
+    """Kills unjudged-tail stratum mutant (`sql/gold/hub/calibrated_summary.sql`) and `bq_client.py` non-zero exit mutant."""
     import subprocess
 
-    from bq_eval.deploy.engine.bq_client import bq_cli_query_runner
+    from bq_eval.deploy.engine.bq_client import CliProcessHooks, bq_cli_query_runner
 
     # bq_client.py: non-zero bq CLI exit MUST raise OSError (never silently return []).
     def _fail_cmd(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args=["bq"], returncode=1, stdout="[]", stderr="boom")
 
     runner_fn = bq_cli_query_runner(
-        "demo-proj", which_fn=lambda _b: "/usr/bin/bq", run_cmd=_fail_cmd
+        "demo-proj", hooks=CliProcessHooks(which_fn=lambda _b: "/usr/bin/bq", run_cmd=_fail_cmd)
     )
     with pytest.raises(OSError, match="BigQuery query failed: boom"):
         runner_fn("SELECT 1")

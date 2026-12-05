@@ -55,36 +55,7 @@ class ServingTrafficType(StrEnum):
     FLEX = "FLEX"
 
 
-_SERVING_TRAFFIC_ALIASES: dict[str, ServingTrafficType] = {
-    "PROVISIONED_THROUGHPUT": ServingTrafficType.PROVISIONED_THROUGHPUT,
-    "PROVISIONED": ServingTrafficType.PROVISIONED_THROUGHPUT,
-    "PT": ServingTrafficType.PROVISIONED_THROUGHPUT,
-    "DEDICATED": ServingTrafficType.PROVISIONED_THROUGHPUT,
-    "PRIORITY": ServingTrafficType.PRIORITY,
-    "PRIORITY_PAYGO": ServingTrafficType.PRIORITY,
-    "ON_DEMAND_PRIORITY": ServingTrafficType.PRIORITY,
-    "STANDARD": ServingTrafficType.STANDARD,
-    "STANDARD_PAYGO": ServingTrafficType.STANDARD,
-    "ON_DEMAND": ServingTrafficType.STANDARD,
-    "SHARED": ServingTrafficType.STANDARD,
-    "UNSPECIFIED": ServingTrafficType.STANDARD,
-    "FLEX": ServingTrafficType.FLEX,
-    "FLEX_PAYGO": ServingTrafficType.FLEX,
-    "ON_DEMAND_FLEX": ServingTrafficType.FLEX,
-    "BATCH": ServingTrafficType.FLEX,
-}
-
-
-def normalize_serving_traffic_type(raw_value: object) -> ServingTrafficType:
-    """Normalize Vertex / OpenTelemetry serving traffic strings to canonical `ServingTrafficType`."""
-    if isinstance(raw_value, ServingTrafficType):
-        return raw_value
-    if not isinstance(raw_value, str) or not raw_value.strip():
-        return ServingTrafficType.STANDARD
-    return _SERVING_TRAFFIC_ALIASES.get(raw_value.strip().upper(), ServingTrafficType.STANDARD)
-
-
-def resolve_application_id(
+def _resolve_application_id(
     gcp_apphub_application_id: str | None = None,
     attributes: Mapping[str, Any] | None = None,
 ) -> str:
@@ -122,7 +93,14 @@ def compute_weighted_burndown_tokens(  # noqa: PLR0913
     long_cached_weight: float = LONG_CONTEXT_CACHED_BURNDOWN_WEIGHT,
     long_output_weight: float = LONG_CONTEXT_OUTPUT_BURNDOWN_WEIGHT,
 ) -> float:
-    """Compute span-level weighted burndown tokens with `>200K` total-context cliff."""
+    """Compute span-level weighted burndown tokens with `>200K` total-context cliff.
+
+    Inputs: non-negative token counts, `token_semantics` (`'inclusive'` or `'otel'`), optional
+    long-context threshold, and per-token burndown weights.
+    Returns: weighted burndown token total as `float`.
+    Raises: `ValueError` if any token count is negative or cache tokens exceed `input_tokens`
+    under `'inclusive'` semantics.
+    """
     if (
         input_tokens < 0
         or cached_input_tokens < 0
@@ -225,14 +203,15 @@ class OTelGenAISpanRecord(BaseModel):
 
     @property
     def resolved_application_id(self) -> str:
-        """Return portable application ID via COALESCE precedence."""
-        return resolve_application_id(
+        """Return portable application ID from `gcp_apphub_application_id` or fallback span attributes."""
+        return _resolve_application_id(
             self.gcp_apphub_application_id,
             self.attributes,
         )
 
     @property
     def uncached_input_tokens(self) -> int:
+        """Return non-cached input tokens (`input_tokens` for `'otel'`, else `input_tokens` minus cache tokens, floored at 0)."""
         if self.token_semantics == "otel":  # noqa: S105
             return self.input_tokens
         return max(
@@ -245,7 +224,7 @@ class OTelGenAISpanRecord(BaseModel):
 
     @property
     def prompt_context_tokens(self) -> int:
-        """Total prompt context window (`uncached + cache_read + cache_write`) driving `>200K` cliffs."""
+        """Return total prompt context tokens (`uncached + cache_read + cache_write`) driving `>200K` cliffs."""
         return (
             self.uncached_input_tokens
             + self.cached_input_tokens

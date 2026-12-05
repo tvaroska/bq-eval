@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import (
     FORBIDDEN_HANDOFF_COLUMNS,
     HANDOFF_PROVENANCE_COLUMNS,
@@ -18,13 +19,12 @@ from bq_eval.core.contract.handoff import (
 from bq_eval.core.engine.handoff_schema import load_handoff_schemas
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.handoff_contract import (
-    parse_insert_statements,
+    _parse_insert_statements,
     validate_handoff_contracts,
 )
 from bq_eval.deploy.engine.handoff_transfer import (
     render_gcs_bridge_transfer_sql,
     render_same_location_transfer_sql,
-    transfer_projection_columns,
 )
 from tests.conftest import SQL_DIR
 
@@ -56,10 +56,13 @@ def test_handoff_contracts_match_ddl_staging_views_and_transfer_sql() -> None:
         spec.model_copy(update={"staging_gcs_uri": "gs://hub-bridge/handoff"}),
         sql_dir=SQL_DIR,
     )
-    projections = transfer_projection_columns(SQL_DIR)
+    schemas, _ = load_handoff_schemas(SQL_DIR)
+    projections = {tname: tuple(c.name for c in schemas[tname]) for tname in HANDOFF_SCHEMA_TABLES}
 
     for mode in ("regional-eval", "gold-hub", "gold"):
-        report, stmts = validate_bootstrap_offline(mode=mode, project_id="proj-check")
+        report, stmts = validate_bootstrap_offline(
+            DeploySettings(mode=mode, project_id="proj-check")
+        )
         assert report.passed, f"{mode}: {report.errors}"
         gold_stmts = [pair for pair in stmts if not pair[0].startswith("silver/")]
         total_cols, errs = validate_handoff_contracts(
@@ -69,13 +72,12 @@ def test_handoff_contracts_match_ddl_staging_views_and_transfer_sql() -> None:
             transfer_projections=projections,
         )
         assert errs == [], f"{mode}: {errs}"
-        assert total_cols == sum(len(v) for v in load_handoff_schemas(SQL_DIR)[0].values())
+        assert total_cols == sum(len(v) for v in schemas.values())
 
     # Verify rendered live transfer SQL INSERT statements match exact schemas too.
-    schemas, _ = load_handoff_schemas(SQL_DIR)
     for script in (same_sql, load_sql):
         parsed_inserts = {
-            tname: (tcols, scols) for tname, tcols, scols in parse_insert_statements(script)
+            tname: (tcols, scols) for tname, tcols, scols in _parse_insert_statements(script)
         }
         for tname in (*TRANSFERRED_HANDOFF_TABLES, "gold_handoff_batches"):
             expected = [c.name for c in schemas[tname]]
@@ -100,7 +102,7 @@ def _assert_ddl_insert_and_hub_guard_negatives(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     r_alter, _ = validate_bootstrap_offline(
-        mode="gold-hub", project_id="hub-proj", sql_dir=mut_alter
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_alter
     )
     assert not r_alter.passed
     assert any("ALTER TABLE" in err for err in r_alter.errors), r_alter.errors
@@ -119,7 +121,7 @@ def _assert_ddl_insert_and_hub_guard_negatives(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     r_colless, _ = validate_bootstrap_offline(
-        mode="regional-eval", project_id="reg-proj", sql_dir=mut_colless
+        DeploySettings(mode="regional-eval", project_id="reg-proj"), sql_dir=mut_colless
     )
     assert not r_colless.passed
     assert any("gold_handoff_outcome_traces" in err for err in r_colless.errors), r_colless.errors
@@ -132,7 +134,7 @@ def _assert_ddl_insert_and_hub_guard_negatives(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     r_unq, _ = validate_bootstrap_offline(
-        mode="gold-hub", project_id="hub-proj", sql_dir=mut_unquoted
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_unquoted
     )
     assert not r_unq.passed
     assert any("eval_results" in err for err in r_unq.errors), r_unq.errors
@@ -160,7 +162,7 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
     )
     schema_p.write_text(json.dumps(cols), encoding="utf-8")
     r_schema, _ = validate_bootstrap_offline(
-        mode="gold-hub", project_id="hub-proj", sql_dir=mut_schema
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_schema
     )
     assert not r_schema.passed
     assert any("gold_handoff_trace_eval" in err for err in r_schema.errors), r_schema.errors
@@ -175,7 +177,9 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
         ),
         encoding="utf-8",
     )
-    r_ddl, _ = validate_bootstrap_offline(mode="gold-hub", project_id="hub-proj", sql_dir=mut_ddl)
+    r_ddl, _ = validate_bootstrap_offline(
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_ddl
+    )
     assert not r_ddl.passed
     assert any("gold_handoff_outcomes" in err for err in r_ddl.errors), r_ddl.errors
 
@@ -196,7 +200,7 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
         encoding="utf-8",
     )
     r_ins, _ = validate_bootstrap_offline(
-        mode="regional-eval", project_id="reg-proj", sql_dir=mut_ins
+        DeploySettings(mode="regional-eval", project_id="reg-proj"), sql_dir=mut_ins
     )
     assert not r_ins.passed
     assert any("gold_handoff_outcome_traces" in err for err in r_ins.errors), r_ins.errors
@@ -211,14 +215,19 @@ def test_column_drift_on_any_side_fails_contract_validation(tmp_path: Path) -> N
         ),
         encoding="utf-8",
     )
-    r_view, _ = validate_bootstrap_offline(mode="gold-hub", project_id="hub-proj", sql_dir=mut_view)
+    r_view, _ = validate_bootstrap_offline(
+        DeploySettings(mode="gold-hub", project_id="hub-proj"), sql_dir=mut_view
+    )
     assert not r_view.passed
     assert any("v_eval_verdicts_text_free" in err for err in r_view.errors), r_view.errors
 
-    bad_proj = dict(transfer_projection_columns(SQL_DIR))
+    schemas_for_proj, _ = load_handoff_schemas(SQL_DIR)
+    bad_proj = {
+        tname: tuple(c.name for c in schemas_for_proj[tname]) for tname in HANDOFF_SCHEMA_TABLES
+    }
     bad_proj["gold_handoff_bq_query_jobs"] = (*bad_proj["gold_handoff_bq_query_jobs"], "extra_col")
     bad_proj["gold_handoff_batches"] = (*bad_proj["gold_handoff_batches"][:-1],)
-    _, stmts = validate_bootstrap_offline(mode="gold-hub", project_id="hub-proj")
+    _, stmts = validate_bootstrap_offline(DeploySettings(mode="gold-hub", project_id="hub-proj"))
     _, proj_errs = validate_handoff_contracts(
         SQL_DIR, stmts, require_staging_writers=False, transfer_projections=bad_proj
     )

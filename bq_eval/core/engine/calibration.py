@@ -64,12 +64,12 @@ def _normalize_risk_tier(risk_tier: str | None) -> str:
     return _CANONICAL_RISK_TIERS.get(compact, "RL-1")
 
 
-def required_ac2_for_risk_tier(risk_tier: str | None) -> float:
+def _required_ac2_for_risk_tier(risk_tier: str | None) -> float:
     """Return tiered AC2 agreement threshold (`0.85` RL-1/2 or unknown, `0.80` RL-3*, `0.75` RL-4/5)."""
     return RISK_TIER_AC2_THRESHOLDS[_normalize_risk_tier(risk_tier)]
 
 
-def required_min_samples_for_risk_tier(risk_tier: str | None) -> int:
+def _required_min_samples_for_risk_tier(risk_tier: str | None) -> int:
     """Return minimum judged / paired SME label floor (`100` for `RL-1` or unknown, `10` otherwise)."""
     if _normalize_risk_tier(risk_tier) == "RL-1":
         return MIN_RL1_CALIBRATED_SAMPLES
@@ -115,7 +115,7 @@ def _validate_rg_inputs(
     confusion: ConfusionMatrix,
     risk_tier: str | None = None,
 ) -> None:
-    min_samples = required_min_samples_for_risk_tier(risk_tier)
+    min_samples = _required_min_samples_for_risk_tier(risk_tier)
     if sample_size < min_samples:
         raise ValueError(
             f"sample_size ({sample_size}) must be >= {min_samples} for Rogan-Gladen calibration."
@@ -137,17 +137,26 @@ def _validate_rg_inputs(
         )
 
 
-def rogan_gladen_wilson_ci(  # noqa: PLR0913
+@dataclass(frozen=True)
+class _StratifiedCiContext:
+    stratified_var_p_obs: float | None = None
+    kish_eff_n: float | None = None
+    risk_tier: str | None = None
+
+
+def _rogan_gladen_wilson_ci(
     observed_pass_rate: float,
     sample_size: int,
     confusion: ConfusionMatrix,
     z_value: float = 1.959963984540054,
     *,
-    stratified_var_p_obs: float | None = None,
-    kish_eff_n: float | None = None,
-    risk_tier: str | None = None,
+    ctx: _StratifiedCiContext | None = None,
 ) -> tuple[float, float]:
     """Compute Lang & Reiczigel (2014) Eq. (6), (7), (16), (17) Rogan-Gladen CI (boundary-safe)."""
+    eff_ctx = ctx or _StratifiedCiContext()
+    stratified_var_p_obs = eff_ctx.stratified_var_p_obs
+    kish_eff_n = eff_ctx.kish_eff_n
+    risk_tier = eff_ctx.risk_tier
     _validate_rg_inputs(
         observed_pass_rate,
         sample_size,
@@ -241,14 +250,16 @@ def rogan_gladen_calibrate(  # noqa: PLR0913
     theta_rg = min(1.0, max(0.0, (observed_pass_rate + tnr - 1.0) / j_stat))
 
     if ci_method == "wilson_plugin":
-        ci_lower, ci_upper = rogan_gladen_wilson_ci(
+        ci_lower, ci_upper = _rogan_gladen_wilson_ci(
             observed_pass_rate=observed_pass_rate,
             sample_size=sample_size,
             confusion=confusion,
             z_value=z_value,
-            stratified_var_p_obs=stratified_var_p_obs,
-            kish_eff_n=kish_eff_n,
-            risk_tier=risk_tier,
+            ctx=_StratifiedCiContext(
+                stratified_var_p_obs=stratified_var_p_obs,
+                kish_eff_n=kish_eff_n,
+                risk_tier=risk_tier,
+            ),
         )
     else:
         if stratified_var_p_obs is not None:
@@ -502,7 +513,7 @@ def evaluate_calibration_agreement_gate(  # noqa: PLR0913
             rater_a_ordinal_scores, rater_b_ordinal_scores, categories=categories
         )
 
-    tier_ac2 = required_ac2_for_risk_tier(risk_tier)
+    tier_ac2 = _required_ac2_for_risk_tier(risk_tier)
     if irr_threshold is not None:
         if not math.isfinite(irr_threshold) or irr_threshold > 1.0 or irr_threshold < tier_ac2:
             raise ValueError(
@@ -512,7 +523,7 @@ def evaluate_calibration_agreement_gate(  # noqa: PLR0913
         eff_ac2 = irr_threshold
     else:
         eff_ac2 = tier_ac2
-    min_pairs = required_min_samples_for_risk_tier(risk_tier)
+    min_pairs = _required_min_samples_for_risk_tier(risk_tier)
     n_pos = sum(1 for s in human_ordinal_scores if s >= passing_score)
     n_neg = len(human_ordinal_scores) - n_pos
     passes = (

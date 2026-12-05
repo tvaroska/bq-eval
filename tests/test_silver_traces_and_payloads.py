@@ -1,4 +1,4 @@
-"""Silver M18-8 (`traces`, `traces_open`) and M18-9 (`trace_payloads`) verification tests."""
+"""Silver (`traces`, `traces_open`) and (`trace_payloads`) verification tests."""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ def test_traces_rows() -> None:
     """`traces` and `traces_open` enforce root rule, completeness, precedence, skills, and counts."""
     with _setup_runner() as runner:
         # Inject synthetic edge-case traces covering W3C trace_state, platform vs root user_id
-        # conflict (ADR-034 / S-17), unregistered skill, multi-outcome, missing non-server parent,
+        # conflict (ADR-034), unregistered skill, multi-outcome, missing non-server parent,
         # exceeds_read_margin, and multi-user-turn trace.
         runner.load_rows(
             "obs_traces._AllSpans",

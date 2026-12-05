@@ -7,7 +7,6 @@ from datetime import datetime
 from pathlib import Path
 
 from bq_eval.core.contract.handoff import (
-    HANDOFF_SCHEMA_TABLES,
     TRANSFERRED_HANDOFF_TABLES,
     HandoffColumnSpec,
     HandoffTransferReceipt,
@@ -46,15 +45,6 @@ def _load_validated_schemas(sql_dir: Path | None) -> dict[str, tuple[HandoffColu
     if errs:
         raise ValueError(f"Invalid Gold hand-off schemas: {'; '.join(errs)}")
     return schemas
-
-
-def transfer_projection_columns(sql_dir: Path | None = None) -> dict[str, tuple[str, ...]]:
-    """Return exact ordered column lists projected by the Hub Transfer Port for every table."""
-    schemas = _load_validated_schemas(sql_dir)
-    return {
-        table_name: tuple(col.name for col in schemas[table_name])
-        for table_name in HANDOFF_SCHEMA_TABLES
-    }
 
 
 def render_same_location_transfer_sql(
@@ -231,7 +221,8 @@ def execute_bigquery_handoff_transfer(
             norm.source_project, labels={"step": "handoff-export"}
         )
         wm_sql = (
-            f"SELECT MAX(watermark_to_time) AS watermark_to_time "  # noqa: S608
+            "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', MAX(watermark_to_time), 'UTC') "  # noqa: S608
+            "AS watermark_to_time "
             f"FROM `{norm.hub_project}.{norm.hub_handoff_dataset}.gold_handoff_batches` "
             f"WHERE source_region = '{norm.source_region}'"
         )

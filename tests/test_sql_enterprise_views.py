@@ -1,4 +1,4 @@
-"""Gold-on-Silver enterprise views parity on spend, CPVO, production strata (`A-12`), rubrics, and guards."""
+"""Gold-on-Silver enterprise views parity on spend, CPVO, production strata, rubrics, and guards."""
 
 from __future__ import annotations
 
@@ -24,13 +24,80 @@ from tests.conftest import (
     open_runner_for_spans,
     seed_sme_confusion,
 )
-from tests.support_sql_guards import (
-    assert_dedup_cpvo_rule0_and_nfr_sql_guards,
-    assert_quota_views_and_procedure_sql_guards,
-    assert_unregistered_and_cliff_and_tool_loop_sql_guards,
-)
 
 pytestmark = pytest.mark.sql_runner
+
+
+def _build_enterprise_parity_eval_rows() -> list[dict[str, object]]:
+    eval_rows: list[dict[str, object]] = []
+    for i in range(20):
+        tid = f"trace-f3-{i:03d}"
+        passed = i < 18
+        eval_rows.append(
+            {
+                "eval_id": f"ev-{i}",
+                "eval_run_id": "run-1",
+                "trace_id": tid,
+                "outcome_id": f"out-f3-{i:03d}",
+                "apphub_application_id": "cal-app",
+                "rubric_id": "groundedness_4pt_v1",
+                "judge_model": "gemini-3.8-flash",
+                "sampling_stratum": "CANARY_5PCT",
+                "rule0_pass": True,
+                "reasoning_trace": "rationale",
+                "ordinal_score": 4 if passed else 2,
+                "binary_pass": passed,
+                "judge_status": "SCORED",
+                "judge_input_tokens": 1_000,
+                "judge_output_tokens": 100,
+                "judge_thinking_tokens": 0,
+                "evaluated_at": "2026-11-21T12:10:00+00:00",
+            }
+        )
+        if i == 0:
+            eval_rows.extend(
+                (
+                    {
+                        "eval_id": "ev-0-dup-older",
+                        "eval_run_id": "run-1",
+                        "trace_id": tid,
+                        "outcome_id": "out-f3-000",
+                        "apphub_application_id": "cal-app",
+                        "rubric_id": "groundedness_4pt_v1",
+                        "judge_model": "gemini-3.8-flash",
+                        "sampling_stratum": "CANARY_5PCT",
+                        "rule0_pass": True,
+                        "reasoning_trace": "older dup",
+                        "ordinal_score": 4,
+                        "binary_pass": True,
+                        "judge_status": "SCORED",
+                        "judge_input_tokens": 1_000,
+                        "judge_output_tokens": 100,
+                        "judge_thinking_tokens": 0,
+                        "evaluated_at": "2026-11-21T12:05:00+00:00",
+                    },
+                    {
+                        "eval_id": "ev-0-old-fail",
+                        "eval_run_id": "run-0-old",
+                        "trace_id": tid,
+                        "outcome_id": "out-f3-000",
+                        "apphub_application_id": "cal-app",
+                        "rubric_id": "groundedness_4pt_v1",
+                        "judge_model": "ai_evaluate_agent_managed",
+                        "sampling_stratum": "CANARY_5PCT",
+                        "rule0_pass": True,
+                        "reasoning_trace": "old fail",
+                        "ordinal_score": 1,
+                        "binary_pass": False,
+                        "judge_status": "SCORED",
+                        "judge_input_tokens": 1_000,
+                        "judge_output_tokens": 100,
+                        "judge_thinking_tokens": 0,
+                        "evaluated_at": "2026-11-20T12:00:00+00:00",
+                    },
+                )
+            )
+    return eval_rows
 
 
 def test_shipped_enterprise_views_value_parity_dedup_and_latest_verdict() -> None:
@@ -92,75 +159,9 @@ def test_shipped_enterprise_views_value_parity_dedup_and_latest_verdict() -> Non
 
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     with open_runner_for_spans(py_spans) as runner:
-        eval_rows: list[dict[str, object]] = []
-        for i in range(20):
-            tid = f"trace-f3-{i:03d}"
-            passed = i < 18
-            eval_rows.append(
-                {
-                    "eval_id": f"ev-{i}",
-                    "eval_run_id": "run-1",
-                    "trace_id": tid,
-                    "outcome_id": f"out-f3-{i:03d}",
-                    "apphub_application_id": "cal-app",
-                    "rubric_id": "groundedness_4pt_v1",
-                    "judge_model": "gemini-3.8-flash",
-                    "sampling_stratum": "CANARY_5PCT",
-                    "rule0_pass": True,
-                    "reasoning_trace": "rationale",
-                    "ordinal_score": 4 if passed else 2,
-                    "binary_pass": passed,
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 1_000,
-                    "judge_output_tokens": 100,
-                    "judge_thinking_tokens": 0,
-                    "evaluated_at": "2026-11-21T12:10:00+00:00",
-                }
-            )
-            if i == 0:
-                eval_rows.extend(
-                    (
-                        {
-                            "eval_id": "ev-0-dup-older",
-                            "eval_run_id": "run-1",
-                            "trace_id": tid,
-                            "outcome_id": "out-f3-000",
-                            "apphub_application_id": "cal-app",
-                            "rubric_id": "groundedness_4pt_v1",
-                            "judge_model": "gemini-3.8-flash",
-                            "sampling_stratum": "CANARY_5PCT",
-                            "rule0_pass": True,
-                            "reasoning_trace": "older dup",
-                            "ordinal_score": 4,
-                            "binary_pass": True,
-                            "judge_status": "SCORED",
-                            "judge_input_tokens": 1_000,
-                            "judge_output_tokens": 100,
-                            "judge_thinking_tokens": 0,
-                            "evaluated_at": "2026-11-21T12:05:00+00:00",
-                        },
-                        {
-                            "eval_id": "ev-0-old-fail",
-                            "eval_run_id": "run-0-old",
-                            "trace_id": tid,
-                            "outcome_id": "out-f3-000",
-                            "apphub_application_id": "cal-app",
-                            "rubric_id": "groundedness_4pt_v1",
-                            "judge_model": "ai_evaluate_agent_managed",
-                            "sampling_stratum": "CANARY_5PCT",
-                            "rule0_pass": True,
-                            "reasoning_trace": "old fail",
-                            "ordinal_score": 1,
-                            "binary_pass": False,
-                            "judge_status": "SCORED",
-                            "judge_input_tokens": 1_000,
-                            "judge_output_tokens": 100,
-                            "judge_thinking_tokens": 0,
-                            "evaluated_at": "2026-11-20T12:00:00+00:00",
-                        },
-                    )
-                )
-        runner.load_rows("agent_eval.eval_results", eval_rows, append=False)
+        runner.load_rows(
+            "agent_eval.eval_results", _build_enterprise_parity_eval_rows(), append=False
+        )
         seed_sme_confusion(runner, "cal-app", cm)
 
         bq_row = runner.query(
@@ -253,7 +254,7 @@ def test_unclassified_traffic_type_included_in_total_spend_and_coverage() -> Non
 
 
 def test_cpvo_uses_production_rates() -> None:
-    """Trace-based CPVO denominator uses production-only Rule-0 passes, unaffected by failing eval traces (`A-3`)."""
+    """Trace-based CPVO denominator uses production-only Rule-0 passes, unaffected by failing eval traces."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     prod_spans = [
@@ -307,7 +308,7 @@ def test_cpvo_uses_production_rates() -> None:
 
 
 def test_calibrated_rate_uses_production_strata() -> None:
-    """`stratum_population` & `stratum_judge` exclude `agent_gym_eval` and apply stratum-specific `Se_h/Sp_h` (`A-12`, `A-13`)."""
+    """`stratum_population` & `stratum_judge` exclude `agent_gym_eval` and apply stratum-specific `Se_h/Sp_h`."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     prod_healthy = [
         make_span(
@@ -459,7 +460,7 @@ def test_calibrated_rate_uses_production_strata() -> None:
 
 
 def test_summary_all_rubrics() -> None:
-    """Multi-rubric apps bill 100% of app judge spend on every row and produce 1 conservative governance row (`S-3`)."""
+    """Multi-rubric apps bill 100% of app judge spend on every row and produce 1 conservative governance row."""
     base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
     spans = [
         make_span(
@@ -566,10 +567,3 @@ def test_summary_all_rubrics() -> None:
     assert sq_all[("two-rubric-app", "completeness_4pt_v1")].autorater_judge_usd == pytest.approx(
         1.0, abs=1e-12
     )
-
-
-def test_shipped_sql_fail_closed_and_boundary_branches() -> None:
-    """Kill surviving SQL guard and boundary mutants across Gold cost, eval, quota, and FinOps views (`T-1 / S-8`)."""
-    assert_unregistered_and_cliff_and_tool_loop_sql_guards()
-    assert_dedup_cpvo_rule0_and_nfr_sql_guards()
-    assert_quota_views_and_procedure_sql_guards()

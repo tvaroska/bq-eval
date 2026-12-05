@@ -10,7 +10,8 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from bq_eval.core.contract.otel import FinOpsTrafficType
+from bq_eval.core.contract.deploy_settings import DeploySettings
+from bq_eval.core.contract.otel import FinOpsTrafficType, OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.engine.sql_render import render_sql
 from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
@@ -213,9 +214,11 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
     assert wf_sql.count("CLUSTER BY event_type, outcome_id, trace_id, action_id;") == 3
 
     parq_report, parq_stmts = validate_bootstrap_offline(
-        mode="silver",
-        project_id="cold-proj-01",
-        shape3_format="PARQUET",
+        DeploySettings(
+            mode="silver",
+            project_id="cold-proj-01",
+            shape3_format="PARQUET",
+        )
     )
     assert parq_report.passed, parq_report.errors
     s3_parq = next(stmt for label, stmt in parq_stmts if label == "silver/shape3.sql#1")
@@ -224,9 +227,11 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
     assert "max_staleness = INTERVAL 30 MINUTE" in s3_parq
 
     ice_report, ice_stmts = validate_bootstrap_offline(
-        mode="silver",
-        project_id="cold-proj-01",
-        shape3_format="ICEBERG",
+        DeploySettings(
+            mode="silver",
+            project_id="cold-proj-01",
+            shape3_format="ICEBERG",
+        )
     )
     assert ice_report.passed, ice_report.errors
     s3_ice = next(stmt for label, stmt in ice_stmts if label == "silver/shape3.sql#1")
@@ -256,40 +261,8 @@ def test_gold_oom_pricing_dedup_clustering_and_shape3_options() -> None:
         assert ev_view.rows == ev_tvf.rows and len(ev_tvf.rows) == 1
 
 
-@pytest.mark.sql_runner
-def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
-    """Open staged tables carry zero JSON columns; restricted 2-hop staging prevents UC4 cross-tenant leaks."""
-    open_sql = (GOLD_DIR / "regional" / "staging_open_sources.sql").read_text(encoding="utf-8")
-    for table_name in ("gold_staged_open_waterfall", "gold_staged_open_kpi"):
-        m = re.search(
-            rf"CREATE TABLE IF NOT EXISTS `agent_eval\.{table_name}`\s*\((.*?)\)\s*PARTITION BY",
-            open_sql,
-            re.DOTALL,
-        )
-        assert m is not None, f"Missing staged open table {table_name}"
-        assert not re.search(r"\bJSON\b", m.group(1)), f"{table_name} must stay zero-JSON"
-
-    routine_auth = build_silver_routine_authorizations(
-        project_id="proj-x",
-        gold_dataset_id="agent_eval",
-    )
-    # Zero Gold routines may ever be authorized on `silver_internal`; `requests` reads platform logs, not shared `obs_logs`.
-    silver_int_entries = routine_auth.get("silver_internal", ())
-    assert not any(ds == "agent_eval" for _, ds, _ in silver_int_entries)
-    assert ("proj-x", "silver_open", "requests") in silver_int_entries
-    assert ("proj-x", "silver_open", "requests") not in routine_auth.get("obs_logs", ())
-
-    view_auth = build_gold_view_authorizations(project_id="proj-x")
-    for target_ds in ("agent_eval_internal", "silver_internal"):
-        vnames = {tbl for _, _, tbl in view_auth[target_ds]}
-        assert vnames == {
-            "v_staged_trace_eval",
-            "v_staged_outcomes",
-            "v_staged_outcome_traces",
-        }
-
-    # Execute 2-hop entitlement isolation on staged trace + outcome tables across two tenants in same BU.
-    staged_traces = [
+def _staged_tenant_isolation_rows() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    staged_traces: list[dict[str, object]] = [
         {
             "trace_id": "tr-acme-1",
             "apphub_application_id": "wealth-advisor-uc9",
@@ -373,7 +346,7 @@ def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
             "staged_at": "2026-11-25T10:05:00+00:00",
         },
     ]
-    staged_outcomes = [
+    staged_outcomes: list[dict[str, object]] = [
         {
             "outcome_id": "out-acme-1",
             "apphub_application_id": "wealth-advisor-uc9",
@@ -401,6 +374,42 @@ def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
             "staged_at": "2026-11-25T10:05:00+00:00",
         },
     ]
+    return staged_traces, staged_outcomes
+
+
+@pytest.mark.sql_runner
+def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
+    """Open staged tables carry zero JSON columns; restricted 2-hop staging prevents UC4 cross-tenant leaks."""
+    open_sql = (GOLD_DIR / "regional" / "staging_open_sources.sql").read_text(encoding="utf-8")
+    for table_name in ("gold_staged_open_waterfall", "gold_staged_open_kpi"):
+        m = re.search(
+            rf"CREATE TABLE IF NOT EXISTS `agent_eval\.{table_name}`\s*\((.*?)\)\s*PARTITION BY",
+            open_sql,
+            re.DOTALL,
+        )
+        assert m is not None, f"Missing staged open table {table_name}"
+        assert not re.search(r"\bJSON\b", m.group(1)), f"{table_name} must stay zero-JSON"
+
+    routine_auth = build_silver_routine_authorizations(
+        DeploySettings(project_id="proj-x"),
+        gold_dataset_id="agent_eval",
+    )
+    # Zero Gold routines may ever be authorized on `silver_internal`; `requests` reads platform logs, not shared `obs_logs`.
+    silver_int_entries = routine_auth.get("silver_internal", ())
+    assert not any(ds == "agent_eval" for _, ds, _ in silver_int_entries)
+    assert ("proj-x", "silver_open", "requests") in silver_int_entries
+    assert ("proj-x", "silver_open", "requests") not in routine_auth.get("obs_logs", ())
+
+    view_auth = build_gold_view_authorizations(DeploySettings(project_id="proj-x"))
+    for target_ds in ("agent_eval_internal", "silver_internal"):
+        vnames = {tbl for _, _, tbl in view_auth[target_ds]}
+        assert vnames == {
+            "v_staged_trace_eval",
+            "v_staged_outcomes",
+            "v_staged_outcome_traces",
+        }
+
+    staged_traces, staged_outcomes = _staged_tenant_isolation_rows()
 
     with open_silver_gold_runner(
         RunnerConfig(
@@ -509,11 +518,63 @@ def test_repo_root_reference_keeps_summary_under_cap() -> None:
     assert (REPO_ROOT / "sql" / "gold" / "regional" / "eval_gates.sql").stat().st_size <= 35_000
 
 
-@pytest.mark.sql_runner
-def test_staged_matches_live() -> None:
-    """`S-30`: `v_staged_agent_eval_and_finops_summary` matches live `v_agent_eval_and_finops_summary` & isolates multi-tenant outcomes."""
-    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
-    spans = [
+_STAGED_TRACE_COPY_COLS = (
+    "trace_id",
+    "apphub_application_id",
+    "business_unit",
+    "effective_risk_tier",
+    "risk_tier",
+    "outcome_id",
+    "outcome_owner",
+    "conversation_id",
+    "previous_interaction_id",
+    "trace_start_time",
+    "trace_end_time",
+    "trace_latency_ms",
+    "span_count",
+    "model_call_count",
+    "tool_call_count",
+    "tool_error_count",
+    "http_429_count",
+    "content_missing_call_count",
+    "platform_guardrail_blocks",
+    "rule0_pass",
+    "is_loop_or_error_tail",
+    "is_healthy_slow_tail",
+    "primary_traffic_type",
+    "weighted_burndown_tokens",
+    "production_inference_usd",
+    "conflict_escalation_usd",
+    "agent_gym_eval_usd",
+    "span_autorater_judge_usd",
+    "optimize_usd",
+    "unclassified_usd",
+    "unpriced_spans",
+    "trace_span_cost_usd",
+    "sampling_mode",
+    "sampling_probability",
+    "scaled_trace_weight",
+    "cache_hit_ratio",
+)
+
+
+def _staged_rows_from_live_eval(live_te: object) -> list[dict[str, object]]:
+    return [
+        {
+            **{k: r[k] for k in _STAGED_TRACE_COPY_COLS},
+            "tenant_id": "tenant-a",
+            "has_trace_payload": False,
+            "empty_prior_history": True,
+            "payload_read_incomplete": False,
+            "prior_turn_matched": True,
+            "staged_at": "2026-11-25T10:06:00+00:00",
+        }
+        for r in live_te  # type: ignore[attr-defined]
+    ]
+
+
+def _staged_matches_live_spans(base: datetime) -> list[OTelGenAISpanRecord]:
+    return [
         *[
             make_span(
                 f"tr-st-prod-{i:02d}",
@@ -548,7 +609,13 @@ def test_staged_matches_live() -> None:
             for i in range(20)
         ],
     ]
-    with open_runner_for_spans(spans) as runner:
+
+
+@pytest.mark.sql_runner
+def test_staged_matches_live() -> None:
+    """`v_staged_agent_eval_and_finops_summary` matches live `v_agent_eval_and_finops_summary` & isolates multi-tenant outcomes."""
+    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    with open_runner_for_spans(_staged_matches_live_spans(base)) as runner:
         runner.load_rows(
             "silver_internal.unit_entitlements",
             [
@@ -599,59 +666,11 @@ def test_staged_matches_live() -> None:
         )
 
         live_te = runner.query("SELECT * FROM `agent_eval.v_trace_sql_evaluation`").rows
-        staged_rows = [
-            {
-                **{
-                    k: r[k]
-                    for k in (
-                        "trace_id",
-                        "apphub_application_id",
-                        "business_unit",
-                        "effective_risk_tier",
-                        "risk_tier",
-                        "outcome_id",
-                        "outcome_owner",
-                        "conversation_id",
-                        "previous_interaction_id",
-                        "trace_start_time",
-                        "trace_end_time",
-                        "trace_latency_ms",
-                        "span_count",
-                        "model_call_count",
-                        "tool_call_count",
-                        "tool_error_count",
-                        "http_429_count",
-                        "content_missing_call_count",
-                        "platform_guardrail_blocks",
-                        "rule0_pass",
-                        "is_loop_or_error_tail",
-                        "is_healthy_slow_tail",
-                        "primary_traffic_type",
-                        "weighted_burndown_tokens",
-                        "production_inference_usd",
-                        "conflict_escalation_usd",
-                        "agent_gym_eval_usd",
-                        "span_autorater_judge_usd",
-                        "optimize_usd",
-                        "unclassified_usd",
-                        "unpriced_spans",
-                        "trace_span_cost_usd",
-                        "sampling_mode",
-                        "sampling_probability",
-                        "scaled_trace_weight",
-                        "cache_hit_ratio",
-                    )
-                },
-                "tenant_id": "tenant-a",
-                "has_trace_payload": False,
-                "empty_prior_history": True,
-                "payload_read_incomplete": False,
-                "prior_turn_matched": True,
-                "staged_at": "2026-11-25T10:06:00+00:00",
-            }
-            for r in live_te
-        ]
-        runner.load_rows("agent_eval_internal.gold_staged_trace_eval", staged_rows, append=False)
+        runner.load_rows(
+            "agent_eval_internal.gold_staged_trace_eval",
+            _staged_rows_from_live_eval(live_te),
+            append=False,
+        )
         runner.load_rows(
             "agent_eval_internal.gold_staged_outcomes",
             [

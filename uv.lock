@@ -100,27 +100,35 @@ version = "0.7.0rc1"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },
-    { name = "sqlglot" },
 ]
 
 [package.optional-dependencies]
+demo = [
+    { name = "sqlglot" },
+]
 dev = [
     { name = "ast-grep-cli" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "sqlglot" },
+]
+runner = [
+    { name = "sqlglot" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "ast-grep-cli", marker = "extra == 'dev'", specifier = ">=0.35" },
+    { name = "bq-eval", extras = ["demo", "runner"], marker = "extra == 'dev'" },
+    { name = "bq-eval", extras = ["runner"], marker = "extra == 'demo'" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11.0" },
     { name = "pydantic", specifier = ">=2.7.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
-    { name = "sqlglot", specifier = ">=25.0.0" },
+    { name = "sqlglot", marker = "extra == 'runner'", specifier = ">=25.0.0" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["runner", "demo", "dev"]
 
 [[package]]
 name = "colorama"

@@ -36,6 +36,20 @@ HANDOFF_SCHEMA_TABLES: tuple[str, ...] = (
     "gold_handoff_batches",
 )
 
+# Authoritative writer split rendered into `gold_hub_transfer.sql.tpl`: five tables written by
+# `refresh_gold_restricted_staging` and the other thirteen by `refresh_gold_open_staging`.
+RESTRICTED_HANDOFF_TABLES: tuple[str, ...] = (
+    "gold_handoff_trace_eval",
+    "gold_handoff_outcomes",
+    "gold_handoff_outcome_traces",
+    "gold_handoff_tombstones",
+    "gold_handoff_staging_runs",
+)
+
+OPEN_HANDOFF_TABLES: tuple[str, ...] = tuple(
+    t for t in TRANSFERRED_HANDOFF_TABLES if t not in RESTRICTED_HANDOFF_TABLES
+)
+
 HANDOFF_PROVENANCE_COLUMNS: tuple[str, ...] = (
     "source_region",
     "window_from_time",

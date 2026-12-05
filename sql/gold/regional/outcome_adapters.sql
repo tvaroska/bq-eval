@@ -28,13 +28,17 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
   WITH ro AS (
     SELECT *
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(from_time, to_time)
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY outcome_id ORDER BY is_closed DESC, close_time DESC) = 1
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY outcome_id
+      ORDER BY is_closed DESC, close_time DESC, open_time DESC, COALESCE(outcome_status, '') DESC
+    ) = 1
   ),
   te AS (
     SELECT trace_id, apphub_application_id, business_unit, source_mode, rule0_pass
     FROM `agent_eval.gold_trace_sql_evaluation`(from_time, to_time)
   ),
   ols AS (
+    -- Split M:N linked incident spend evenly across linked outcomes by default (`specs/gold.md`).
     SELECT
       primary_outcome_id,
       linked_outcome_id,
@@ -45,7 +49,10 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
     -- Pick the newest threshold row per app so multiple versions never multiply outcome spans or costs.
     SELECT apphub_application_id, storage_usd_per_outcome, is_external_counterparty
     FROM `agent_eval.workload_thresholds`
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY apphub_application_id ORDER BY updated_at DESC) = 1
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY apphub_application_id
+      ORDER BY updated_at DESC, COALESCE(storage_usd_per_outcome, -1.0) DESC, IF(COALESCE(is_external_counterparty, FALSE), 1, 0) DESC, sla_latency_ms DESC
+    ) = 1
   ),
   wft AS (
     SELECT
@@ -303,7 +310,10 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_traces`(
       trace_id,
       MAX(t_bu) OVER (PARTITION BY trace_id) AS business_unit,
       start_time,
-      ROW_NUMBER() OVER (PARTITION BY trace_id, span_id ORDER BY prio ASC) AS span_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY trace_id, span_id
+        ORDER BY prio ASC, start_time ASC, COALESCE(raw_oid, '') ASC
+      ) AS span_rn
     FROM raw_spans
   ),
   all_raw AS (

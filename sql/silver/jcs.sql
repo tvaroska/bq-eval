@@ -180,6 +180,7 @@ CREATE OR REPLACE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_sha256`
 RETURNS STRING
 AS (
   CASE
+    -- 65,532 B ceiling stops oversized JSON from exhausting BigQuery slots and aligns with the OTLP 65,533 B drop limit (`specs/silver.md`).
     WHEN raw_json IS NULL OR BYTE_LENGTH(raw_json) > 65532 THEN CAST(NULL AS STRING)
     ELSE TO_HEX(SHA256(`${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_canonicalize`(raw_json)))
   END
@@ -192,6 +193,7 @@ CREATE OR REPLACE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_tool_ar
 RETURNS STRING
 AS (
   CASE
+    -- 65,532 B ceiling stops oversized JSON from exhausting BigQuery slots and aligns with the OTLP 65,533 B drop limit (`specs/silver.md`).
     WHEN tool_name IS NULL OR raw_args IS NULL OR BYTE_LENGTH(raw_args) > 65532 THEN CAST(NULL AS STRING)
     ELSE TO_HEX(SHA256(`${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.jcs_tool_args_canonicalize`(tool_name, raw_args)))
   END

@@ -8,12 +8,12 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlparse
 
-from bq_eval.demo.contract.results import ShowcaseRunArtifacts
-from bq_eval.demo.pipeline import CorpusChoice, format_demo_json, run_showcase_pipeline
-from bq_eval.demo.render.renderer import render_html_scorecard, workbench_csp_header
+if TYPE_CHECKING:
+    from bq_eval.demo.contract.results import ShowcaseRunArtifacts
+    from bq_eval.demo.pipeline import CorpusChoice
 
 _VALID_CORPORA: frozenset[str] = frozenset({"m2-live", "golden-4app", "retail-2app"})
 
@@ -28,7 +28,7 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-class WorkbenchHTTPServer(ThreadingHTTPServer):
+class _WorkbenchHTTPServer(ThreadingHTTPServer):
     """Threaded loopback HTTP server carrying cached corpus/scenario configuration."""
 
     allow_reuse_address = True
@@ -40,6 +40,9 @@ class WorkbenchHTTPServer(ThreadingHTTPServer):
         default_corpus: CorpusChoice = "m2-live",
         scenario_file: Path | None = None,
     ) -> None:
+        from bq_eval.demo.pipeline import run_showcase_pipeline
+        from bq_eval.demo.render.renderer import workbench_csp_header
+
         self.default_corpus: CorpusChoice = default_corpus
         self.scenario_file: Path | None = scenario_file
         self.csp_header: str = workbench_csp_header()
@@ -52,6 +55,8 @@ class WorkbenchHTTPServer(ThreadingHTTPServer):
 
     def get_artifacts(self, corpus: CorpusChoice) -> ShowcaseRunArtifacts:
         """Return cached showcase artifacts for built-in corpora or an unchanged scenario file."""
+        from bq_eval.demo.pipeline import run_showcase_pipeline
+
         with self._cache_lock:
             if self.scenario_file is not None:
                 mtime_ns = self.scenario_file.stat().st_mtime_ns
@@ -79,7 +84,7 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
         content_type: str,
         body: bytes,
     ) -> None:
-        srv = cast(WorkbenchHTTPServer, self.server)
+        srv = cast(_WorkbenchHTTPServer, self.server)
         self.send_response(status.value)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -91,18 +96,18 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _resolve_corpus(self, query_string: str) -> CorpusChoice:
-        srv = cast(WorkbenchHTTPServer, self.server)
+        srv = cast(_WorkbenchHTTPServer, self.server)
         params = parse_qs(query_string, keep_blank_values=False)
         requested = params.get("corpus", [srv.default_corpus])[0]
         if requested not in _VALID_CORPORA:
             raise ValueError(
                 f"Unsupported corpus '{requested}'. Expected one of {sorted(_VALID_CORPORA)}."
             )
-        return cast(CorpusChoice, requested)
+        return cast("CorpusChoice", requested)
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
-        srv = cast(WorkbenchHTTPServer, self.server)
+        srv = cast(_WorkbenchHTTPServer, self.server)
 
         if parsed.path == "/healthz":
             payload = json.dumps({"status": "ok", "service": "bq-eval-workbench"}).encode("utf-8")
@@ -110,6 +115,8 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path in {"/", "/index.html"}:
+            from bq_eval.demo.render.renderer import render_html_scorecard
+
             try:
                 corpus = self._resolve_corpus(parsed.query)
                 artifacts = srv.get_artifacts(corpus)
@@ -128,6 +135,8 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/v1/demo":
+            from bq_eval.demo.pipeline import format_demo_json
+
             try:
                 corpus = self._resolve_corpus(parsed.query)
                 artifacts = srv.get_artifacts(corpus)
@@ -156,8 +165,8 @@ def create_workbench_server(
     corpus: CorpusChoice = "m2-live",
     scenario_file: Path | None = None,
     allow_non_loopback: bool = False,
-) -> WorkbenchHTTPServer:
-    """Create a bound `WorkbenchHTTPServer` instance without blocking the caller."""
+) -> _WorkbenchHTTPServer:
+    """Create a bound workbench HTTP server without blocking the caller."""
     if not _is_loopback_host(host) and not allow_non_loopback:
         raise ValueError(
             f"Refusing to bind non-loopback host {host!r} without allow_non_loopback=True "
@@ -165,7 +174,7 @@ def create_workbench_server(
         )
     if isinstance(port, bool) or not (0 <= port <= 65535):
         raise ValueError(f"port must be in [0, 65535], got {port}.")
-    return WorkbenchHTTPServer(
+    return _WorkbenchHTTPServer(
         (host, port),
         default_corpus=corpus,
         scenario_file=scenario_file,

@@ -10,21 +10,21 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_l
       trace_id, span_id, response_id, outcome_id, conversation_id, action_id, nudge_id,
       control_id, control_layer, control_action, action_args, approved_expires_at,
       user_id, tenant_id, actor_id, payload_json
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_sor`
+    FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_SOR_DATASET}.workflow_events_sor`
     WHERE event_time >= from_time AND event_time < to_time
     UNION ALL
     SELECT 'platform' AS source_class, event_id, event_time, event_type, source_system,
       trace_id, span_id, response_id, outcome_id, conversation_id, action_id, nudge_id,
       control_id, control_layer, control_action, action_args, approved_expires_at,
       user_id, tenant_id, actor_id, payload_json
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_platform`
+    FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_PLATFORM_DATASET}.workflow_events_platform`
     WHERE event_time >= from_time AND event_time < to_time
     UNION ALL
     SELECT 'application' AS source_class, event_id, event_time, event_type, source_system,
       trace_id, span_id, response_id, outcome_id, conversation_id, action_id, nudge_id,
       control_id, control_layer, control_action, action_args, approved_expires_at,
       user_id, tenant_id, actor_id, payload_json
-    FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.workflow_events_app`
+    FROM `${PROJECT_ID}.${WORKFLOW_EVENTS_APP_DATASET}.workflow_events_app`
     WHERE event_time >= from_time AND event_time < to_time
   ),
   ranked AS (

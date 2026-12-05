@@ -59,7 +59,10 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
       COALESCE(ra.att_cw1h_tokens, 0) AS cache_write_1h_tokens,
       COALESCE(ra.att_output_tokens, mc.output_tokens, 0) AS output_tokens,
       COALESCE(ra.att_thinking_tokens, mc.reasoning_tokens, 0) AS thinking_tokens,
-      ROW_NUMBER() OVER (PARTITION BY mc.trace_id, mc.span_id ORDER BY COALESCE(ra.attempt_index, 1) ASC, COALESCE(ra.request_time, mc.start_time) ASC) AS att_seq
+      ROW_NUMBER() OVER (
+        PARTITION BY mc.trace_id, mc.span_id
+        ORDER BY COALESCE(ra.attempt_index, 1) ASC, COALESCE(ra.request_time, mc.start_time) ASC, COALESCE(ra.client_request_id, '') ASC, COALESCE(ra.response_model, '') ASC
+      ) AS att_seq
     FROM mc
     LEFT JOIN req_attempts AS ra
       ON mc.client_request_id IS NOT NULL AND mc.client_request_id = ra.client_request_id AND mc.span_id = ra.span_id
@@ -80,7 +83,10 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
       m.burndown_long_cached_weight AS m_blc, m.burndown_long_output_weight AS m_blo,
       m.priority_paygo_multiplier AS m_pm, m.flex_paygo_multiplier AS m_fm,
       m.min_cache_tokens AS m_mct,
-      ROW_NUMBER() OVER (PARTITION BY jc.trace_id, jc.span_id, jc.att_seq ORDER BY m.effective_start DESC, m.effective_end ASC) AS cat_rn
+      ROW_NUMBER() OVER (
+        PARTITION BY jc.trace_id, jc.span_id, jc.att_seq
+        ORDER BY m.effective_start DESC, m.effective_end ASC, m.input_usd_per_1m ASC
+      ) AS cat_rn
     FROM call_attempts AS jc
     LEFT JOIN `agent_eval.model_pricing_catalog` AS m
       ON jc.norm_model_name = m.model_name AND jc.start_time >= m.effective_start AND jc.start_time < m.effective_end
@@ -95,6 +101,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
       (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) AS has_sku_match,
       (COALESCE(c.m_mct, d.min_cache_tokens, 0) <= 0 OR c.prompt_context_tokens >= COALESCE(c.m_mct, d.min_cache_tokens, 0)) AS att_meets_floor,
       (IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens)) AS att_is_cliff,
+      -- Fallback provider burndown multipliers (`specs/capacity.md`): 1x/0.1x/4x at <= 200K total context; 2x/0.2x/7.5x above the cliff.
       CASE
         WHEN IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) THEN
           (COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) * c.uncached_input_tokens)
@@ -113,6 +120,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
         WHEN NOT c.has_usage OR NOT (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) THEN CAST(NULL AS FLOAT64)
         WHEN c.prompt_context_tokens = 0 AND c.output_tokens = 0 AND c.thinking_tokens = 0 THEN 0.0
         ELSE
+          -- Priority PayGo spillover defaults to 1.8x base rate (`specs/gold.md`).
           (CASE UPPER(COALESCE(c.att_serving_tier, 'STANDARD'))
             WHEN 'PRIORITY' THEN COALESCE(c.m_pm, d.priority_paygo_multiplier, 1.8)
             WHEN 'FLEX' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)

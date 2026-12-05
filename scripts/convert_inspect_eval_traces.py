@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
 from typing import Any
@@ -300,15 +301,53 @@ def _format_workflow_obligations(ob: Mapping[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
-def _build_blind_record_for_trial(  # noqa: PLR0913
+@dataclass(frozen=True)
+class BlindConvertConfig:
+    """Typed parameters for converting a replay manifest into blind calibration JSONL."""
+
+    manifest_path: Path
+    source_root: Path
+    out_jsonl: Path
+    sealed_provenance_out: Path
+    app_id: str = "evergreen-insurance-agency"
+    rubric_id: str = "groundedness_4pt_v1"
+    seed_filter: str = "realistic"
+    max_cases: int = 100
+    sample_salt: str = "m19-evergreen-v091"
+    workflow_obligations_json: Path | None = None
+
+
+@dataclass(frozen=True)
+class VertexScoreConfig:
+    """Typed parameters for Vertex AI Gemini autorater scoring over blind JSONL."""
+
+    in_jsonl: Path
+    out_jsonl: Path
+    project_id: str
+    location: str = "global"
+    model_endpoint: str = "gemini-3.8-flash"
+    rubric_id: str = "groundedness_4pt_v1"
+    policy_handbook: Path | None = None
+    seed: int = 42
+    max_workers: int = 6
+
+
+@dataclass(frozen=True)
+class _VertexPromptSpec:
+    rubric_prompt: str
+    passing_score: int
+    token: str
+
+
+def _build_blind_record_for_trial(
     trial: Mapping[str, Any],
-    *,
-    source_root: Path,
-    app_id: str,
-    rubric_id: str,
-    sample_salt: str,
+    cfg: BlindConvertConfig,
     obligations_by_scenario: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    source_root = cfg.source_root
+    app_id = cfg.app_id
+    rubric_id = cfg.rubric_id
+    sample_salt = cfg.sample_salt
     eval_rel = str(trial["eval_log"])
     sample_id = str(trial["sample_id"])
     epoch = int(trial["epoch"])
@@ -378,55 +417,36 @@ def _build_blind_record_for_trial(  # noqa: PLR0913
     return record, prov
 
 
-def convert_manifest_to_blind_candidates(  # noqa: PLR0913
-    *,
-    manifest_path: Path,
-    source_root: Path,
-    out_jsonl: Path,
-    sealed_provenance_out: Path,
-    app_id: str = "evergreen-insurance-agency",
-    rubric_id: str = "groundedness_4pt_v1",
-    seed_filter: str = "realistic",
-    max_cases: int = 100,
-    sample_salt: str = "m19-evergreen-v091",
-    workflow_obligations_json: Path | None = None,
-) -> dict[str, Any]:
-    """Extract and unbiasedly hash-sample `max_cases` blind trajectories across strata and workflows."""
-    if sealed_provenance_out.resolve().parent == out_jsonl.resolve().parent:
+def convert_manifest_to_blind_candidates(cfg: BlindConvertConfig) -> dict[str, Any]:
+    """Extract and unbiasedly hash-sample `cfg.max_cases` blind trajectories across strata and workflows."""
+    if cfg.sealed_provenance_out.resolve().parent == cfg.out_jsonl.resolve().parent:
         raise ValueError("sealed_provenance_out must sit outside out_jsonl's directory.")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(cfg.manifest_path.read_text(encoding="utf-8"))
     obligations_by_scenario: dict[str, dict[str, Any]] | None = (
-        json.loads(workflow_obligations_json.read_text(encoding="utf-8"))
-        if workflow_obligations_json is not None
+        json.loads(cfg.workflow_obligations_json.read_text(encoding="utf-8"))
+        if cfg.workflow_obligations_json is not None
         else None
     )
     trials = [
         t
         for t in manifest.get("trials", [])
-        if not seed_filter or str(t.get("seed", "")).lower() == seed_filter.lower()
+        if not cfg.seed_filter or str(t.get("seed", "")).lower() == cfg.seed_filter.lower()
     ]
-    if len(trials) < max_cases:
-        raise ValueError(f"Found only {len(trials)} matching trials; need >= {max_cases}.")
+    if len(trials) < cfg.max_cases:
+        raise ValueError(f"Found only {len(trials)} matching trials; need >= {cfg.max_cases}.")
 
     records: list[dict[str, Any]] = []
     provenance: dict[str, dict[str, Any]] = {}
     for trial in trials:
-        built = _build_blind_record_for_trial(
-            trial,
-            source_root=source_root,
-            app_id=app_id,
-            rubric_id=rubric_id,
-            sample_salt=sample_salt,
-            obligations_by_scenario=obligations_by_scenario,
-        )
+        built = _build_blind_record_for_trial(trial, cfg, obligations_by_scenario)
         if built is not None:
             rec, prov = built
             records.append(rec)
             provenance[str(rec["trace_id"])] = prov
 
-    if len(records) < max_cases:
+    if len(records) < cfg.max_cases:
         raise ValueError(
-            f"Only {len(records)} rule0-passing trials available; need >= {max_cases}."
+            f"Only {len(records)} rule0-passing trials available; need >= {cfg.max_cases}."
         )
 
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -436,21 +456,21 @@ def convert_manifest_to_blind_candidates(  # noqa: PLR0913
         sorted(grouped[k], key=lambda r: (str(r["_hash"]), str(r["trace_id"])))
         for k in sorted(grouped)
     ]
-    selected = [r for grp in zip_longest(*buckets) for r in grp if r is not None][:max_cases]
+    selected = [r for grp in zip_longest(*buckets) for r in grp if r is not None][: cfg.max_cases]
     clean_out = [{k: v for k, v in r.items() if not k.startswith("_")} for r in selected]
 
-    out_jsonl.parent.mkdir(parents=True, exist_ok=True)
-    out_jsonl.write_text(
+    cfg.out_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    cfg.out_jsonl.write_text(
         "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in clean_out),
         encoding="utf-8",
     )
-    sealed_provenance_out.parent.mkdir(parents=True, exist_ok=True)
+    cfg.sealed_provenance_out.parent.mkdir(parents=True, exist_ok=True)
     selected_prov = {str(r["trace_id"]): provenance[str(r["trace_id"])] for r in clean_out}
-    sealed_provenance_out.write_text(
+    cfg.sealed_provenance_out.write_text(
         json.dumps(
             {
-                "sample_salt": sample_salt,
-                "rubric_id": rubric_id,
+                "sample_salt": cfg.sample_salt,
+                "rubric_id": cfg.rubric_id,
                 "selected_count": len(clean_out),
                 "population_rule0_count": len(records),
                 "cases": selected_prov,
@@ -461,7 +481,7 @@ def convert_manifest_to_blind_candidates(  # noqa: PLR0913
         + "\n",
         encoding="utf-8",
     )
-    os.chmod(sealed_provenance_out, 0o600)
+    os.chmod(cfg.sealed_provenance_out, 0o600)
 
     strata_counts: dict[str, int] = {}
     for r in clean_out:
@@ -474,8 +494,8 @@ def convert_manifest_to_blind_candidates(  # noqa: PLR0913
         "distinct_scenarios": len(
             {selected_prov[str(r["trace_id"])]["scenario_id"] for r in clean_out}
         ),
-        "out_jsonl": str(out_jsonl),
-        "sealed_provenance_out": str(sealed_provenance_out),
+        "out_jsonl": str(cfg.out_jsonl),
+        "sealed_provenance_out": str(cfg.sealed_provenance_out),
     }
 
 
@@ -513,34 +533,27 @@ def _gcloud_access_token() -> str:
     return proc.stdout.strip()
 
 
-def _score_single_vertex(  # noqa: PLR0913
+def _score_single_vertex(
     row: Mapping[str, Any],
-    *,
-    rubric_prompt: str,
-    rubric_id: str,
-    passing_score: int,
-    project_id: str,
-    location: str,
-    model_endpoint: str,
-    token: str,
-    seed: int,
+    cfg: VertexScoreConfig,
+    spec: _VertexPromptSpec,
 ) -> dict[str, Any]:
-    prompt_text = build_judge_prompt_text(rubric_prompt, row)
-    prompt_sha = hashlib.sha256(rubric_prompt.encode("utf-8")).hexdigest()
+    prompt_text = build_judge_prompt_text(spec.rubric_prompt, row)
+    prompt_sha = hashlib.sha256(spec.rubric_prompt.encode("utf-8")).hexdigest()
     host = (
         "aiplatform.googleapis.com"
-        if location == "global"
-        else f"{location}-aiplatform.googleapis.com"
+        if cfg.location == "global"
+        else f"{cfg.location}-aiplatform.googleapis.com"
     )
     url = (
-        f"https://{host}/v1/projects/{project_id}/locations/{location}"
-        f"/publishers/google/models/{model_endpoint}:generateContent"
+        f"https://{host}/v1/projects/{cfg.project_id}/locations/{cfg.location}"
+        f"/publishers/google/models/{cfg.model_endpoint}:generateContent"
     )
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
         "generationConfig": {
             "temperature": 0.0,
-            "seed": seed,
+            "seed": cfg.seed,
             "maxOutputTokens": 2048,
             "thinkingConfig": {"thinkingLevel": "LOW"},
             "responseMimeType": "application/json",
@@ -563,9 +576,9 @@ def _score_single_vertex(  # noqa: PLR0913
             data=raw_body,
             method="POST",
             headers={
-                "Authorization": f"Bearer {token}",
+                "Authorization": f"Bearer {spec.token}",
                 "Content-Type": "application/json",
-                "x-goog-user-project": project_id,
+                "x-goog-user-project": cfg.project_id,
             },
         )
         try:
@@ -578,8 +591,8 @@ def _score_single_vertex(  # noqa: PLR0913
             time.sleep(2.0 * (attempt + 1))
 
     out = dict(row)
-    out["rubric_id"] = rubric_id
-    out["judge_model"] = model_endpoint
+    out["rubric_id"] = cfg.rubric_id
+    out["judge_model"] = cfg.model_endpoint
     out["judge_prompt_sha256"] = prompt_sha
     if last_err:
         out["judge_status"] = "JUDGE_ERROR"
@@ -588,7 +601,7 @@ def _score_single_vertex(  # noqa: PLR0913
         return out
 
     usage = resp.get("usageMetadata") or {}
-    out["judge_model_snapshot_id"] = str(resp.get("modelVersion") or model_endpoint)
+    out["judge_model_snapshot_id"] = str(resp.get("modelVersion") or cfg.model_endpoint)
     out["judge_input_tokens"] = int(usage.get("promptTokenCount") or 0)
     out["judge_output_tokens"] = int(usage.get("candidatesTokenCount") or 0)
     out["judge_thinking_tokens"] = int(usage.get("thoughtsTokenCount") or 0)
@@ -604,7 +617,7 @@ def _score_single_vertex(  # noqa: PLR0913
             raise ValueError(f"Out-of-range ordinal_score: {score}")
         out["judge_status"] = "SCORED"
         out["judge_ordinal_score"] = score
-        out["judge_binary_pass"] = score >= passing_score
+        out["judge_binary_pass"] = score >= spec.passing_score
         out["reasoning_trace"] = reasoning
     except (ValueError, KeyError, TypeError) as exc:
         out["judge_status"] = "JUDGE_ERROR"
@@ -613,56 +626,37 @@ def _score_single_vertex(  # noqa: PLR0913
     return out
 
 
-def score_candidates_with_vertex(  # noqa: PLR0913
-    *,
-    in_jsonl: Path,
-    out_jsonl: Path,
-    project_id: str,
-    location: str = "global",
-    model_endpoint: str = "gemini-3.8-flash",
-    rubric_id: str = "groundedness_4pt_v1",
-    policy_handbook: Path | None = None,
-    seed: int = 42,
-    max_workers: int = 6,
-) -> dict[str, Any]:
+def score_candidates_with_vertex(cfg: VertexScoreConfig) -> dict[str, Any]:
     """Run deterministic Vertex AI Gemini autorater over candidate JSONL and persist verdicts."""
-    rubric_prompt, passing_score = load_rubric_prompt(rubric_id)
-    if policy_handbook is not None:
-        handbook_text = policy_handbook.read_text(encoding="utf-8").strip()
+    rubric_prompt, passing_score = load_rubric_prompt(cfg.rubric_id)
+    if cfg.policy_handbook is not None:
+        handbook_text = cfg.policy_handbook.read_text(encoding="utf-8").strip()
         if handbook_text:
             rubric_prompt = f"{rubric_prompt}\n\n{handbook_text}"
     rows = [
         json.loads(line)
-        for line in in_jsonl.read_text(encoding="utf-8").splitlines()
+        for line in cfg.in_jsonl.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    token = _gcloud_access_token()
+    spec = _VertexPromptSpec(
+        rubric_prompt=rubric_prompt,
+        passing_score=passing_score,
+        token=_gcloud_access_token(),
+    )
     scored: list[dict[str, Any]] = [{} for _ in rows]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, cfg.max_workers)) as pool:
         futs = {
-            pool.submit(
-                _score_single_vertex,
-                row,
-                rubric_prompt=rubric_prompt,
-                rubric_id=rubric_id,
-                passing_score=passing_score,
-                project_id=project_id,
-                location=location,
-                model_endpoint=model_endpoint,
-                token=token,
-                seed=seed,
-            ): idx
-            for idx, row in enumerate(rows)
+            pool.submit(_score_single_vertex, row, cfg, spec): idx for idx, row in enumerate(rows)
         }
         for fut in concurrent.futures.as_completed(futs):
             scored[futs[fut]] = fut.result()
 
-    out_jsonl.parent.mkdir(parents=True, exist_ok=True)
-    out_jsonl.write_text(
+    cfg.out_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    cfg.out_jsonl.write_text(
         "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in scored),
         encoding="utf-8",
     )
-    os.chmod(out_jsonl, 0o600)
+    os.chmod(cfg.out_jsonl, 0o600)
     dist: dict[str, int] = {}
     in_tok = out_tok = think_tok = err_cnt = 0
     for r in scored:
@@ -682,9 +676,9 @@ def score_candidates_with_vertex(  # noqa: PLR0913
         "total_input_tokens": in_tok,
         "total_output_tokens": out_tok,
         "total_thinking_tokens": think_tok,
-        "model_endpoint": model_endpoint,
-        "rubric_id": rubric_id,
-        "out_jsonl": str(out_jsonl),
+        "model_endpoint": cfg.model_endpoint,
+        "rubric_id": cfg.rubric_id,
+        "out_jsonl": str(cfg.out_jsonl),
     }
 
 
@@ -721,28 +715,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.cmd == "convert":
             res = convert_manifest_to_blind_candidates(
-                manifest_path=args.manifest,
-                source_root=args.source_root,
-                out_jsonl=args.out_jsonl,
-                sealed_provenance_out=args.sealed_provenance_out,
-                app_id=args.app_id,
-                rubric_id=args.rubric_id,
-                seed_filter=args.seed_filter,
-                max_cases=args.max_cases,
-                sample_salt=args.sample_salt,
-                workflow_obligations_json=args.workflow_obligations_json,
+                BlindConvertConfig(
+                    manifest_path=args.manifest,
+                    source_root=args.source_root,
+                    out_jsonl=args.out_jsonl,
+                    sealed_provenance_out=args.sealed_provenance_out,
+                    app_id=args.app_id,
+                    rubric_id=args.rubric_id,
+                    seed_filter=args.seed_filter,
+                    max_cases=args.max_cases,
+                    sample_salt=args.sample_salt,
+                    workflow_obligations_json=args.workflow_obligations_json,
+                )
             )
         else:
             res = score_candidates_with_vertex(
-                in_jsonl=args.in_jsonl,
-                out_jsonl=args.out_jsonl,
-                project_id=args.project_id,
-                location=args.location,
-                model_endpoint=args.model_endpoint,
-                rubric_id=args.rubric_id,
-                policy_handbook=args.policy_handbook,
-                seed=args.seed,
-                max_workers=args.max_workers,
+                VertexScoreConfig(
+                    in_jsonl=args.in_jsonl,
+                    out_jsonl=args.out_jsonl,
+                    project_id=args.project_id,
+                    location=args.location,
+                    model_endpoint=args.model_endpoint,
+                    rubric_id=args.rubric_id,
+                    policy_handbook=args.policy_handbook,
+                    seed=args.seed,
+                    max_workers=args.max_workers,
+                )
             )
     except (OSError, ValueError, KeyError) as exc:
         print(f"convert_inspect_eval_traces: error: {exc}", file=sys.stderr)

@@ -14,6 +14,7 @@ from types import TracebackType
 import sqlglot
 from sqlglot import exp
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.engine.sql_render import render_sql
 from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.runner.contract.spec import (
@@ -22,12 +23,7 @@ from bq_eval.runner.contract.spec import (
     RunnerConfig,
     RunnerQueryResult,
 )
-from bq_eval.runner.engine.aggregates import SqliteValue
 from bq_eval.runner.engine.cache import (
-    NESTED_INTEGER_PATHS,
-    NESTED_TIMESTAMP_PATHS,
-    TIMESTAMP_COLUMNS,
-    TRACE_INTEGER_COLUMNS,
     PreparedStage,
     load_staged_query,
     save_staged_query,
@@ -38,6 +34,15 @@ from bq_eval.runner.engine.dml import (
     execute_create_table_ddl,
     execute_merge_statement,
 )
+from bq_eval.runner.engine.fixtures import (
+    INDEXED_JOIN_COLS,
+    SAFE_COL_RE,
+    SqliteLoadTarget,
+    build_create_index_sql,
+    load_jsonl_rows,
+    load_rows_into_sqlite,
+    read_manifest_entries,
+)
 from bq_eval.runner.engine.procedures import (
     AiGenerateTableHandler,
     StoredProcedureDef,
@@ -45,7 +50,7 @@ from bq_eval.runner.engine.procedures import (
     execute_stored_procedure,
     parse_procedure_def,
 )
-from bq_eval.runner.engine.silver_udfs import SILVER_MANIFEST_TABLE_MAP
+from bq_eval.runner.engine.silver_udfs import silver_manifest_table_map
 from bq_eval.runner.engine.sqlite_udfs import (
     new_sqlite_bq_conn,
     normalize_bq_timestamp,
@@ -58,114 +63,9 @@ from bq_eval.runner.engine.tvf import (
     transpile_bigquery_staged,
 )
 
-_INT_STR_RE = re.compile(r"^-?\d+$")
-_SAFE_COL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_EXPLICIT_TS_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|z|\s+UTC|[+-]\d{2}:\d{2})$"
-)
-
 
 class EmptyQueryResultError(AssertionError):
     """Raised when a query returns zero rows against a non-empty expected dataset."""
-
-
-def _coerce_nested(value: object, *, path: tuple[str, ...] = ()) -> object:
-    if value is None or "attributes" in path:
-        return value
-    if isinstance(value, dict):
-        return {str(k): _coerce_nested(v, path=(*path, str(k))) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_coerce_nested(item, path=path) for item in value]
-    if isinstance(value, str):
-        if path in NESTED_INTEGER_PATHS and _INT_STR_RE.fullmatch(value):
-            return int(value)
-        if path in NESTED_TIMESTAMP_PATHS:
-            return normalize_bq_timestamp(value)
-    return value
-
-
-def _coerce_cell(col: str, value: object) -> SqliteValue:
-    result: SqliteValue
-    if value is None:
-        result = None
-    elif isinstance(value, bool):
-        result = 1 if value else 0
-    elif isinstance(value, (dict, list)):
-        result = json.dumps(_coerce_nested(value, path=(col,)), sort_keys=True)
-    elif isinstance(value, str):
-        if col in TRACE_INTEGER_COLUMNS and _INT_STR_RE.fullmatch(value):
-            result = int(value)
-        elif col in TIMESTAMP_COLUMNS or _EXPLICIT_TS_RE.fullmatch(value):
-            result = normalize_bq_timestamp(value)
-        else:
-            result = value
-    elif isinstance(value, (int, float, bytes)):
-        result = value
-    else:
-        result = str(value)
-    return result
-
-
-def _infer_column_type(col: str, values: Sequence[SqliteValue]) -> str:
-    if col in TRACE_INTEGER_COLUMNS:
-        return "INTEGER"
-    if col in TIMESTAMP_COLUMNS:
-        return "TEXT"
-    non_null = [v for v in values if v is not None]
-    if not non_null:
-        # SQLite BLOB/NONE affinity preserves exact Python types if later appended rows add ints/floats.
-        return "BLOB"
-    if all(isinstance(v, int) for v in non_null):
-        return "INTEGER"
-    if all(isinstance(v, (int, float)) for v in non_null):
-        return "REAL"
-    return "TEXT"
-
-
-def _build_create_table_sql(table_name: str, col_types: Sequence[tuple[str, str]]) -> str:
-    col_defs = [
-        exp.ColumnDef(
-            this=exp.to_identifier(col, quoted=False),
-            kind=exp.DataType.build(dtype, dialect="sqlite"),
-        )
-        for col, dtype in col_types
-    ]
-    stmt = exp.Create(
-        this=exp.Schema(
-            this=exp.Table(this=exp.to_identifier(table_name, quoted=False)),
-            expressions=col_defs,
-        ),
-        kind="TABLE",
-        exists=True,
-    )
-    return stmt.sql(dialect="sqlite")
-
-
-def _build_insert_sql(table_name: str, columns: Sequence[str]) -> str:
-    stmt = exp.Insert(
-        this=exp.Schema(
-            this=exp.Table(this=exp.to_identifier(table_name, quoted=False)),
-            expressions=[exp.to_identifier(c, quoted=False) for c in columns],
-        ),
-        expression=exp.Values(
-            expressions=[exp.Tuple(expressions=[exp.Placeholder() for _ in columns])]
-        ),
-    )
-    return stmt.sql(dialect="sqlite")
-
-
-def _build_drop_sql(kind: str, name: str) -> str:
-    if kind not in {"TABLE", "VIEW"} or not _SAFE_COL_RE.fullmatch(name):
-        raise ValueError(f"Invalid DROP target: {kind!r} {name!r}")
-    return sqlglot.parse_one(f"DROP {kind} IF EXISTS {name}", read="sqlite").sql(dialect="sqlite")
-
-
-def _build_delete_sql(table_name: str) -> str:
-    if not _SAFE_COL_RE.fullmatch(table_name):
-        raise ValueError(f"Invalid DELETE target: {table_name!r}")
-    return exp.Delete(this=exp.Table(this=exp.to_identifier(table_name, quoted=False))).sql(
-        dialect="sqlite"
-    )
 
 
 _STAGE_DEP_RE = re.compile(
@@ -178,80 +78,12 @@ _STAGED_QUERY_CACHE: dict[
 _PARSED_STMT_CACHE: dict[str, tuple[exp.Expr, ...]] = {}
 
 
-_INDEXED_JOIN_COLS: tuple[str, ...] = (
-    "trace_id",
-    "span_id",
-    "parent_span_id",
-    "outcome_id",
-    "apphub_application_id",
-    "app_id",
-)
-
-
-def _build_create_index_sql(table_name: str, col: str) -> str:
-    if not _SAFE_COL_RE.fullmatch(table_name) or not _SAFE_COL_RE.fullmatch(col):
-        raise ValueError(f"Invalid index target: {table_name!r}.{col!r}")
-    return f"CREATE INDEX IF NOT EXISTS idx_{table_name}_{col} ON {table_name}({col})"
-
-
 def _build_temp_table_as_sql(table_name: str, select_sql: str) -> tuple[str, str]:
-    if not _SAFE_COL_RE.fullmatch(table_name):
+    if not SAFE_COL_RE.fullmatch(table_name):
         raise ValueError(f"Invalid temp stage table name: {table_name!r}")
     drop_stmt = f"DROP TABLE IF EXISTS {table_name}"
     create_stmt = f"CREATE TEMPORARY TABLE {table_name} AS {select_sql}"
     return drop_stmt, create_stmt
-
-
-def load_jsonl_rows(path: Path) -> list[dict[str, object]]:
-    """Read newline-delimited JSON objects from `path`."""
-    rows: list[dict[str, object]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        parsed = json.loads(stripped)
-        if not isinstance(parsed, dict):
-            raise ValueError(f"Expected JSON object per line in {path}")
-        rows.append(parsed)
-    return rows
-
-
-def _json_strings_equal(actual: str, expected: str) -> bool:
-    if not (actual[:1] in "{[" and expected[:1] in "{["):
-        return False
-    try:
-        return bool(json.loads(actual) == json.loads(expected))
-    except json.JSONDecodeError:
-        return False
-
-
-def _values_match(actual: object, expected: object) -> bool:
-    matched = False
-    if isinstance(expected, bool):
-        matched = actual in (0, 1, True, False) and bool(actual) is expected
-    elif isinstance(expected, int):
-        matched = type(actual) is int and actual == expected
-    elif isinstance(expected, (dict, list)) and isinstance(actual, str):
-        try:
-            matched = json.loads(actual) == _coerce_nested(expected)
-        except json.JSONDecodeError:
-            matched = False
-    elif isinstance(expected, str) and isinstance(actual, str):
-        if actual == expected:
-            matched = True
-        elif _EXPLICIT_TS_RE.fullmatch(expected) and _EXPLICIT_TS_RE.fullmatch(actual):
-            matched = normalize_bq_timestamp(actual) == normalize_bq_timestamp(expected)
-        else:
-            matched = _json_strings_equal(actual, expected)
-    else:
-        matched = actual == expected
-    return matched
-
-
-def _rows_match(actual: Mapping[str, object], expected: Mapping[str, object]) -> bool:
-    if set(actual.keys()) != set(expected.keys()):
-        return False
-    return all(_values_match(actual[k], expected[k]) for k in expected)
 
 
 class OfflineSqlRunner:
@@ -342,63 +174,6 @@ class OfflineSqlRunner:
     ) -> None:
         self.close()
 
-    def _collect_load_columns(
-        self,
-        target_table: str,
-        sqlite_name: str,
-        rows: Sequence[Mapping[str, object]],
-        *,
-        append: bool,
-        extra_columns: Sequence[str],
-    ) -> list[str]:
-        base_cols = (
-            self._table_columns.get(sqlite_name, ())
-            if append
-            else self._ddl_table_columns.get(sqlite_name, ())
-        )
-        ordered_cols: list[str] = list(base_cols)
-        seen = set(ordered_cols)
-        for col in (*extra_columns, *(c for row in rows for c in row)):
-            if not _SAFE_COL_RE.fullmatch(col):
-                raise ValueError(f"Invalid column identifier {col!r} in {target_table!r}")
-            if col not in seen:
-                seen.add(col)
-                ordered_cols.append(col)
-        return ordered_cols
-
-    def _prepare_sqlite_table(
-        self,
-        sqlite_name: str,
-        ordered_cols: Sequence[str],
-        coerced_rows: Sequence[tuple[SqliteValue, ...]],
-        *,
-        append: bool,
-    ) -> None:
-        if not append or sqlite_name not in self._table_columns:
-            self.conn.execute(_build_drop_sql("TABLE", sqlite_name))
-            col_types = [
-                (col, _infer_column_type(col, [r[idx] for r in coerced_rows]))
-                for idx, col in enumerate(ordered_cols)
-            ]
-            self.conn.execute(_build_create_table_sql(sqlite_name, col_types))
-        else:
-            existing = set(self._table_columns[sqlite_name])
-            for idx, col in enumerate(ordered_cols):
-                if col not in existing:
-                    col_type = _infer_column_type(col, [r[idx] for r in coerced_rows])
-                    alter_sql = exp.Alter(
-                        this=exp.Table(this=exp.to_identifier(sqlite_name, quoted=False)),
-                        kind="TABLE",
-                        actions=[
-                            exp.ColumnDef(
-                                this=exp.to_identifier(col, quoted=False),
-                                kind=exp.DataType.build(col_type, dialect="sqlite"),
-                            )
-                        ],
-                    ).sql(dialect="sqlite")
-                    self.conn.execute(alter_sql)
-        self._table_columns[sqlite_name] = tuple(ordered_cols)
-
     def load_rows(
         self,
         target_table: str,
@@ -409,54 +184,20 @@ class OfflineSqlRunner:
     ) -> FixtureTableLoadResult:
         """Load JSON/trace-store rows with nested record and list fields into SQLite."""
         sqlite_name = self._resolve_sqlite_table_name(target_table)
-        if not rows:
-            if not append and sqlite_name in self._table_columns:
-                if sqlite_name in self._ddl_table_columns:
-                    delete_sql = _build_delete_sql(sqlite_name)
-                    self.conn.execute(delete_sql)
-                    self.conn.commit()
-                else:
-                    self.conn.execute(_build_drop_sql("TABLE", sqlite_name))
-                    self.conn.commit()
-                    self._table_columns.pop(sqlite_name, None)
-            if extra_columns and sqlite_name not in self._table_columns:
-                valid_cols = [c for c in extra_columns if _SAFE_COL_RE.fullmatch(c)]
-                col_types = [(col, _infer_column_type(col, ())) for col in valid_cols]
-                self.conn.execute(_build_create_table_sql(sqlite_name, col_types))
-                self.conn.commit()
-                self._table_columns[sqlite_name] = tuple(valid_cols)
-            self._bump_table_version(sqlite_name)
-            return FixtureTableLoadResult(
+        result = load_rows_into_sqlite(
+            self.conn,
+            self._table_columns,
+            self._ddl_table_columns,
+            SqliteLoadTarget(
                 target_table=target_table,
-                sqlite_table=sqlite_name,
-                row_count=0,
-                columns=self._table_columns.get(sqlite_name, ()),
-            )
-        ordered_cols = self._collect_load_columns(
-            target_table,
-            sqlite_name,
+                sqlite_name=sqlite_name,
+                append=append,
+                extra_columns=extra_columns,
+            ),
             rows,
-            append=append,
-            extra_columns=extra_columns,
         )
-        coerced_rows: list[tuple[SqliteValue, ...]] = [
-            tuple(_coerce_cell(col, row.get(col)) for col in ordered_cols) for row in rows
-        ]
-        self._prepare_sqlite_table(sqlite_name, ordered_cols, coerced_rows, append=append)
-        insert_sql = _build_insert_sql(sqlite_name, ordered_cols)
-        self.conn.executemany(insert_sql, coerced_rows)
-        for idx_col in _INDEXED_JOIN_COLS:
-            if idx_col in ordered_cols:
-                idx_sql = _build_create_index_sql(sqlite_name, idx_col)
-                self.conn.execute(idx_sql)
-        self.conn.commit()
         self._bump_table_version(sqlite_name)
-        return FixtureTableLoadResult(
-            target_table=target_table,
-            sqlite_table=sqlite_name,
-            row_count=len(coerced_rows),
-            columns=tuple(ordered_cols),
-        )
+        return result
 
     def load_jsonl(
         self,
@@ -482,52 +223,37 @@ class OfflineSqlRunner:
         schema_dir: Path | None = None,
     ) -> list[FixtureTableLoadResult]:
         """Load every fixture table listed in a Silver fixture `manifest.json`."""
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        base_dir = manifest_path.parent
-        loaded_targets: set[str] = set()
-        results: list[FixtureTableLoadResult] = []
-        for entry in manifest.get("fixtures", ()):
-            raw_target = str(entry["target_table"])
-            target_table = table_map.get(raw_target, raw_target) if table_map else raw_target
-            fixture_path = base_dir / str(entry["file"])
-            append = target_table in loaded_targets
-            extra_cols: tuple[str, ...] = ()
-            if schema_dir is not None:
-                short_name = raw_target.rsplit(".", 1)[-1]
-                schema_name = (
-                    "workflow_events" if short_name.startswith("workflow_events_") else short_name
-                )
-                schema_file = schema_dir / f"{schema_name}.json"
-                if schema_file.is_file():
-                    schema_cols = json.loads(schema_file.read_text(encoding="utf-8"))
-                    extra_cols = tuple(str(c["name"]) for c in schema_cols)
-            results.append(
-                self.load_jsonl(
-                    target_table,
-                    fixture_path,
-                    append=append,
-                    extra_columns=extra_cols,
-                )
+        return [
+            self.load_jsonl(
+                target_table,
+                fixture_path,
+                append=append,
+                extra_columns=extra_cols,
             )
-            loaded_targets.add(target_table)
-        return results
+            for target_table, fixture_path, append, extra_cols in read_manifest_entries(
+                manifest_path, table_map=table_map, schema_dir=schema_dir
+            )
+        ]
 
     def load_silver_manifest(
         self,
         manifest_path: Path,
         *,
         schema_dir: Path | None = None,
+        settings: DeploySettings | None = None,
     ) -> list[FixtureTableLoadResult]:
         """Load manifest fixtures into canonical ADR-048 dataset-qualified Silver tables."""
         return self.load_manifest(
-            manifest_path,
-            table_map=SILVER_MANIFEST_TABLE_MAP,
-            schema_dir=schema_dir,
+            manifest_path, table_map=silver_manifest_table_map(settings), schema_dir=schema_dir
         )
 
-    def register_silver_file(self, sql_path: Path) -> list[str]:
-        """Render one file under `sql/` with the offline settings and register its SQL objects."""
-        rendered = render_sql(sql_path.read_text(encoding="utf-8"), OFFLINE_DEPLOY_SETTINGS)
+    def register_silver_file(
+        self, sql_path: Path, *, settings: DeploySettings | None = None
+    ) -> list[str]:
+        """Render one file under `sql/` with `settings` (or offline defaults) and register its SQL objects."""
+        rendered = render_sql(
+            sql_path.read_text(encoding="utf-8"), settings or OFFLINE_DEPLOY_SETTINGS
+        )
         return self.register_sql(rendered)
 
     def _register_table_stmt(self, stmt: exp.Create) -> str | None:
@@ -672,9 +398,9 @@ class OfflineSqlRunner:
             str(r[0])
             for r in self.conn.execute("SELECT name FROM pragma_table_info(?)", (stage_name,))
         }
-        for idx_col in _INDEXED_JOIN_COLS:
+        for idx_col in INDEXED_JOIN_COLS:
             if idx_col in stage_cols:
-                self.conn.execute(_build_create_index_sql(stage_name, idx_col))
+                self.conn.execute(build_create_index_sql(stage_name, idx_col))
         self._stage_snapshot = self._current_stage_snapshot()
 
     def query(self, sql: str) -> RunnerQueryResult:
@@ -736,7 +462,7 @@ class OfflineSqlRunner:
         *args: object,
         ai_generate_table_handler: AiGenerateTableHandler | None = None,
     ) -> None:
-        """Execute a registered BigQuery stored procedure offline (`T-21`, `S-35`)."""
+        """Execute a registered BigQuery stored procedure offline."""
         self._ensure_registry_hydrated()
         key = canonical_procedure_key(name, self.config.default_dataset)
         pdef = self._procedures.get(key)
@@ -758,38 +484,6 @@ class OfflineSqlRunner:
         execute_stored_procedure(
             self, pdef, (), ai_generate_table_handler=ai_generate_table_handler
         )
-
-    def assert_query_matches(
-        self,
-        sql: str,
-        expected: Sequence[Mapping[str, object]] | Path,
-    ) -> RunnerQueryResult:
-        """Run `sql` and fail loudly if empty for non-empty expected rows or on row mismatch."""
-        expected_rows = (
-            load_jsonl_rows(expected) if isinstance(expected, Path) else [dict(r) for r in expected]
-        )
-        result = self.query(sql)
-        if expected_rows and not result.rows:
-            raise EmptyQueryResultError(
-                f"Query returned 0 rows for non-empty expected set ({len(expected_rows)} rows). "
-                f"Transpiled SQLite SQL: {result.sqlite_sql}"
-            )
-        actual_rows = [dict(r) for r in result.rows]
-        if len(actual_rows) != len(expected_rows) or not all(
-            _rows_match(a, e) for a, e in zip(actual_rows, expected_rows, strict=True)
-        ):
-            first_diff = next(
-                (
-                    f"row {i}: actual={a!r} expected={e!r}"
-                    for i, (a, e) in enumerate(zip(actual_rows, expected_rows, strict=False))
-                    if not _rows_match(a, e)
-                ),
-                f"actual_len={len(actual_rows)} expected_len={len(expected_rows)}",
-            )
-            raise AssertionError(
-                f"Query rows mismatch ({len(actual_rows)} vs {len(expected_rows)}): {first_diff}"
-            )
-        return result
 
 
 def smoke_silver_fixtures(manifest_path: Path, *, max_seconds: float = 5.0) -> dict[str, object]:

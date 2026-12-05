@@ -9,6 +9,7 @@ Standalone framework configs, gateway/Collector configs, and Bronze event adapte
 | Example | Scope | How to run |
 |---|---|---|
 | [`run_showcase_demo.py`](run_showcase_demo.py) | End-to-end offline Silver + Gold evaluation, calibration, and CPVO FinOps showcase over the bundled `m2-live` corpus | `uv run python examples/run_showcase_demo.py` |
+| [`run_shape3_upload_hook.py`](run_shape3_upload_hook.py) | Standalone Shape-3 asynchronous Hive-partitioned (`dt`/`hr`) reference upload hook with RFC 8785 JCS hashing (`bq_eval/upload/`) | `uv run python examples/run_shape3_upload_hook.py` |
 
 ## Use-Case Walkthroughs (`UC1`–`UC8`, Documentation Only)
 

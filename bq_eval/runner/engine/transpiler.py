@@ -1,8 +1,6 @@
-"""Pure BigQuery-to-SQLite AST transpilation passes (`A-28`)."""
+"""Pure BigQuery-to-SQLite AST transpilation passes."""
 
 from __future__ import annotations
-
-import re
 
 import sqlglot
 from sqlglot import exp
@@ -609,19 +607,3 @@ def rewrite_bq_node_for_sqlite(node: exp.Expr) -> exp.Expr:
     if isinstance(node, exp.Anonymous):
         return _rewrite_bq_anonymous(node)
     return node
-
-
-def transpile_bq_view_to_sqlite(view_sql: str) -> str:
-    """Transpile a BigQuery view body into executable SQLite SQL for value-level testing."""
-    body = re.sub(
-        r"^CREATE\s+OR\s+REPLACE\s+VIEW\s+`?[^`\s]+`?\s+AS\s+",
-        "",
-        view_sql.strip(),
-        flags=re.IGNORECASE,
-    ).rstrip(";")
-    body = body.replace("`agent_eval.", "`").replace("agent_eval.", "")
-    ast_node = sqlglot.parse_one(body, read="bigquery")
-    rewritten = ast_node
-    for _ in range(4):
-        rewritten = rewritten.transform(rewrite_bq_node_for_sqlite)
-    return rewritten.sql(dialect="sqlite")

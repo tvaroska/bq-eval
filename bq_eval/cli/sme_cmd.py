@@ -7,11 +7,11 @@ import json
 import sys
 from pathlib import Path
 
-from bq_eval.core.contract.sme import SmeExportManifest, SmeImportReceipt
-from bq_eval.core.engine.sme_kit import (
+from bq_eval.cli.sme_io import (
     export_blind_sme_kit,
     import_blind_sme_annotations,
 )
+from bq_eval.core.contract.sme import SmeExportManifest, SmeImportReceipt
 
 
 def register_sme_kit_subparser(
