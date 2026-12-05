@@ -12,6 +12,7 @@ from typing import Literal
 
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.engine.sql_eval import validate_sql_identifier
+from bq_eval.deploy.engine.bq_client import format_bq_job_labels
 from bq_eval.deploy.engine.region_hub_proof_port import (
     HUB_DATASETS,
     REGION_DATASETS,
@@ -22,6 +23,113 @@ _DATASET_PREFIX_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 _SA_ID_PREFIX = "bq-eval-xfer"
 _TOKEN_FLAG_RE = re.compile(r"(--oauth_access_token=)\S+")
 _JSON_SEED_COLUMNS: frozenset[str] = frozenset({"payload_json", "allowed_landing_places"})
+_TRANSIENT_IAM_TOKENS: tuple[str, ...] = (
+    "access denied",
+    "permission_denied",
+    "permission denied",
+    "403",
+    "not found",
+    "does not have",
+)
+_IAM_BINDING_RETRY_TOKENS: tuple[str, ...] = (
+    "does not exist",
+    "not found",
+    "concurrent",
+    "aborted",
+    "404",
+    "409",
+)
+_DEFAULT_IAM_RETRY_DELAYS_S: tuple[float, ...] = (10.0, 15.0, 20.0, 30.0, 45.0)
+
+
+def is_retryable_cli_error(detail: str, tokens: Sequence[str]) -> bool:
+    """Return True when sanitized CLI stderr/stdout matches a retryable propagation token."""
+    lower = detail.lower()
+    return any(tok in lower for tok in tokens)
+
+
+def build_bq_query_cmd(  # noqa: PLR0913
+    bq_bin: str,
+    *,
+    project_id: str,
+    location: str,
+    expect_json: bool,
+    labels: Mapping[str, str],
+    token_flags: Sequence[str] = (),
+    plan_comment: str | None = None,
+) -> list[str]:
+    """Build deterministic `bq query` argv for live execution or `--plan` preview."""
+    cmd = [
+        bq_bin,
+        *token_flags,
+        "query",
+        "--quiet",
+        f"--project_id={project_id}",
+        f"--location={location}",
+        "--use_legacy_sql=false",
+        "--format=json" if expect_json else "--format=none",
+    ]
+    if plan_comment is None:
+        cmd.append("--max_rows=100000")
+    cmd.extend(format_bq_job_labels(labels))
+    if plan_comment is not None:
+        cmd.append(f"# {plan_comment[:140]}")
+    return cmd
+
+
+def build_bq_load_cmd(
+    bq_bin: str,
+    *,
+    project_id: str,
+    location: str,
+    target: str,
+    source_path: str,
+) -> list[str]:
+    """Build deterministic `bq load` argv without `--autodetect`."""
+    return [
+        bq_bin,
+        "load",
+        "--quiet",
+        f"--project_id={project_id}",
+        f"--location={location}",
+        "--source_format=NEWLINE_DELIMITED_JSON",
+        "--noreplace",
+        target,
+        source_path,
+    ]
+
+
+def has_driver_label(raw_json: str, label_key: str, label_value: str) -> bool:
+    """Return True when `gcloud ... --format=json` metadata carries the driver ownership label."""
+    meta = json.loads(raw_json or "{}")
+    labels = meta.get("labels", {})
+    return isinstance(labels, dict) and labels.get(label_key) == label_value
+
+
+def build_sa_teardown_cmds(
+    gcloud_bin: str, hub_project: str, sa_email: str
+) -> tuple[list[str], list[str]]:
+    """Build `remove-iam-policy-binding` and `service-accounts delete` argvs for ephemeral SA teardown."""
+    rm_binding = [
+        gcloud_bin,
+        "projects",
+        "remove-iam-policy-binding",
+        hub_project,
+        f"--member=serviceAccount:{sa_email}",
+        "--role=roles/bigquery.jobUser",
+    ]
+    rm_sa = [
+        gcloud_bin,
+        "iam",
+        "service-accounts",
+        "delete",
+        sa_email,
+        f"--project={hub_project}",
+        "--quiet",
+    ]
+    return rm_binding, rm_sa
+
+
 _BENIGN_STDOUT_PREFIXES: tuple[str, ...] = (
     "number of affected rows",
     "waiting on bqjob",

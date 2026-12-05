@@ -25,10 +25,18 @@ from bq_eval.deploy.engine.bq_client import (
 )
 from bq_eval.deploy.engine.handoff_transfer import execute_bigquery_handoff_transfer
 from bq_eval.deploy.engine.region_hub_proof_ddl import (
+    _DEFAULT_IAM_RETRY_DELAYS_S,
+    _IAM_BINDING_RETRY_TOKENS,
+    _TRANSIENT_IAM_TOKENS,
     bucket_name_for_run,
+    build_bq_load_cmd,
+    build_bq_query_cmd,
     build_bronze_table_ddl_statements,
     build_dataset_acl_payload,
+    build_sa_teardown_cmds,
     build_unit_entitlements_seed_sql,
+    has_driver_label,
+    is_retryable_cli_error,
     parse_bq_json_object,
     parse_bq_json_output,
     prefixed_dataset,
@@ -70,16 +78,6 @@ __all__ = [
     "TeardownRequest",
     "TeardownResult",
 ]
-
-_TRANSIENT_IAM_TOKENS: tuple[str, ...] = (
-    "access denied",
-    "permission_denied",
-    "permission denied",
-    "403",
-    "not found",
-    "does not have",
-)
-_DEFAULT_IAM_RETRY_DELAYS_S: tuple[float, ...] = (10.0, 15.0, 20.0, 30.0, 45.0)
 
 
 @dataclass
@@ -167,8 +165,8 @@ class BigQueryCliProofAdapter:
                 self._token_cache[service_account] = token
                 return token
             last_err = sanitized_cli_error(proc)
-            if attempt < len(self.iam_retry_delays_s) and any(
-                tok in last_err.lower() for tok in _TRANSIENT_IAM_TOKENS
+            if attempt < len(self.iam_retry_delays_s) and is_retryable_cli_error(
+                last_err, _TRANSIENT_IAM_TOKENS
             ):
                 self.sleep_fn(self.iam_retry_delays_s[attempt])
                 continue
@@ -333,23 +331,28 @@ class BigQueryCliProofAdapter:
             if not rows:
                 continue
             target = f"{project_id}:{dataset_id}.{table_name}"
-            cmd_base = [
-                bq_bin,
-                "load",
-                "--quiet",
-                f"--project_id={project_id}",
-                f"--location={loc}",
-                "--source_format=NEWLINE_DELIMITED_JSON",
-                "--noreplace",
-            ]
             if self.config.plan_only:
                 self._exec(
-                    [*cmd_base, target, f"<seed:{dataset_id}.{table_name}:{len(rows)}_rows.jsonl>"]
+                    build_bq_load_cmd(
+                        bq_bin,
+                        project_id=project_id,
+                        location=loc,
+                        target=target,
+                        source_path=f"<seed:{dataset_id}.{table_name}:{len(rows)}_rows.jsonl>",
+                    )
                 )
                 continue
             tmp_path = write_temp_seed_jsonl(rows)
             try:
-                proc = self._exec([*cmd_base, target, str(tmp_path)])
+                proc = self._exec(
+                    build_bq_load_cmd(
+                        bq_bin,
+                        project_id=project_id,
+                        location=loc,
+                        target=target,
+                        source_path=str(tmp_path),
+                    )
+                )
             finally:
                 tmp_path.unlink(missing_ok=True)
             if proc.returncode != 0:
@@ -381,33 +384,26 @@ class BigQueryCliProofAdapter:
 
         if self.config.plan_only:
             first_line = next((ln.strip() for ln in sql.splitlines() if ln.strip()), "")
-            cmd = [
+            cmd = build_bq_query_cmd(
                 bq_bin,
-                *token_flags,
-                "query",
-                "--quiet",
-                f"--project_id={project_id}",
-                f"--location={loc}",
-                "--use_legacy_sql=false",
-                "--format=json" if expect_json else "--format=none",
-                *format_bq_job_labels(DRIVER_LABELS),
-                f"# {first_line[:140]}",
-            ]
+                project_id=project_id,
+                location=loc,
+                expect_json=expect_json,
+                labels=DRIVER_LABELS,
+                token_flags=token_flags,
+                plan_comment=first_line,
+            )
             self._exec(cmd, stdin_text=sql)
             return []
 
-        cmd = [
+        cmd = build_bq_query_cmd(
             bq_bin,
-            *token_flags,
-            "query",
-            "--quiet",
-            f"--project_id={project_id}",
-            f"--location={loc}",
-            "--use_legacy_sql=false",
-            "--format=json" if expect_json else "--format=none",
-            "--max_rows=100000",
-            *format_bq_job_labels(DRIVER_LABELS),
-        ]
+            project_id=project_id,
+            location=loc,
+            expect_json=expect_json,
+            labels=DRIVER_LABELS,
+            token_flags=token_flags,
+        )
         attempts = (len(self.iam_retry_delays_s) + 1) if retry_iam else 1
         last_err = ""
         for attempt in range(attempts):
@@ -415,9 +411,7 @@ class BigQueryCliProofAdapter:
             if proc.returncode == 0:
                 return parse_bq_json_output(proc.stdout) if expect_json else []
             last_err = sanitized_cli_error(proc)
-            if attempt + 1 < attempts and any(
-                tok in last_err.lower() for tok in _TRANSIENT_IAM_TOKENS
-            ):
+            if attempt + 1 < attempts and is_retryable_cli_error(last_err, _TRANSIENT_IAM_TOKENS):
                 self.sleep_fn(self.iam_retry_delays_s[attempt])
                 continue
             break
@@ -526,12 +520,9 @@ class BigQueryCliProofAdapter:
             if proc.returncode == 0:
                 return
             last_err = sanitized_cli_error(proc)
-            lower = last_err.lower()
-            retryable = any(
-                tok in lower
-                for tok in ("does not exist", "not found", "concurrent", "aborted", "404", "409")
-            )
-            if retryable and attempt < len(self.iam_retry_delays_s):
+            if attempt < len(self.iam_retry_delays_s) and is_retryable_cli_error(
+                last_err, _IAM_BINDING_RETRY_TOKENS
+            ):
                 self.sleep_fn(self.iam_retry_delays_s[attempt])
                 continue
             break
@@ -777,75 +768,35 @@ class BigQueryCliProofAdapter:
             f"{sa_id_for_run(self.config.run_id)}@{request.hub_project}.iam.gserviceaccount.com"
         )
         if sa_email:
-            self._exec(
-                [
-                    gcloud_bin,
-                    "projects",
-                    "remove-iam-policy-binding",
-                    request.hub_project,
-                    f"--member=serviceAccount:{sa_email}",
-                    "--role=roles/bigquery.jobUser",
-                ]
+            rm_bind_cmd, rm_sa_cmd = build_sa_teardown_cmds(
+                gcloud_bin, request.hub_project, sa_email
             )
-            rm_sa = self._exec(
-                [
-                    gcloud_bin,
-                    "iam",
-                    "service-accounts",
-                    "delete",
-                    sa_email,
-                    f"--project={request.hub_project}",
-                    "--quiet",
-                ]
-            )
-            deleted_sa = rm_sa.returncode == 0
+            self._exec(rm_bind_cmd)
+            deleted_sa = self._exec(rm_sa_cmd).returncode == 0
 
         deleted_objects = False
         deleted_bucket = False
         if request.bridge_bucket and request.bridge_prefix:
             rm_obj = self._exec(
-                [
-                    gcloud_bin,
-                    "storage",
-                    "rm",
-                    "--recursive",
-                    f"{request.bridge_prefix}/**",
-                ]
+                [gcloud_bin, "storage", "rm", "--recursive", f"{request.bridge_prefix}/**"]
             )
             deleted_objects = rm_obj.returncode == 0
         if request.bridge_bucket and request.created_bucket:
+            bucket_uri = f"gs://{request.bridge_bucket}"
             desc = self._exec(
-                [
-                    gcloud_bin,
-                    "storage",
-                    "buckets",
-                    "describe",
-                    f"gs://{request.bridge_bucket}",
-                    "--format=json",
-                ]
+                [gcloud_bin, "storage", "buckets", "describe", bucket_uri, "--format=json"]
             )
             if self.config.plan_only:
-                self._exec(
-                    [gcloud_bin, "storage", "buckets", "delete", f"gs://{request.bridge_bucket}"]
-                )
+                self._exec([gcloud_bin, "storage", "buckets", "delete", bucket_uri])
                 deleted_bucket = True
             elif desc.returncode == 0:
-                meta = json.loads(desc.stdout or "{}")
-                blabels = meta.get("labels", {})
-                if (
-                    isinstance(blabels, dict)
-                    and blabels.get(DRIVER_LABEL_KEY) == DRIVER_LABEL_VALUE
-                ):
-                    rm_b = self._exec(
-                        [
-                            gcloud_bin,
-                            "storage",
-                            "buckets",
-                            "delete",
-                            f"gs://{request.bridge_bucket}",
-                        ]
+                if has_driver_label(desc.stdout or "", DRIVER_LABEL_KEY, DRIVER_LABEL_VALUE):
+                    deleted_bucket = (
+                        self._exec(
+                            [gcloud_bin, "storage", "buckets", "delete", bucket_uri]
+                        ).returncode
+                        == 0
                     )
-                    deleted_bucket = rm_b.returncode == 0
                 else:
                     hub_ref.append("bridge_bucket")
 
