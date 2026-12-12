@@ -55,7 +55,14 @@ SELECT
   total_ai_cost_usd,
   total_cost_with_infra_usd,
   SAFE_DIVIDE(total_ai_cost_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_ai_usd,
-  SAFE_DIVIDE(total_cost_with_infra_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd
+  SAFE_DIVIDE(total_ai_cost_usd, NULLIF(verified_outcomes, 0)) AS ai_cost_per_verified_outcome_usd,
+  SAFE_DIVIDE(total_cost_with_infra_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd,
+  CASE
+    WHEN verified_outcomes IS NULL THEN 'UNCALIBRATED'
+    WHEN total_outcomes > 0 AND verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN verified_outcomes > 0 AND total_cost_with_infra_usd IS NOT NULL THEN 'VALID'
+    ELSE 'UNCALIBRATED'
+  END AS cpvo_status
 FROM per_slice;
 
 CREATE OR REPLACE VIEW `agent_eval.v_cost_per_verified_outcome` AS
@@ -77,7 +84,9 @@ SELECT
   total_ai_cost_usd,
   total_cost_with_infra_usd,
   cost_per_verified_outcome_ai_usd,
-  cost_per_verified_outcome_usd
+  ai_cost_per_verified_outcome_usd,
+  cost_per_verified_outcome_usd,
+  cpvo_status
 FROM `agent_eval.v_enterprise_cost_per_verified_outcome`;
 
 CREATE OR REPLACE VIEW `agent_eval.v_outcomes` AS
@@ -171,7 +180,10 @@ rollup_out AS (
     outcome_id,
     MAX(apphub_application_id) AS rollup_owner,
     IF(LOGICAL_OR(is_verified IS NULL), CAST(NULL AS BOOL), LOGICAL_AND(is_verified)) AS is_verified,
-    SUM(estimated_infra_cost_usd) AS estimated_infra_cost_usd
+    SUM(estimated_infra_cost_usd) AS estimated_infra_cost_usd,
+    SUM(bq_query_cost_usd) AS bq_query_cost_usd,
+    SUM(IF(has_unpriced, 0.0, measured_model_cost_usd + measured_judge_cost_usd)) AS rollup_ai_cost_usd,
+    LOGICAL_OR(has_unpriced) AS has_unpriced
   FROM `agent_eval.v_live_outcome_rollup`
   GROUP BY outcome_id
 ),
@@ -184,6 +196,9 @@ do0 AS (
     COALESCE(w.skill_version, '1.0.0') AS skill_version,
     IF(r.outcome_id IS NULL, FALSE, r.is_verified) AS is_verified,
     MAX(COALESCE(r.estimated_infra_cost_usd, 0.0)) AS out_inf_u,
+    MAX(COALESCE(r.bq_query_cost_usd, 0.0)) AS out_bq_u,
+    MAX(COALESCE(r.rollup_ai_cost_usd, 0.0)) AS out_ai_u,
+    LOGICAL_OR(COALESCE(r.has_unpriced, FALSE)) AS out_has_unpriced,
     COUNT(*) AS sc,
     LOGICAL_OR(w.finops_traffic_type = 'conflict_escalation' OR w.model_name = 'gemini-4-argon') AS esc,
     COUNTIF(w.finops_traffic_type = 'conflict_escalation') AS hrs,
@@ -199,7 +214,10 @@ do0 AS (
 wd AS (
   SELECT
     d.*,
-    d.out_inf_u * COALESCE(SAFE_DIVIDE(d.sc, SUM(d.sc) OVER (PARTITION BY d.outcome_id)), 0.0) AS inf_u
+    d.out_inf_u * COALESCE(SAFE_DIVIDE(d.sc, SUM(d.sc) OVER (PARTITION BY d.outcome_id)), 0.0) AS inf_u,
+    d.out_bq_u * COALESCE(SAFE_DIVIDE(d.sc, SUM(d.sc) OVER (PARTITION BY d.outcome_id)), 0.0) AS bq_u,
+    GREATEST(0.0, d.out_ai_u - COALESCE(SUM(d.dm_u) OVER (PARTITION BY d.outcome_id), 0.0))
+      * COALESCE(SAFE_DIVIDE(d.sc, SUM(d.sc) OVER (PARTITION BY d.outcome_id)), 0.0) AS extra_ai_u
   FROM do0 AS d
 ),
 per_skill AS (
@@ -218,8 +236,18 @@ per_skill AS (
     SUM(IF(hrs > 0, 1, 0)) AS human_reviews,
     IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(dm_u)) AS measured_model_cost_usd,
     SUM(inf_u) AS estimated_infra_cost_usd,
+    SUM(bq_u) AS bq_query_cost_usd,
     IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(ag_u)) AS one_time_skill_compile_cost_usd,
-    IF(SUM(unp) > 0, CAST(NULL AS FLOAT64), SUM(dm_u + inf_u)) AS model_and_infra_cost_usd
+    IF(
+      SUM(unp) > 0 OR LOGICAL_OR(out_has_unpriced),
+      CAST(NULL AS FLOAT64),
+      SUM(dm_u + extra_ai_u)
+    ) AS total_ai_cost_usd,
+    IF(
+      SUM(unp) > 0 OR LOGICAL_OR(out_has_unpriced),
+      CAST(NULL AS FLOAT64),
+      SUM(dm_u + extra_ai_u + inf_u + bq_u)
+    ) AS total_cost_with_infra_usd
   FROM wd
   GROUP BY 1, 2, 3
 )
@@ -236,6 +264,16 @@ SELECT
   SAFE_DIVIDE(human_reviews, NULLIF(verified_outcomes, 0)) AS human_reviews_per_verified_outcome,
   measured_model_cost_usd,
   estimated_infra_cost_usd,
+  bq_query_cost_usd,
   one_time_skill_compile_cost_usd,
-  SAFE_DIVIDE(model_and_infra_cost_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd
+  total_ai_cost_usd,
+  total_cost_with_infra_usd,
+  SAFE_DIVIDE(total_ai_cost_usd, NULLIF(verified_outcomes, 0)) AS ai_cost_per_verified_outcome_usd,
+  SAFE_DIVIDE(total_cost_with_infra_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd,
+  CASE
+    WHEN verified_outcomes IS NULL THEN 'UNCALIBRATED'
+    WHEN total_outcomes > 0 AND verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN verified_outcomes > 0 AND total_cost_with_infra_usd IS NOT NULL THEN 'VALID'
+    ELSE 'UNCALIBRATED'
+  END AS cpvo_status
 FROM per_skill;

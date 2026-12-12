@@ -32,7 +32,11 @@ fi
 uv run --no-sync ruff format --check --no-cache bq_eval tests examples scripts
 uv run --no-sync ruff check --no-cache bq_eval tests examples scripts
 uv run --no-sync mypy --strict --cache-dir=.mypy_cache bq_eval tests examples scripts
-uv run --no-sync pytest -p no:cacheprovider -v -rs "$@"
+if [[ $# -eq 0 && "${BQ_EVAL_GATE_SERIAL:-0}" != "1" ]]; then
+  uv run --no-sync python scripts/run_parallel_pytest.py
+else
+  uv run --no-sync pytest -p no:cacheprovider -v -rs "$@"
+fi
 
 if [[ $# -eq 0 ]]; then
   if command -v node >/dev/null 2>&1; then

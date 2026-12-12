@@ -192,6 +192,7 @@ def make_eval_result_row(  # noqa: PLR0913
     *,
     outcome_id: str | None = None,
     rubric_id: str = "groundedness_4pt_v1",
+    rubric_version: str | None = "1.0",
     judge_model: str = "gemini-3.8-flash",
     sampling_stratum: str = "CANARY_5PCT",
     rule0_pass: bool = True,
@@ -202,7 +203,9 @@ def make_eval_result_row(  # noqa: PLR0913
     policy_sha256: str | None = None,
     amended_clause_ids: str | None = None,
     target_clause_id: str | None = None,
-    judge_model_snapshot_id: str | None = None,
+    judge_model_snapshot_id: str | None = "gemini-3.8-flash-001",
+    judge_prompt_sha256: str | None = "test-prompt-sha256-v1",
+    seed: int | None = 42,
 ) -> dict[str, object]:
     """Canonical `agent_eval.eval_results` row builder for Silver + Gold SQL tests."""
     row: dict[str, object] = {
@@ -212,7 +215,11 @@ def make_eval_result_row(  # noqa: PLR0913
         "outcome_id": outcome_id,
         "apphub_application_id": app_id,
         "rubric_id": rubric_id,
+        "rubric_version": rubric_version,
         "judge_model": judge_model,
+        "judge_model_snapshot_id": judge_model_snapshot_id,
+        "judge_prompt_sha256": judge_prompt_sha256,
+        "seed": seed,
         "sampling_stratum": sampling_stratum,
         "rule0_pass": rule0_pass,
         "reasoning_trace": "verdict",
@@ -230,8 +237,6 @@ def make_eval_result_row(  # noqa: PLR0913
         row["amended_clause_ids"] = amended_clause_ids
     if target_clause_id is not None:
         row["target_clause_id"] = target_clause_id
-    if judge_model_snapshot_id is not None:
-        row["judge_model_snapshot_id"] = judge_model_snapshot_id
     return row
 
 
@@ -399,8 +404,16 @@ def seed_sme_confusion(  # noqa: PLR0913
     cm: ConfusionMatrix,
     *,
     rubric_id: str = "groundedness_4pt_v1",
+    rubric_version: str | None = "1.0",
     labeled_at: str = "2026-11-21T12:10:00+00:00",
     sampling_stratum: str | None = "HEALTHY_POPULATION",
+    rater_a_id: str | None = "sme_alice",
+    rater_b_id: str | None = "sme_bob",
+    include_dual_scores: bool = True,
+    judge_model_snapshot_id: str | None = "gemini-3.8-flash-001",
+    judge_prompt_sha256: str | None = "test-prompt-sha256-v1",
+    calibration_snapshot_id: str | None = "test-cal-snap-v1",
+    validation_expiry_date: str | None = "2099-12-31",
 ) -> None:
     """Insert `ConfusionMatrix` rows into `agent_eval.sme_labels` inside `runner`."""
     rows: list[dict[str, object]] = []
@@ -419,13 +432,26 @@ def seed_sme_confusion(  # noqa: PLR0913
                     "trace_id": f"sme-tr-{app_id}-{seq}",
                     "apphub_application_id": app_id,
                     "rubric_id": rubric_id,
-                    "rater_id": "sme_alice",
+                    "rubric_version": rubric_version,
+                    "rater_id": (
+                        f"{rater_a_id}+{rater_b_id}"
+                        if rater_a_id and rater_b_id
+                        else (rater_a_id or "sme_alice")
+                    ),
+                    "rater_a_id": rater_a_id,
+                    "rater_b_id": rater_b_id,
                     "sampling_stratum": sampling_stratum,
                     "rule0_pass": True,
+                    "rater_a_score": h_ord if include_dual_scores else None,
+                    "rater_b_score": h_ord if include_dual_scores else None,
                     "human_ordinal_score": h_ord,
                     "human_pass": h_pass,
                     "judge_ordinal_score": j_ord,
                     "judge_pass": j_pass,
+                    "judge_model_snapshot_id": judge_model_snapshot_id,
+                    "judge_prompt_sha256": judge_prompt_sha256,
+                    "calibration_snapshot_id": calibration_snapshot_id,
+                    "validation_expiry_date": validation_expiry_date,
                     "labeled_at": labeled_at,
                 }
             )
@@ -436,14 +462,26 @@ def seed_sme_confusion(  # noqa: PLR0913
 def make_sor_event(  # noqa: PLR0913
     event_id: str,
     event_type: str,
-    action_id: str,
+    action_id: str | None,
     *,
     trace_id: str | None = None,
     action_args: str | None = '{"amount":500}',
     payload_json: str | None = None,
     event_time: str = "2026-11-21T11:59:50+00:00",
+    approved_expires_at: str | None = "__DEFAULT__",
+    actor_id: str | None = None,
 ) -> dict[str, object]:
     """Build an authoritative `workflow_events_sor` row for approval/commit gate tests."""
+    resolved_expiry: str | None
+    if approved_expires_at == "__DEFAULT__":
+        resolved_expiry = "2026-11-21T12:15:00+00:00" if event_type == "outcome.approved" else None
+    else:
+        resolved_expiry = approved_expires_at
+    resolved_actor = (
+        actor_id
+        if actor_id is not None
+        else ("approver-carol" if event_type == "outcome.approved" else "core_ledger")
+    )
     return {
         "event_id": event_id,
         "event_time": event_time,
@@ -452,7 +490,8 @@ def make_sor_event(  # noqa: PLR0913
         "trace_id": trace_id,
         "action_id": action_id,
         "action_args": action_args,
-        "actor_id": "approver-carol" if event_type == "outcome.approved" else "core_ledger",
+        "approved_expires_at": resolved_expiry,
+        "actor_id": resolved_actor,
         "payload_json": payload_json,
     }
 

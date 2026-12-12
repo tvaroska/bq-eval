@@ -203,6 +203,16 @@ variable "create_logging_link" {
   default     = true
 }
 
+variable "log_bucket_location" {
+  description = "Location for the Cloud Logging analytics bucket and obs_logs linked dataset (defaults to var.region when empty; never defaults to global for data-residency safety)."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.log_bucket_location == "" || can(regex("^[a-zA-Z0-9_-]{2,32}$", var.log_bucket_location))
+    error_message = "log_bucket_location must be empty or a valid Cloud Logging location (e.g. us-central1, europe-west1, or global)."
+  }
+}
+
 variable "manage_default_log_retention" {
   description = "Opt-in flag to override _Default Cloud Logging bucket retention_days (false preserves existing project retention)."
   type        = bool

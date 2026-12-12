@@ -13,7 +13,11 @@ from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.sql_manifest import manifest_paths_for_mode
 from bq_eval.core.engine.resources import resolve_packaged_data
 from bq_eval.core.engine.sql_render import bootstrap_statements, render_sql
-from bq_eval.core.engine.sql_text import skip_sql_token_or_comment, strip_leading_sql_comments
+from bq_eval.core.engine.sql_text import (
+    skip_sql_token_or_comment,
+    strip_leading_sql_comments,
+    tokenize_sql,
+)
 from bq_eval.deploy.contract.bootstrap import BootstrapValidationReport
 from bq_eval.deploy.engine.handoff_contract import (
     check_gold_hub_statement_safety,
@@ -120,6 +124,54 @@ def _has_balanced_delimiters(stmt: str) -> bool:
     return paren_depth == 0
 
 
+def _allowed_four_part_lakehouse_refs(settings: DeploySettings) -> frozenset[str]:
+    proj = settings.project_id.lower()
+    allowed: set[str] = set()
+    for ds_or_path, tbl in (
+        (settings.traces_dataset_id, "_AllSpans"),
+        (settings.logs_dataset_id, "_AllLogs"),
+        (settings.platform_traces_dataset_id, settings.platform_traces_table_id),
+        (settings.platform_logs_dataset_id, settings.platform_logs_table_id),
+    ):
+        if "." in ds_or_path:
+            allowed.add(f"{proj}.{ds_or_path}.{tbl}".lower())
+    return frozenset(allowed)
+
+
+def _validate_backtick_identifiers(
+    label: str,
+    stmt: str,
+    *,
+    allowed_four_part: frozenset[str] = frozenset(),
+) -> list[str]:
+    errs: list[str] = []
+    upper_stmt = strip_leading_sql_comments(stmt).upper()
+    is_create_schema = upper_stmt.startswith("CREATE SCHEMA")
+    for tok_kind, tok_val in tokenize_sql(stmt, mask_literals=True):
+        if tok_kind != "bt":
+            continue
+        inner = tok_val[1:-1]
+        if not inner or any(ch.isspace() for ch in inner):
+            errs.append(f"{label}: malformed or whitespace-bearing identifier ({tok_val!r})")
+            continue
+        parts = inner.split(".")
+        if any(not p for p in parts):
+            errs.append(f"{label}: empty segment in BigQuery identifier ({tok_val!r})")
+            continue
+        if is_create_schema and len(parts) > 2:
+            errs.append(
+                f"{label}: invalid {len(parts)}-part schema identifier ({tok_val!r}); expected <= 2 parts"
+            )
+            continue
+        is_info_schema = len(parts) == 4 and parts[2].upper() == "INFORMATION_SCHEMA"
+        is_allowed_lakehouse = len(parts) == 4 and inner.lower() in allowed_four_part
+        if len(parts) >= 4 and not is_info_schema and not is_allowed_lakehouse:
+            errs.append(
+                f"{label}: invalid {len(parts)}-part BigQuery identifier ({tok_val!r}); expected <= 3 parts"
+            )
+    return errs
+
+
 def _detect_view_cycles(views: dict[str, str]) -> list[str]:
     view_names = set(views)
     deps: dict[str, set[str]] = {}
@@ -183,6 +235,7 @@ def validate_bootstrap_offline(
     checked = 0
     skipped = 0
 
+    allowed_four_part = _allowed_four_part_lakehouse_refs(cfg)
     for label, stmt in stmts:
         for m in _UNRESOLVED_TOKEN_RE.finditer(stmt):
             unresolved.add(m.group(0))
@@ -190,6 +243,9 @@ def validate_bootstrap_offline(
             errors.append(f"{label}: unsupported statement prefix ({stmt[:48]!r})")
         if not _has_balanced_delimiters(stmt):
             errors.append(f"{label}: unbalanced SQL quotes, backticks, or parentheses")
+        errors.extend(
+            _validate_backtick_identifiers(label, stmt, allowed_four_part=allowed_four_part)
+        )
         if should_skip_dry_run_statement(stmt):
             skipped += 1
         else:

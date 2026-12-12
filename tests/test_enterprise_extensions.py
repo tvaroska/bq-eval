@@ -440,7 +440,7 @@ def test_clause_gate_exact_and_session_lineage_and_nudge_feedback() -> None:
 
     with open_runner_for_spans(session_spans) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "e-s11-b",

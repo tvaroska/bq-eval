@@ -152,6 +152,8 @@ def test_zero_duplicate_view_definitions_and_acyclic_silver_gold_dag() -> None:
         "agent_eval.v_eval_agent_turns",
         "agent_eval.v_gold_worm_snapshot_candidates",
         "agent_eval.v_optimizer_gold_export",
+        "agent_eval.v_pass_hat_k",
+        "agent_eval.v_march_of_nines_frontier",
         "agent_eval.v_outcomes",
         "agent_eval.v_step1_cost_per_outcome",
         "agent_eval.v_cost_per_verified_outcome",

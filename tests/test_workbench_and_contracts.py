@@ -55,12 +55,16 @@ def test_stitch_design_contract_and_gm3_light_tokens() -> None:
     assert "@media (prefers-reduced-motion: reduce)" in html_doc
     for panel_id in ("tab-quality", "tab-receipts", "tab-pareto", "tab-finops"):
         assert f'id="{panel_id}"' in html_doc
-    assert "flash-3.8-cached-prefix" in html_doc
-    assert "unverified-draft-prompt" in html_doc
-    assert "DISQUALIFIED" in html_doc
+    assert "flash-3.8-cached-prefix" not in html_doc
+    assert "unverified-draft-prompt" not in html_doc
+    assert artifacts.pareto.recommended_default is None
+    assert "NULL (Fail-Closed)" in html_doc
     assert artifacts.finops_model_source == "illustrative_reference"
-    assert "Illustrative reference model options" in html_doc
-    assert run_showcase_pipeline(corpus="golden-4app").finops_model_source == "derived_from_corpus"
+    assert "Derived from calibrated corpus traces" in html_doc
+    golden_artifacts = run_showcase_pipeline(corpus="golden-4app")
+    assert golden_artifacts.finops_model_source == "derived_from_corpus"
+    golden_html = render_html_scorecard(golden_artifacts, live_api=True)
+    assert "DISQUALIFIED" in golden_html
 
 
 @pytest.mark.sql_runner
@@ -201,13 +205,13 @@ def test_m2_live_receipt_sha256_manifest_and_custom_scenario_replay(
     kyc_sum = m2_artifacts.summaries["kyc-address-verification"]
     assert kyc_sum.judged_samples == 236
     assert kyc_sum.outcome_total_count == 280
-    assert kyc_sum.outcome_verified_count == 216
-    assert kyc_sum.outcome_cost_per_verified_ai_usd == pytest.approx(
-        kyc_sum.cost_per_verified_outcome_usd, abs=1e-12
-    )
-    assert kyc_sum.outcome_cost_per_verified_usd is not None
-    assert kyc_sum.outcome_cost_per_verified_ai_usd is not None
-    assert kyc_sum.outcome_cost_per_verified_usd > kyc_sum.outcome_cost_per_verified_ai_usd
+    assert kyc_sum.calibration_status == "STALE_CALIBRATION"
+    assert kyc_sum.passes_irr_gate is False
+    assert kyc_sum.calibrated_pass_rate is None
+    assert kyc_sum.outcome_verified_count is None
+    assert kyc_sum.cost_per_verified_outcome_usd is None
+    assert kyc_sum.outcome_cost_per_verified_usd is None
+    assert kyc_sum.outcome_cost_per_verified_ai_usd is None
 
     md_report = render_markdown_report(m2_artifacts)
     assert "## 5. Reconstructed Fleet Cohort Receipts" in md_report
@@ -569,7 +573,8 @@ def test_workbench_three_pool_chargeback_provenance_and_unjudged_rubric_display(
     assert m2.three_pool_chargeback is not None
     html_doc = render_html_scorecard(m2, live_api=False)
     assert "FOCUS 1.2 Three-Pool Provisioned Throughput Chargeback" in html_doc
-    assert "PROXY LABELS (0 SME SHEETS)" in html_doc
+    assert "NULL (Fail-Closed)" in html_doc
+    assert "0 blind dual-human SME sheets collected yet" in html_doc
     assert "— (unjudged)" in html_doc
     md_doc = render_markdown_report(m2)
     assert "## 4. FOCUS 1.2 Three-Pool Chargeback" in md_doc
@@ -577,7 +582,9 @@ def test_workbench_three_pool_chargeback_provenance_and_unjudged_rubric_display(
 
     retail = run_showcase_pipeline(corpus="retail-2app")
     assert retail.calibration_provenance == "synthetic_seed"
-    assert "Offline Reference Twin" not in render_html_scorecard(retail, live_api=False)
+    retail_html = render_html_scorecard(retail, live_api=False)
+    assert "deterministic synthetic SME fixture" in retail_html
+    assert "Offline Reference Twin" not in retail_html
 
     assert traffic_lane_for_finops_type("shadow_eval") == "eval"
     assert traffic_lane_for_finops_type("unclassified") == "prod"

@@ -148,45 +148,138 @@ def diagnose_prefix_cache_dilution(  # noqa: PLR0913
     )
 
 
+def compute_nines_lb(
+    rule0_ci_lower: float,
+    calibrated_ci_95_lower: float,
+) -> float:
+    """Compute composite reliability lower bound in nines (`-log10(1 - rule0_ci_lower * calibrated_ci_95_lower)`)."""
+    for name, val in (
+        ("rule0_ci_lower", rule0_ci_lower),
+        ("calibrated_ci_95_lower", calibrated_ci_95_lower),
+    ):
+        if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+            raise ValueError(f"{name} must be finite and in [0.0, 1.0].")
+    p_verified = rule0_ci_lower * calibrated_ci_95_lower
+    return -math.log10(max(1e-6, 1.0 - p_verified))
+
+
+def _effective_nines_lb(cand: ModelOption) -> float | None:
+    if cand.nines_lb is not None:
+        return cand.nines_lb
+    if cand.calibrated_ci_95_lower is None or cand.rule0_ci_lower is None:
+        return None
+    return compute_nines_lb(cand.rule0_ci_lower, cand.calibrated_ci_95_lower)
+
+
+def _quality_rank(opt: ModelOption) -> float:
+    return (
+        opt.calibrated_ci_95_lower
+        if opt.calibrated_ci_95_lower is not None
+        else opt.calibrated_pass_rate
+    )
+
+
+def _enrich_nines_and_marginal_cost(
+    eligible_raw: list[ModelOption],
+    frontier_raw: list[ModelOption],
+) -> tuple[list[ModelOption], dict[str, float], dict[str, float | None]]:
+    if not eligible_raw:
+        return [], {}, {}
+    nines_by_id: dict[str, float] = {}
+    for cand in eligible_raw:
+        nines_val = _effective_nines_lb(cand)
+        if nines_val is not None:
+            nines_by_id[cand.config_id] = nines_val
+    baseline_pool = [c for c in (frontier_raw or eligible_raw) if c.config_id in nines_by_id]
+    baseline = (
+        min(
+            baseline_pool,
+            key=lambda c: (nines_by_id[c.config_id], c.cost_per_verified_outcome_usd, c.config_id),
+        )
+        if baseline_pool
+        else None
+    )
+    mc_by_id: dict[str, float | None] = {}
+    enriched: list[ModelOption] = []
+    for cand in eligible_raw:
+        cand_nines = nines_by_id.get(cand.config_id)
+        if baseline is None or cand_nines is None:
+            mc: float | None = None
+        else:
+            delta_nines = cand_nines - nines_by_id[baseline.config_id]
+            mc = (
+                (cand.cost_per_verified_outcome_usd - baseline.cost_per_verified_outcome_usd)
+                / delta_nines
+                if delta_nines > 1e-12
+                else None
+            )
+        mc_by_id[cand.config_id] = mc
+        enriched.append(
+            cand.model_copy(
+                update={
+                    "nines_lb": cand_nines,
+                    "marginal_cost_per_nine_usd": mc,
+                }
+            )
+        )
+    return enriched, nines_by_id, mc_by_id
+
+
+def _is_pareto_dominated(cand: ModelOption, eligible: list[ModelOption]) -> bool:
+    cand_q = _quality_rank(cand)
+    return any(
+        other.config_id != cand.config_id
+        and other.cost_per_verified_outcome_usd <= cand.cost_per_verified_outcome_usd
+        and _quality_rank(other) >= cand_q
+        and other.p95_latency_ms <= cand.p95_latency_ms
+        and (
+            other.cost_per_verified_outcome_usd < cand.cost_per_verified_outcome_usd
+            or _quality_rank(other) > cand_q
+            or other.p95_latency_ms < cand.p95_latency_ms
+        )
+        for other in eligible
+    )
+
+
 def compute_pareto_frontier(
     candidates: Sequence[ModelOption],
     min_rule0_pass_rate: float = 0.98,
+    *,
+    require_calibrated_ci: bool = False,
 ) -> ParetoEvalResult:
-    """Filter candidates by `fabrication_rate == 0.0` + `rule0_pass_rate` and return the frontier."""
+    """Filter candidates by zero fabrication, `rule0_pass_rate`, and optional calibrated CI lower bound."""
     if not math.isfinite(min_rule0_pass_rate) or not (0.0 <= min_rule0_pass_rate <= 1.0):
         raise ValueError("min_rule0_pass_rate must be finite and in [0.0, 1.0].")
-    eligible: list[ModelOption] = []
+    eligible_raw: list[ModelOption] = []
     disqualified: list[ModelOption] = []
 
     for cand in candidates:
-        if cand.fabrication_rate > 0.0 or cand.rule0_pass_rate < min_rule0_pass_rate:
+        missing_ci = require_calibrated_ci and (
+            cand.calibrated_ci_95_lower is None or cand.rule0_ci_lower is None
+        )
+        if cand.fabrication_rate > 0.0 or cand.rule0_pass_rate < min_rule0_pass_rate or missing_ci:
             disqualified.append(cand)
         else:
-            eligible.append(cand)
+            eligible_raw.append(cand)
 
-    frontier: list[ModelOption] = []
-    for cand in eligible:
-        dominated = any(
-            other.config_id != cand.config_id
-            and other.cost_per_verified_outcome_usd <= cand.cost_per_verified_outcome_usd
-            and other.calibrated_pass_rate >= cand.calibrated_pass_rate
-            and other.p95_latency_ms <= cand.p95_latency_ms
-            and (
-                other.cost_per_verified_outcome_usd < cand.cost_per_verified_outcome_usd
-                or other.calibrated_pass_rate > cand.calibrated_pass_rate
-                or other.p95_latency_ms < cand.p95_latency_ms
-            )
-            for other in eligible
+    frontier_raw = [cand for cand in eligible_raw if not _is_pareto_dominated(cand, eligible_raw)]
+    eligible, nines_by_id, mc_by_id = _enrich_nines_and_marginal_cost(eligible_raw, frontier_raw)
+    frontier_ids = {cand.config_id for cand in frontier_raw}
+    frontier = [cand for cand in eligible if cand.config_id in frontier_ids]
+    frontier.sort(
+        key=lambda x: (
+            x.cost_per_verified_outcome_usd,
+            -_quality_rank(x),
+            x.p95_latency_ms,
         )
-        if not dominated:
-            frontier.append(cand)
-
-    frontier.sort(key=lambda x: x.cost_per_verified_outcome_usd)
+    )
     return ParetoEvalResult(
         eligible_options=tuple(eligible),
         disqualified_options=tuple(disqualified),
         pareto_frontier=tuple(frontier),
         recommended_default=frontier[0] if frontier else None,
+        nines_lb_by_config=nines_by_id,
+        marginal_cost_per_nine_by_config=mc_by_id,
     )
 
 

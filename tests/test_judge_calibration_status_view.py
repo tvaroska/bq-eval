@@ -61,7 +61,7 @@ def _seed_judged_and_unjudged_app(region: OfflineSqlRunner) -> None:
     ]
     populate_runner_from_spans(region, [*judged, *unjudged])
     region.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_internal.eval_results",
         [
             make_eval_result_row(
                 f"ev-{span.trace_id}",
@@ -91,7 +91,10 @@ def _statuses_matching_summary(
     assert len(status.rows) > 0
     assert len(status_by_key) == len(status.rows), "one row per (region, application, rubric)"
     assert status_by_key.keys() == summary_by_key.keys()
-    assert set(status.columns) - set(summary.columns) == {"production_rules_pass_traces"}
+    assert set(status.columns) - set(summary.columns) == {
+        "production_rules_pass_traces",
+        "judge_is_calibrated",
+    }
     for key, row in status_by_key.items():
         for column in status.columns:
             if column in summary.columns:

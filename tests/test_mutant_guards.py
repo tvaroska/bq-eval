@@ -31,20 +31,36 @@ from tests.conftest import (
 @pytest.mark.unit
 def test_python_guard_mutants_killed() -> None:
     """Kills surviving Python mutants in calibration, cost, 3-pool chargeback, silver_deploy, and blind_sme_kit."""
-    # calibration.py: cut-point < 0.85 fails even when AC2 is high; n_pos < 5 fails even when n >= 10.
+    # calibration.py: cut-point < 0.85 fails even when AC2 and dual-SME agreement are high; n_pos < 5 fails even when n >= 10.
+    cut_scores = [3] * 10 + [2] * 10
     cut_fail = evaluate_calibration_agreement_gate(
-        [3] * 10 + [2] * 10,
+        cut_scores,
         [2] * 2 + [3] * 8 + [3] * 2 + [2] * 8,
         risk_tier="RL-5",
+        rater_a_ordinal_scores=cut_scores,
+        rater_b_ordinal_scores=cut_scores,
     )
     assert cut_fail.binary_cutpoint_agreement == pytest.approx(0.80)
     assert cut_fail.judge_vs_sme_ac2 >= 0.75
     assert cut_fail.passes_irr_gate is False
 
+    pos_scores = [4] * 4 + [1] * 16
     pos_fail = evaluate_calibration_agreement_gate(
-        [4] * 4 + [1] * 16, [4] * 4 + [1] * 16, risk_tier="RL-3b"
+        pos_scores,
+        pos_scores,
+        risk_tier="RL-3b",
+        rater_a_ordinal_scores=pos_scores,
+        rater_b_ordinal_scores=pos_scores,
     )
     assert pos_fail.passes_irr_gate is False
+
+    # Missing dual-human scores must fail closed even on RL-5 with perfect judge-vs-human scores.
+    single_rater_fail = evaluate_calibration_agreement_gate(
+        [4] * 10 + [1] * 10,
+        [4] * 10 + [1] * 10,
+        risk_tier="RL-5",
+    )
+    assert single_rater_fail.passes_irr_gate is False
 
     # chargeback_three_pool.py: negative hourly demand fails closed.
     with pytest.raises(ValueError, match="finite and >= 0"):
@@ -108,7 +124,7 @@ def test_gold_summary_and_staged_mutants_killed() -> None:
 
     with open_runner_for_spans(spans_20) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 make_eval_result_row(f"e-n-{i}", "r-n", f"tr-g-{i:02d}", "g-mut-app")
                 for i in range(20)
@@ -139,13 +155,22 @@ def test_gold_summary_and_staged_mutants_killed() -> None:
                     "trace_id": f"tr-g-{i:02d}",
                     "apphub_application_id": "g-mut-app",
                     "rubric_id": "groundedness_4pt_v1",
-                    "rater_id": "sme_a",
+                    "rubric_version": "1.0",
+                    "rater_id": "sme_alice+sme_bob",
+                    "rater_a_id": "sme_alice",
+                    "rater_b_id": "sme_bob",
+                    "rater_a_score": h,
+                    "rater_b_score": h,
                     "sampling_stratum": "HEALTHY_POPULATION",
                     "rule0_pass": True,
                     "human_ordinal_score": h,
                     "human_pass": h >= 3,
                     "judge_ordinal_score": j,
                     "judge_pass": j >= 3,
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "calibration_snapshot_id": "test-cal-snap-v1",
+                    "validation_expiry_date": "2099-12-31",
                     "labeled_at": "2026-11-21T12:10:00+00:00",
                 }
                 for i, (h, j) in enumerate(cut_pairs)
@@ -170,13 +195,20 @@ def test_gold_summary_and_staged_mutants_killed() -> None:
                     "trace_id": f"tr-g-{i:02d}",
                     "apphub_application_id": "g-mut-app",
                     "rubric_id": "groundedness_4pt_v1",
-                    "rater_id": "sme_a",
+                    "rubric_version": "1.0",
+                    "rater_id": "sme_alice+sme_bob",
+                    "rater_a_id": "sme_alice",
+                    "rater_b_id": "sme_bob",
                     "sampling_stratum": "HEALTHY_POPULATION",
                     "rule0_pass": True,
                     "human_ordinal_score": None,
                     "human_pass": i < 10,
                     "judge_ordinal_score": None,
                     "judge_pass": i < 10,
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "calibration_snapshot_id": "test-cal-snap-v1",
+                    "validation_expiry_date": "2099-12-31",
                     "labeled_at": "2026-11-21T12:10:00+00:00",
                 }
                 for i in range(20)
@@ -259,7 +291,7 @@ def test_gold_staged_bu_isolation_and_synthetic_judge_exclusion() -> None:
             append=False,
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     **make_eval_result_row("ev-syn", "r-syn", "tr-bu-ok", "staged-mut-app"),
@@ -407,7 +439,7 @@ def test_unjudged_tail_and_bq_client_error_mutants_killed() -> None:
     ]
     with open_runner_for_spans(spans) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 make_eval_result_row(f"eh-{i}", "rh", f"tr-h-{i:02d}", "tail-mut-app")
                 for i in range(10)

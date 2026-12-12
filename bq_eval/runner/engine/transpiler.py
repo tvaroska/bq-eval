@@ -181,6 +181,7 @@ _ANONYMOUS_SQLITE_FN_MAP: dict[str, str] = {
     "STRPOS": "INSTR",
     "FORMAT_DATE": "BQ_FORMAT_DATE",
     "GENERATE_UUID": "BQ_GENERATE_UUID",
+    "LOG10": "BQ_LOG10",
 }
 
 _TEMPORAL_SINGLE_ARG_MAP: tuple[tuple[type[exp.Expr], str], ...] = (
@@ -581,6 +582,14 @@ def _rewrite_bq_scalar(node: exp.Expr) -> exp.Expr | None:
         rewritten = exp.Anonymous(
             this="BQ_MOD", expressions=[node.this.copy(), node.expression.copy()]
         )
+    elif (
+        isinstance(node, exp.Log)
+        and node.expression is not None
+        and isinstance(node.this, exp.Literal)
+        and not node.this.is_string
+        and str(node.this.this) == "10"
+    ):
+        rewritten = exp.Anonymous(this="BQ_LOG10", expressions=[node.expression.copy()])
     elif isinstance(node, (exp.SessionUser, exp.CurrentUser)):
         rewritten = exp.Anonymous(this="BQ_SESSION_USER", expressions=[])
     elif isinstance(node, exp.FarmFingerprint):

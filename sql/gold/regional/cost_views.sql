@@ -95,7 +95,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
     SELECT
       c.*,
       COALESCE(c.m_prov, d.provider, c.span_provider, 'google') AS provider,
-      COALESCE(c.m_lt, d.lifecycle_track, 'long_term_ga') AS lifecycle_track,
+      COALESCE(c.m_lt, d.lifecycle_track, 'unknown') AS lifecycle_track,
       COALESCE(c.m_mct, d.min_cache_tokens, 0) AS min_cache_tokens,
       IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) AS eff_cliff_threshold,
       (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) AS has_sku_match,
@@ -188,6 +188,8 @@ CREATE OR REPLACE VIEW `agent_eval.v_regional_bq_query_jobs` AS
 SELECT '${SOURCE_REGION}' AS source_region, job_id, apphub_application_id, outcome_id, total_bytes_billed, total_slot_ms, pricing_mode,
   COALESCE(NULLIF(query_cost_usd, 0.0), IF(pricing_mode = 'capacity_slot', (total_slot_ms / 3600000.0) * 0.04, (total_bytes_billed / 1099511627776.0) * 6.25)) AS query_cost_usd, created_at
 FROM `${BQ_QUERY_JOBS_RELATION}`
+WHERE created_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  AND created_at <= CURRENT_TIMESTAMP()
 UNION ALL
 SELECT '${SOURCE_REGION}' AS source_region, COALESCE(tc.job_id, CONCAT('unlinked:', tc.trace_id, ':', tc.span_id)) AS job_id,
   COALESCE(tc.trace_owner_app_id, 'unregistered_app') AS apphub_application_id, tc.outcome_id,

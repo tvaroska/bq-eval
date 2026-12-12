@@ -36,6 +36,8 @@ SELECT
     )
   ) AS bq_query_cost_usd
 FROM `${BQ_QUERY_JOBS_EFFECTIVE_RELATION}`
+WHERE created_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  AND created_at <= CURRENT_TIMESTAMP()
 GROUP BY 1, 2;
 
 CREATE OR REPLACE VIEW `agent_eval.v_infra_cost_estimate` AS

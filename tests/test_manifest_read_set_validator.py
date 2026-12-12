@@ -23,7 +23,12 @@ from tests.conftest import SQL_DIR
 
 pytestmark = pytest.mark.unit
 
-_REGIONAL_OUTWARD = ("v_optimizer_gold_export", "v_gold_worm_snapshot_candidates")
+_REGIONAL_OUTWARD = (
+    "v_optimizer_gold_export",
+    "v_pass_hat_k",
+    "v_march_of_nines_frontier",
+    "v_gold_worm_snapshot_candidates",
+)
 _HUB_OUTWARD = tuple(v for v in OUTWARD_CONTRACT_VIEWS if v not in _REGIONAL_OUTWARD)
 
 
@@ -151,7 +156,7 @@ def _build_mini_sql_tree(root: Path) -> tuple[Path, tuple[SqlManifestEntry, ...]
     _write(
         sql_dir,
         "gold/regional/ddl.sql",
-        "CREATE TABLE IF NOT EXISTS `agent_eval.eval_results` (x INT64);\n"
+        "CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results` (x INT64);\n"
         "CREATE TABLE IF NOT EXISTS `agent_eval.sme_labels` (x INT64);\n",
     )
     _write(
@@ -297,7 +302,7 @@ def test_rule_open_only_boundary_rejects_restricted_and_direct_eval_results(tmp_
     assert any(
         "gold/hub/handoff_health.sql" in e
         and "v_bad_verdict_leak" in e
-        and "agent_eval.eval_results" in e
+        and "agent_eval_internal.eval_results" in e
         and "rule open-only-boundary" in e
         for e in errs_ev
     ), errs_ev

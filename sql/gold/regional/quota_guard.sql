@@ -103,7 +103,7 @@ today_billed_usage AS (
       SUM(judge_input_tokens + judge_output_tokens + judge_thinking_tokens),
       0
     ) AS tokens_used_today
-  FROM `agent_eval.eval_results`
+  FROM `agent_eval.v_eval_verdicts_text_free`
   WHERE DATE(evaluated_at) = CURRENT_DATE('UTC')
     AND NOT COALESCE(is_synthetic, FALSE)
 ),
@@ -157,7 +157,7 @@ app_billed_usage AS (
       SUM(judge_input_tokens + judge_output_tokens + judge_thinking_tokens),
       0
     ) AS app_tokens_used_today
-  FROM `agent_eval.eval_results`
+  FROM `agent_eval.v_eval_verdicts_text_free`
   WHERE DATE(evaluated_at) = CURRENT_DATE('UTC')
     AND NOT COALESCE(is_synthetic, FALSE)
   GROUP BY apphub_application_id
@@ -214,6 +214,7 @@ BEGIN
   DECLARE v_quota_date_utc DATE DEFAULT DATE(v_now_utc);
   DECLARE v_lookback_hours INT64 DEFAULT LEAST(168, GREATEST(1, COALESCE(p_lookback_hours, 24)));
   DECLARE v_rubric_model STRING DEFAULT NULL;
+  DECLARE v_rubric_prompt_sha256 STRING DEFAULT NULL;
   DECLARE v_remote_model_fqn STRING DEFAULT NULL;
   DECLARE v_eval_run_id STRING DEFAULT COALESCE(
     NULLIF(TRIM(p_eval_run_id), ''),
@@ -251,6 +252,12 @@ BEGIN
   IF v_rubric_model IS NULL THEN
     RAISE USING MESSAGE = CONCAT('Unknown p_rubric_id in agent_eval.rubrics: ', COALESCE(p_rubric_id, 'NULL'));
   END IF;
+  SET v_rubric_prompt_sha256 = (
+    SELECT TO_HEX(SHA256(COALESCE(rubric_prompt, '')))
+    FROM `agent_eval.rubrics`
+    WHERE rubric_id = p_rubric_id
+    LIMIT 1
+  );
   SET v_remote_model_fqn = IF(
     v_rubric_model = 'gemini-4-argon',
     '`agent_eval.gemini_4_argon_judge`',
@@ -269,7 +276,7 @@ BEGIN
     ),
     recent_scored AS (
       SELECT DISTINCT trace_id, rubric_id
-      FROM `agent_eval.eval_results`
+      FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results`
       WHERE DATE(evaluated_at) >= DATE_SUB(v_quota_date_utc, INTERVAL 7 DAY)
         AND rubric_id = p_rubric_id
         AND NOT COALESCE(is_synthetic, FALSE)
@@ -387,7 +394,7 @@ BEGIN
             SELECT
               apphub_application_id,
               COALESCE(SUM(judge_input_tokens + judge_output_tokens + judge_thinking_tokens), 0) AS used_tokens
-            FROM `agent_eval.eval_results`
+            FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results`
             WHERE DATE(evaluated_at) = v_quota_date_utc
               AND NOT COALESCE(is_synthetic, FALSE)
             GROUP BY apphub_application_id
@@ -491,7 +498,7 @@ BEGIN
     -- Fail closed to REJECTED outside the 4-point ordinal scale (`specs/gold.md`) and pin deterministic temperature 0 + seed.
     EXECUTE IMMEDIATE CONCAT(
       """
-      INSERT INTO `agent_eval.eval_results` (
+      INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results` (
         eval_id,
         eval_run_id,
         trace_id,
@@ -500,6 +507,9 @@ BEGIN
         rubric_id,
         rubric_version,
         judge_model,
+        judge_model_snapshot_id,
+        judge_prompt_sha256,
+        seed,
         sampling_stratum,
         rule0_pass,
         reasoning_trace,
@@ -521,6 +531,9 @@ BEGIN
         rubric_id,
         rubric_version,
         @judge_model AS judge_model,
+        COALESCE(NULLIF(JSON_VALUE(full_response, '$.modelVersion'), ''), @judge_model) AS judge_model_snapshot_id,
+        @judge_prompt_sha256 AS judge_prompt_sha256,
+        42 AS seed,
         sampling_stratum,
         step1_pass AS rule0_pass,
         IF(
@@ -564,6 +577,7 @@ BEGIN
     USING
       v_eval_run_id AS eval_run_id,
       v_rubric_model AS judge_model,
+      v_rubric_prompt_sha256 AS judge_prompt_sha256,
       v_thinking_headroom AS thinking_headroom;
 
     UPDATE `agent_eval.eval_daily_quota_reservations`

@@ -15,8 +15,9 @@ from typing import Any
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
+from bq_eval.core.engine.sql_render import render_sql
 from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
-from bq_eval.runner.contract.spec import RunnerConfig, RunnerQueryResult
+from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig, RunnerQueryResult
 from bq_eval.runner.engine.bronze_bridge import (
     BRONZE_LOG_EXTRA_COLS,
     BRONZE_SPAN_EXTRA_COLS,
@@ -227,7 +228,7 @@ def seed_region_workload(
         append=True,
     )
     region.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_internal.eval_results",
         [
             {
                 "eval_id": f"ev-{prefix}-{sp.trace_id}",
@@ -235,7 +236,11 @@ def seed_region_workload(
                 "trace_id": sp.trace_id,
                 "apphub_application_id": app_id,
                 "rubric_id": "groundedness_4pt_v1",
+                "rubric_version": "1.0",
                 "judge_model": "gemini-3.8-flash",
+                "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                "judge_prompt_sha256": "test-prompt-sha256-v1",
+                "seed": 42,
                 "sampling_stratum": "ERROR_OR_SLA_TAIL" if sp.latency_ms > 5000 else "CANARY_5PCT",
                 "rule0_pass": True,
                 "reasoning_trace": f"PRIVATE_RATIONALE_{prefix.upper()}",
@@ -373,7 +378,7 @@ def seed_shared_app_region(  # noqa: PLR0913
         "silver_ref.allowed_models",
         [
             {
-                "provider": "gcp",
+                "provider": "google",
                 "model": "gemini-3.8-flash",
                 "region": region_name,
                 "environment": "prod",
@@ -455,7 +460,7 @@ def seed_shared_app_region(  # noqa: PLR0913
         append=True,
     )
     region.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_internal.eval_results",
         [
             {
                 "eval_id": f"ev-{tag}-{sp.trace_id}",
@@ -463,7 +468,11 @@ def seed_shared_app_region(  # noqa: PLR0913
                 "trace_id": sp.trace_id,
                 "apphub_application_id": app_id,
                 "rubric_id": "groundedness_4pt_v1",
+                "rubric_version": "1.0",
                 "judge_model": "gemini-3.8-flash",
+                "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                "judge_prompt_sha256": "test-prompt-sha256-v1",
+                "seed": 42,
                 "sampling_stratum": "CANARY_5PCT",
                 "rule0_pass": True,
                 "reasoning_trace": f"PRIVATE_{tag}",
@@ -638,9 +647,10 @@ def extract_selected_candidates_query(  # noqa: PLR0913
     select_cols: str = "trace_id, apphub_application_id, est_call_tokens",
 ) -> str:
     """Extract the `_quota_selected_candidates` SELECT from `quota_guard.sql` with bound test params."""
+    rendered_sql = render_sql(quota_sql, OFFLINE_DEPLOY_SETTINGS)
     start_marker = "CREATE OR REPLACE TEMP TABLE _quota_selected_candidates AS\n"
     end_marker = ";\n\n    SET v_selected_count"
-    inner = quota_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
+    inner = rendered_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
     return (
         inner.replace("p_rubric_id", f"'{rubric_id}'")
         .replace("v_quota_date_utc", f"DATE '{quota_date_utc}'")

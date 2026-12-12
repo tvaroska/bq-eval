@@ -206,7 +206,7 @@ def _seed_tombstone_and_job_region(region: OfflineSqlRunner) -> None:
         append=True,
     )
     region.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_internal.eval_results",
         [
             make_eval_result_row(
                 "ev-del-1", "run-1", "tr-t1", "tomb-app", evaluated_at="2026-11-25T10:06:00+00:00"
@@ -268,7 +268,9 @@ def test_tombstones_verdict_removal_and_job_edit_sync_to_hub() -> None:
             ],
             append=True,
         )
-        region.conn.execute("DELETE FROM agent_eval__eval_results WHERE eval_id = 'ev-del-1'")
+        region.conn.execute(
+            "DELETE FROM agent_eval_internal__eval_results WHERE eval_id = 'ev-del-1'"
+        )
         region.conn.execute(
             "UPDATE agent_eval__bq_query_jobs SET query_cost_usd = 0.45 WHERE job_id = 'job-edit-1'"
         )

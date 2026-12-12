@@ -29,6 +29,9 @@ locals {
   effective_storage_kms_key_name = (
     var.storage_kms_key_name != "" ? var.storage_kms_key_name : var.kms_key_name
   )
+  effective_log_bucket_location = (
+    var.log_bucket_location != "" ? var.log_bucket_location : var.region
+  )
 
   required_apis = toset(
     local.effective_create_rtbf_kms ? concat(local.base_apis, ["cloudkms.googleapis.com"]) : local.base_apis
@@ -237,6 +240,13 @@ resource "google_storage_bucket" "shared" {
       }
     }
   }
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.effective_storage_kms_key_name != ""
+      error_message = "deployment_profile = \"regulated_prod\" requires kms_key_name or storage_kms_key_name for CMEK encryption on the shared GCS bucket."
+    }
+  }
 }
 
 data "google_storage_bucket" "shared" {
@@ -266,6 +276,13 @@ resource "google_storage_bucket" "gold_worm_archive" {
     for_each = local.effective_storage_kms_key_name != "" ? [1] : []
     content {
       default_kms_key_name = local.effective_storage_kms_key_name
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.effective_storage_kms_key_name != ""
+      error_message = "deployment_profile = \"regulated_prod\" requires kms_key_name or storage_kms_key_name for CMEK encryption on the Gold WORM bucket."
     }
   }
 
@@ -310,6 +327,13 @@ resource "google_bigquery_dataset" "agent_eval" {
     }
   }
 
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || var.kms_key_name != ""
+      error_message = "deployment_profile = \"regulated_prod\" requires kms_key_name for CMEK encryption on agent_eval."
+    }
+  }
+
   depends_on = [google_project_service.apis]
 }
 
@@ -331,6 +355,13 @@ resource "google_bigquery_dataset" "agent_eval_internal" {
     }
   }
 
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || var.kms_key_name != ""
+      error_message = "deployment_profile = \"regulated_prod\" requires kms_key_name for CMEK encryption on agent_eval_internal."
+    }
+  }
+
   depends_on = [google_project_service.apis]
 }
 
@@ -349,6 +380,13 @@ resource "google_bigquery_dataset" "agent_eval_handoff" {
     for_each = var.kms_key_name != "" ? [1] : []
     content {
       kms_key_name = var.kms_key_name
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || var.kms_key_name != ""
+      error_message = "deployment_profile = \"regulated_prod\" requires kms_key_name for CMEK encryption on agent_eval_handoff."
     }
   }
 
@@ -451,6 +489,13 @@ resource "google_bigquery_dataset" "silver" {
     }
   }
 
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || var.kms_key_name != ""
+      error_message = "deployment_profile = \"regulated_prod\" requires kms_key_name for CMEK encryption on Silver datasets."
+    }
+  }
+
   depends_on = [google_project_service.apis]
 }
 
@@ -469,6 +514,13 @@ resource "google_bigquery_dataset" "workflow_events_landing" {
     for_each = var.kms_key_name != "" ? [1] : []
     content {
       kms_key_name = var.kms_key_name
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || var.kms_key_name != ""
+      error_message = "deployment_profile = \"regulated_prod\" requires kms_key_name for CMEK encryption on workflow_events landing datasets."
     }
   }
 
@@ -538,10 +590,17 @@ resource "google_logging_project_bucket_config" "default_analytics" {
   count = var.create_logging_link ? 1 : 0
 
   project          = var.project_id
-  location         = "global"
+  location         = local.effective_log_bucket_location
   bucket_id        = "_Default"
   enable_analytics = true
   retention_days   = var.manage_default_log_retention ? var.default_log_retention_days : null
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.effective_log_bucket_location != "global"
+      error_message = "deployment_profile = \"regulated_prod\" forbids a global Cloud Logging bucket; configure a regional log_bucket_location."
+    }
+  }
 
   depends_on = [google_project_service.apis]
 }
@@ -550,7 +609,7 @@ resource "google_logging_linked_dataset" "obs_logs" {
   count = var.create_logging_link ? 1 : 0
 
   parent      = "projects/${var.project_id}"
-  location    = "global"
+  location    = local.effective_log_bucket_location
   bucket      = google_logging_project_bucket_config.default_analytics[0].bucket_id
   link_id     = "obs_logs"
   description = "Cloud Logging _Default analytics linked dataset (_AllLogs) for gateway requests and events."

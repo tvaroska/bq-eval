@@ -101,7 +101,7 @@ def _seed_three_applications(region: OfflineSqlRunner) -> None:
     add(_UNJUDGED, "plain", 3, never_closed=1, failing=None)
     populate_runner_from_spans(region, spans)
     region.load_rows("silver_internal.workflow_events_sor", events, append=True)
-    region.load_rows("agent_eval.eval_results", verdicts, append=True)
+    region.load_rows("agent_eval_internal.eval_results", verdicts, append=True)
     seed_sme_confusion(
         region,
         _CALIBRATED,
@@ -350,7 +350,7 @@ def test_rollup_reads_the_status_view_of_its_own_variant_and_states_the_rule_onc
     gold = SQL_DIR / "gold"
     rollup_sql = (gold / "shared" / "outcome_rollup.sql").read_text(encoding="utf-8")
     assert rollup_sql.count("${OUTCOME_CALIBRATION_STATUS_RELATION}") == 1
-    assert rollup_sql.count("calibration_status != 'CALIBRATED'") == 1
+    assert rollup_sql.count("NOT COALESCE(judge_is_calibrated, FALSE)") == 1
     for reader in (
         gold / "shared" / "calibrated_summary.sql",
         gold / "hub" / "cpvo_views.sql",
@@ -399,7 +399,7 @@ def test_step3_eval_runs_verified_outcome_rate_requires_calibrated_judge() -> No
                     )
                 )
         populate_runner_from_spans(region, spans)
-        region.load_rows("agent_eval.eval_results", verdicts, append=True)
+        region.load_rows("agent_eval_internal.eval_results", verdicts, append=True)
         seed_sme_confusion(
             region,
             _CALIBRATED,
@@ -594,7 +594,7 @@ def test_cross_app_uncalibrated_failing_verdict_does_not_poison_calibrated_slice
 
         populate_runner_from_spans(region, spans)
         region.load_rows("silver_internal.workflow_events_sor", events, append=True)
-        region.load_rows("agent_eval.eval_results", verdicts, append=True)
+        region.load_rows("agent_eval_internal.eval_results", verdicts, append=True)
         seed_sme_confusion(
             region,
             _CALIBRATED,

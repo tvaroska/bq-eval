@@ -41,7 +41,11 @@ def _build_enterprise_parity_eval_rows() -> list[dict[str, object]]:
                 "outcome_id": f"out-f3-{i:03d}",
                 "apphub_application_id": "cal-app",
                 "rubric_id": "groundedness_4pt_v1",
+                "rubric_version": "1.0",
                 "judge_model": "gemini-3.8-flash",
+                "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                "judge_prompt_sha256": "test-prompt-sha256-v1",
+                "seed": 42,
                 "sampling_stratum": "CANARY_5PCT",
                 "rule0_pass": True,
                 "reasoning_trace": "rationale",
@@ -64,7 +68,11 @@ def _build_enterprise_parity_eval_rows() -> list[dict[str, object]]:
                         "outcome_id": "out-f3-000",
                         "apphub_application_id": "cal-app",
                         "rubric_id": "groundedness_4pt_v1",
+                        "rubric_version": "1.0",
                         "judge_model": "gemini-3.8-flash",
+                        "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                        "judge_prompt_sha256": "test-prompt-sha256-v1",
+                        "seed": 42,
                         "sampling_stratum": "CANARY_5PCT",
                         "rule0_pass": True,
                         "reasoning_trace": "older dup",
@@ -160,7 +168,7 @@ def test_shipped_enterprise_views_value_parity_dedup_and_latest_verdict() -> Non
     cm = ConfusionMatrix(tp=87, fn=2, tn=7, fp=4)
     with open_runner_for_spans(py_spans) as runner:
         runner.load_rows(
-            "agent_eval.eval_results", _build_enterprise_parity_eval_rows(), append=False
+            "agent_eval_internal.eval_results", _build_enterprise_parity_eval_rows(), append=False
         )
         seed_sme_confusion(runner, "cal-app", cm)
 
@@ -360,7 +368,11 @@ def test_calibrated_rate_uses_production_strata() -> None:
                     "trace_id": f"tr-ph-{i:02d}",
                     "apphub_application_id": "prod-strata-app",
                     "rubric_id": "groundedness_4pt_v1",
+                    "rubric_version": "1.0",
                     "judge_model": "gemini-3.8-flash",
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "seed": 42,
                     "sampling_stratum": "CANARY_5PCT",
                     "rule0_pass": True,
                     "ordinal_score": 4 if i < 12 else 1,
@@ -380,7 +392,11 @@ def test_calibrated_rate_uses_production_strata() -> None:
                     "trace_id": f"tr-pt-{i:02d}",
                     "apphub_application_id": "prod-strata-app",
                     "rubric_id": "groundedness_4pt_v1",
+                    "rubric_version": "1.0",
                     "judge_model": "gemini-3.8-flash",
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "seed": 42,
                     "sampling_stratum": "ERROR_OR_SLA_TAIL",
                     "rule0_pass": True,
                     "ordinal_score": 4 if i < 1 else 1,
@@ -400,7 +416,11 @@ def test_calibrated_rate_uses_production_strata() -> None:
                     "trace_id": f"tr-gym-{i:02d}",
                     "apphub_application_id": "prod-strata-app",
                     "rubric_id": "groundedness_4pt_v1",
+                    "rubric_version": "1.0",
                     "judge_model": "gemini-3.8-flash",
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "seed": 42,
                     "sampling_stratum": "ERROR_OR_SLA_TAIL",
                     "rule0_pass": True,
                     "ordinal_score": 1,
@@ -412,7 +432,7 @@ def test_calibrated_rate_uses_production_strata() -> None:
                     "evaluated_at": "2026-11-21T12:30:00+00:00",
                 }
             )
-        runner.load_rows("agent_eval.eval_results", eval_rows, append=False)
+        runner.load_rows("agent_eval_internal.eval_results", eval_rows, append=False)
         seed_sme_confusion(
             runner,
             "prod-strata-app",
@@ -518,7 +538,7 @@ def test_summary_all_rubrics() -> None:
                     },
                 )
             )
-        runner.load_rows("agent_eval.eval_results", eval_rows, append=False)
+        runner.load_rows("agent_eval_internal.eval_results", eval_rows, append=False)
         seed_sme_confusion(
             runner,
             "two-rubric-app",

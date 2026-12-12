@@ -458,6 +458,14 @@ BROKEN_TURNS: dict[str, Callable[[str], list[dict[str, object]]]] = {
             "bq_eval.protected_block_sha256": "b" * 64,
         },
     ),
+    "SKILL_PIN": lambda t: _turn(
+        t,
+        root_attrs={
+            "gen_ai.skill.name": "pinned-skill",
+            "bq_eval.protected_block_sha256": "a" * 64,
+            "bq_eval.skill_sha256": "d" * 64,
+        },
+    ),
 }
 
 

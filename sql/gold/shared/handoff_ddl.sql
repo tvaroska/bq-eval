@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_t
   span_count INT64,
   model_call_count INT64,
   tool_call_count INT64,
+  repeated_tool_call_count INT64,
   tool_error_count INT64,
   http_429_count INT64,
   content_missing_call_count INT64,
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_t
   sampling_probability FLOAT64,
   scaled_trace_weight FLOAT64,
   cache_hit_ratio FLOAT64,
+  context_layer_sha256 STRING,
   has_trace_payload BOOL NOT NULL,
   empty_prior_history BOOL NOT NULL,
   payload_read_incomplete BOOL NOT NULL,
@@ -165,6 +167,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_s
   judge_model_snapshot_id STRING,
   judge_prompt_sha256 STRING,
   calibration_snapshot_id STRING,
+  context_layer_sha256 STRING,
   validation_expiry_date DATE,
   labeled_at TIMESTAMP NOT NULL,
   staged_at TIMESTAMP NOT NULL

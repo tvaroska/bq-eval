@@ -532,7 +532,9 @@ def evaluate_calibration_agreement_gate(  # noqa: PLR0913
         and n_neg >= MIN_CALIBRATED_REF_PER_CLASS
         and judge_ac2 >= eff_ac2
         and cutpoint >= cutpoint_threshold
-        and (sme_ac2 is None or (dual_pairs >= min_pairs and sme_ac2 >= eff_ac2))
+        and sme_ac2 is not None
+        and dual_pairs >= min_pairs
+        and sme_ac2 >= eff_ac2
     )
     return AgreementGateVerdict(
         passes_irr_gate=passes,

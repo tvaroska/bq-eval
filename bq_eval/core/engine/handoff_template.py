@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,23 +64,288 @@ def build_default_batch_id(source_region: str, from_dt: datetime, to_dt: datetim
     return f"xfer-{source_region}-{f_tag}-{t_tag}"
 
 
-def compute_transfer_manifest_sha256(
+MANIFEST_CONTENT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "gold_handoff_trace_eval": (
+        ("trace_id", "s"),
+        ("apphub_application_id", "s"),
+        ("business_unit", "s"),
+        ("effective_risk_tier", "s"),
+        ("outcome_id", "s"),
+        ("rule0_pass", "b"),
+        ("trace_span_cost_usd", "f"),
+        ("weighted_burndown_tokens", "f"),
+        ("span_count", "i"),
+        ("model_call_count", "i"),
+        ("has_trace_payload", "b"),
+        ("prior_turn_matched", "b"),
+    ),
+    "gold_handoff_outcomes": (
+        ("outcome_id", "s"),
+        ("apphub_application_id", "s"),
+        ("business_unit", "s"),
+        ("outcome_status", "s"),
+        ("is_verified", "b"),
+        ("trace_count", "i"),
+        ("model_cost_usd", "f"),
+        ("span_judge_cost_usd", "f"),
+        ("ai_cost_usd", "f"),
+        ("infra_cost_usd", "f"),
+    ),
+    "gold_handoff_outcome_traces": (
+        ("outcome_id", "s"),
+        ("trace_id", "s"),
+        ("business_unit", "s"),
+        ("verdict_cost_share", "f"),
+    ),
+    "gold_handoff_eval_verdicts": (
+        ("eval_id", "s"),
+        ("trace_id", "s"),
+        ("apphub_application_id", "s"),
+        ("rubric_id", "s"),
+        ("rubric_version", "s"),
+        ("judge_model_snapshot_id", "s"),
+        ("judge_prompt_sha256", "s"),
+        ("sampling_stratum", "s"),
+        ("rule0_pass", "b"),
+        ("ordinal_score", "i"),
+        ("binary_pass", "b"),
+        ("judge_status", "s"),
+        ("is_synthetic", "b"),
+    ),
+    "gold_handoff_sme_labels": (
+        ("label_id", "s"),
+        ("trace_id", "s"),
+        ("apphub_application_id", "s"),
+        ("rubric_id", "s"),
+        ("rubric_version", "s"),
+        ("rater_a_id", "s"),
+        ("rater_b_id", "s"),
+        ("human_ordinal_score", "i"),
+        ("human_pass", "b"),
+        ("judge_ordinal_score", "i"),
+        ("judge_pass", "b"),
+        ("judge_model_snapshot_id", "s"),
+        ("judge_prompt_sha256", "s"),
+        ("validation_expiry_date", "d"),
+    ),
+    "gold_handoff_bq_query_jobs": (
+        ("job_id", "s"),
+        ("apphub_application_id", "s"),
+        ("outcome_id", "s"),
+        ("total_bytes_billed", "i"),
+        ("total_slot_ms", "i"),
+        ("pricing_mode", "s"),
+        ("query_cost_usd", "f"),
+    ),
+    "gold_handoff_tombstones": (
+        ("entity_type", "s"),
+        ("entity_id", "s"),
+        ("reason", "s"),
+    ),
+    "gold_handoff_staging_runs": (
+        ("run_id", "s"),
+        ("run_status", "s"),
+        ("refusal_reason", "s"),
+        ("trace_eval_count", "i"),
+        ("outcome_count", "i"),
+        ("sanitized_value_count", "i"),
+    ),
+    "gold_handoff_open_waterfall": (
+        ("trace_id", "s"),
+        ("span_id", "s"),
+        ("apphub_application_id", "s"),
+        ("model_name", "s"),
+        ("status_code", "s"),
+        ("span_call_ok", "b"),
+        ("serving_traffic_type", "s"),
+        ("input_tokens", "i"),
+        ("output_tokens", "i"),
+        ("weighted_burndown_tokens", "f"),
+        ("span_cost_usd", "f"),
+    ),
+    "gold_handoff_open_kpi": (
+        ("usage_hour", "t"),
+        ("apphub_application_id", "s"),
+        ("model_name", "s"),
+        ("finops_traffic_type", "s"),
+        ("serving_traffic_type", "s"),
+        ("span_count", "i"),
+        ("input_tokens", "i"),
+        ("output_tokens", "i"),
+        ("weighted_burndown_tokens", "f"),
+        ("total_cost_usd", "f"),
+    ),
+    "gold_handoff_request_reconciliation": (
+        ("usage_hour", "t"),
+        ("apphub_application_id", "s"),
+        ("model_name", "s"),
+        ("otel_span_count", "i"),
+        ("server_request_count", "i"),
+        ("otel_total_tokens", "i"),
+        ("server_total_tokens", "i"),
+        ("reconciliation_status", "s"),
+    ),
+    "gold_handoff_nudge_events": (
+        ("event_id", "s"),
+        ("trace_owner_app_id", "s"),
+        ("nudge_id", "s"),
+        ("event_type", "s"),
+        ("feedback_reason", "s"),
+    ),
+    "gold_handoff_burst_metrics_1m": (
+        ("minute_utc", "t"),
+        ("runtime_pool_id", "s"),
+        ("trace_owner_app_id", "s"),
+        ("risk_tier", "s"),
+        ("weighted_burndown_units", "f"),
+        ("committed_capacity_units", "f"),
+        ("peak_burst_ratio", "f"),
+        ("http_429_count", "i"),
+    ),
+    "gold_handoff_app_registry": (
+        ("app_id", "s"),
+        ("apphub_application_id", "s"),
+        ("environment", "s"),
+        ("owner", "s"),
+        ("business_unit", "s"),
+        ("risk_tier", "s"),
+        ("sampling_mode", "s"),
+        ("validation_expiry_date", "d"),
+    ),
+    "gold_handoff_capacity_pools": (
+        ("order_id", "s"),
+        ("pool_id", "s"),
+        ("runtime_pool_id", "s"),
+        ("model", "s"),
+        ("region", "s"),
+        ("committed_units", "f"),
+        ("unit_rate", "f"),
+        ("renewal_type", "s"),
+        ("expiry_date", "d"),
+    ),
+    "gold_handoff_capacity_allocations": (
+        ("allocation_id", "s"),
+        ("pool_id", "s"),
+        ("runtime_pool_id", "s"),
+        ("app_id", "s"),
+        ("cost_center", "s"),
+        ("funded_units", "f"),
+    ),
+    "gold_handoff_allowed_models": (
+        ("provider", "s"),
+        ("model", "s"),
+        ("region", "s"),
+        ("environment", "s"),
+        ("business_unit", "s"),
+        ("risk_tier", "s"),
+        ("app_id", "s"),
+        ("is_allowed", "b"),
+        ("invokable_status", "s"),
+        ("zdr_allowed", "b"),
+        ("lifecycle_tier", "s"),
+        ("eol_date", "d"),
+        ("migration_target_model", "s"),
+    ),
+    "gold_handoff_workload_thresholds": (
+        ("apphub_application_id", "s"),
+        ("cost_center", "s"),
+        ("sla_latency_ms", "f"),
+        ("max_tool_calls", "i"),
+        ("monthly_budget_usd", "f"),
+        ("is_external_counterparty", "b"),
+        ("funded_gsus", "f"),
+        ("lifecycle_track_policy", "s"),
+    ),
+}
+
+
+def _fmt_manifest_bool(val: object) -> str:
+    if isinstance(val, bool):
+        return "1" if val else "0"
+    if isinstance(val, (int, float)):
+        return "1" if val != 0 else "0"
+    return "1" if str(val).strip().lower() in {"1", "true", "t"} else "0"
+
+
+def _fmt_manifest_float(val: object) -> str:
+    scaled = float(str(val)) * 1_000_000.0
+    rounded = math.floor(scaled + 0.5) if scaled >= 0 else -math.floor(-scaled + 0.5)
+    return str(rounded)
+
+
+def _fmt_manifest_ts(val: object, col_name: str) -> str:
+    raw = str(val).strip()
+    if raw.endswith(" UTC"):
+        raw = f"{raw[:-4]}+00:00"
+    return format_bq_ts(parse_iso_utc(raw, col_name))
+
+
+def _fmt_manifest_cell(val: object, kind: str, col_name: str) -> str:
+    if val is None:
+        return ""
+    if kind == "t":
+        return _fmt_manifest_ts(val, col_name)
+    dispatch: dict[str, Callable[[object], str]] = {
+        "s": str,
+        "i": lambda v: str(int(str(v))),
+        "b": _fmt_manifest_bool,
+        "f": _fmt_manifest_float,
+        "d": lambda v: str(v)[:10],
+    }
+    formatter = dispatch.get(kind)
+    if formatter is None:
+        raise ValueError(f"Unsupported manifest column kind: {kind!r}")
+    return formatter(val)
+
+
+def compute_table_content_digest(
+    table_name: str,
+    rows: Sequence[Mapping[str, object]],
+) -> str:
+    """Compute the order-independent SHA-256 content digest for one transferred hand-off table."""
+    if not rows:
+        return "empty"
+    col_specs = MANIFEST_CONTENT_COLUMNS[table_name]
+    row_hashes = sorted(
+        hashlib.sha256(
+            "|".join(
+                _fmt_manifest_cell(row.get(col_name), kind, col_name)
+                for col_name, kind in col_specs
+            ).encode("utf-8")
+        ).hexdigest()
+        for row in rows
+    )
+    return hashlib.sha256(",".join(row_hashes).encode("utf-8")).hexdigest()
+
+
+def compute_transfer_manifest_sha256(  # noqa: PLR0913
     *,
     source_region: str,
     batch_id: str,
     window_from_time: str,
     window_to_time: str,
     counts: Mapping[str, int],
+    table_rows: Mapping[str, Sequence[Mapping[str, object]]] | None = None,
+    table_digests: Mapping[str, str] | None = None,
 ) -> str:
     """Compute the canonical SHA-256 digest matching BigQuery SQL, Terraform, and offline adapters."""
     bq_from = format_bq_ts(parse_iso_utc(window_from_time, "window_from_time"))
     bq_to = format_bq_ts(parse_iso_utc(window_to_time, "window_to_time"))
+    digests: list[str] = []
+    for tname in TRANSFERRED_HANDOFF_TABLES:
+        if table_digests is not None and tname in table_digests:
+            digests.append(table_digests[tname])
+        elif table_rows is not None and tname in table_rows:
+            digests.append(compute_table_content_digest(tname, table_rows[tname]))
+        else:
+            digests.append("empty")
     parts = [
         source_region,
         batch_id,
         bq_from,
         bq_to,
         *(str(int(counts.get(k, 0))) for k in TRANSFERRED_HANDOFF_TABLES),
+        *digests,
     ]
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 

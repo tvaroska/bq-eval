@@ -219,7 +219,7 @@ def build_showcase_page_view(
                     CellView(text="Every production trace sent to LLM judge"),
                 ),
                 (
-                    CellView(text="Tier 1 ($0 Deterministic SQL Checks)"),
+                    CellView(text="Tier 1 (0-Token Deterministic SQL Checks)"),
                     CellView(text=f"{roi.tier1_sql_evaluated_traces:,}", align_right=True),
                     CellView(text="$0.00", align_right=True, strong=True),
                     CellView(
@@ -252,9 +252,18 @@ def build_showcase_page_view(
         ),
     )
 
+    has_calibrated_app = any(
+        s.calibration_status == "CALIBRATED" and s.calibrated_pass_rate is not None
+        for s in artifacts.summaries.values()
+    )
     receipt_cards: list[CardView] = [roi_card]
     if artifacts.live_receipt is not None:
-        receipt_cards.extend(build_live_receipt_cards(artifacts.live_receipt))
+        receipt_cards.extend(
+            build_live_receipt_cards(
+                artifacts.live_receipt,
+                has_calibrated_app=has_calibrated_app,
+            )
+        )
 
     rec = artifacts.pareto.recommended_default
     pareto_banner_text = (
@@ -308,12 +317,8 @@ def build_showcase_page_view(
         CardView(
             title="Zero-Fabrication (0.00%) Cost-vs-Quality Pareto Frontier",
             subtitle=(
-                (
-                    "Derived from corpus traces. "
-                    if artifacts.finops_model_source == "derived_from_corpus"
-                    else "Illustrative reference model options (not measured from this corpus). "
-                )
-                + "Disqualifies any model option with fabrication_rate > 0.0% or rule0_pass_rate < 98.0%."
+                "Derived from calibrated corpus traces (fail-closed NULL when no application is CALIBRATED). "
+                "Disqualifies any model option with fabrication_rate > 0.0% or rule0_pass_rate < 98.0%."
             ),
             table=build_pareto_table(artifacts.pareto),
             banner=BannerView(

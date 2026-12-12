@@ -206,7 +206,14 @@ def test_write_and_tool_gates_fail_closed() -> None:
     ):
         spans.extend(
             (
-                make_span(tid, f"sp-r-{idx}", app_id="wr-app", offset_s=idx, base_time=base),
+                make_span(
+                    tid,
+                    f"sp-r-{idx}",
+                    app_id="wr-app",
+                    offset_s=idx,
+                    attributes={"user.id": "requester-alice"},
+                    base_time=base,
+                ),
                 make_tool_span(
                     tid,
                     f"sp-t-{idx}",
@@ -218,7 +225,7 @@ def test_write_and_tool_gates_fail_closed() -> None:
                     attributes={
                         "bq_eval.action_id": aid,
                         "gen_ai.tool.call.arguments": '{"amount":500}',
-                        "enduser.id": "requester-alice",
+                        "user.id": "requester-alice",
                     },
                     base_time=base,
                 ),
@@ -231,7 +238,7 @@ def test_write_and_tool_gates_fail_closed() -> None:
                 "sp-ut-root",
                 app_id="rl1-app",
                 offset_s=5,
-                attributes={"enduser.id": "attested-bob"},
+                attributes={"user.id": "attested-bob"},
                 base_time=base,
             ),
             make_tool_span(
@@ -269,7 +276,7 @@ def test_write_and_tool_gates_fail_closed() -> None:
                     op_name="gateway_ingress",
                     service_name="ai-gateway",
                     include_usage=False,
-                    extra_attrs={"bq_eval.caller_app_id": "rl1-app", "enduser.id": "attested-bob"},
+                    extra_attrs={"bq_eval.caller_app_id": "rl1-app", "user.id": "attested-bob"},
                 )
             ],
             append=True,
@@ -410,7 +417,7 @@ def test_unknown_cost_is_null() -> None:
             append=True,
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 make_eval_result_row(
                     "ev-unpriced-judge",

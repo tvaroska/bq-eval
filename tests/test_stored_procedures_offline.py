@@ -414,7 +414,7 @@ def test_run_daily_quota_guarded_judge_commits_blocks_and_records_errors() -> No
             "run-commit",
         )
         ev_rows = runner.query(
-            "SELECT trace_id, judge_status, ordinal_score FROM `agent_eval.eval_results` WHERE eval_run_id = 'run-commit'"
+            "SELECT trace_id, judge_status, ordinal_score FROM `agent_eval_internal.eval_results` WHERE eval_run_id = 'run-commit'"
         ).rows
         assert len(ev_rows) == 1 and ev_rows[0]["judge_status"] == "SCORED"
         res_rows = runner.query(
@@ -550,7 +550,7 @@ def test_run_daily_quota_guarded_judge_stamps_tail_and_canary_strata() -> None:
         rows_0 = {
             str(r["trace_id"]): str(r["sampling_stratum"])
             for r in runner.query(
-                "SELECT trace_id, sampling_stratum FROM `agent_eval.eval_results` "
+                "SELECT trace_id, sampling_stratum FROM `agent_eval_internal.eval_results` "
                 "WHERE eval_run_id = 'run-tail-only'"
             ).rows
         }
@@ -569,7 +569,7 @@ def test_run_daily_quota_guarded_judge_stamps_tail_and_canary_strata() -> None:
         rows_100 = {
             str(r["trace_id"]): str(r["sampling_stratum"])
             for r in runner.query(
-                "SELECT trace_id, sampling_stratum FROM `agent_eval.eval_results` "
+                "SELECT trace_id, sampling_stratum FROM `agent_eval_internal.eval_results` "
                 "WHERE eval_run_id = 'run-canary-100'"
             ).rows
         }

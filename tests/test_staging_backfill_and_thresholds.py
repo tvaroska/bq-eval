@@ -60,7 +60,7 @@ def _seed_four_outcomes(reg: OfflineSqlRunner, app_id: str) -> None:
         append=True,
     )
     reg.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_internal.eval_results",
         [
             {
                 "eval_id": f"ev-{i}",
@@ -68,7 +68,11 @@ def _seed_four_outcomes(reg: OfflineSqlRunner, app_id: str) -> None:
                 "trace_id": f"tr-{i}",
                 "apphub_application_id": app_id,
                 "rubric_id": "groundedness_4pt_v1",
+                "rubric_version": "1.0",
                 "judge_model": "gemini-3.8-flash",
+                "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                "judge_prompt_sha256": "test-prompt-sha256-v1",
+                "seed": 42,
                 "sampling_stratum": "CANARY_5PCT",
                 "rule0_pass": True,
                 "reasoning_trace": "PRIVATE",
@@ -139,7 +143,7 @@ def test_restaging_older_window_preserves_later_merges_and_late_links() -> None:
             ],
             append=True,
         )
-        us.conn.execute("DELETE FROM agent_eval__eval_results WHERE eval_id = 'ev-0'")
+        us.conn.execute("DELETE FROM agent_eval_internal__eval_results WHERE eval_id = 'ev-0'")
 
         _stage(us, _W2, "2026-11-25T12:05:00+00:00")
         transfer_region_to_hub_offline(

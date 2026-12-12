@@ -116,7 +116,7 @@ class _FakeCloudCli:
         cmd: list[str],
         sql: str,
     ) -> subprocess.CompletedProcess[str]:
-        if "agent_eval.eval_results" in sql or "silver_restricted.events" in sql:
+        if "agent_eval_internal.eval_results" in sql or "silver_restricted.events" in sql:
             return _err_proc(cmd, "BigQuery error: Access Denied: Permission denied on dataset")
         if sql.lstrip().startswith("SELECT ") and "MAX(watermark_to_time)" in sql:
             return _ok_proc(cmd, json.dumps([{"watermark_to_time": None}]))
@@ -361,7 +361,7 @@ def _assert_happy_path_cli_invariants(
         cmd
         for cmd, sql in fake.sql_inputs
         if any(arg.startswith("--oauth_access_token=") for arg in cmd)
-        and ("agent_eval.eval_results" in sql or "silver_restricted.events" in sql)
+        and ("agent_eval_internal.eval_results" in sql or "silver_restricted.events" in sql)
     ]
     assert len(neg_cmds) == 2
     assert all("--project_id=hub-project-example" in cmd for cmd in neg_cmds)

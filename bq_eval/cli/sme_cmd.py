@@ -32,6 +32,8 @@ def register_sme_kit_subparser(
     exp.add_argument("--min-cases", type=int, default=100)
     exp.add_argument("--max-cases", type=int, default=None)
     exp.add_argument("--policy-handbook", type=Path, default=None)
+    exp.add_argument("--exported-date", default=None)
+    exp.add_argument("--validation-expiry-date", default=None)
 
     imp = sme_sub.add_parser("import", help="Validate completed Rater A & B CSVs vs sealed key.")
     imp.add_argument("--rater-a-csv", type=Path, required=True)
@@ -49,6 +51,12 @@ def register_sme_kit_subparser(
     imp.add_argument("--population-pass-rate", type=float, default=None)
     imp.add_argument("--population-sample-size", type=int, default=None)
     imp.add_argument("--risk-tier", default="RL-1")
+    imp.add_argument("--rubric-version", default="1.0")
+    imp.add_argument("--judge-model-snapshot-id", default=None)
+    imp.add_argument("--judge-prompt-sha256", default=None)
+    imp.add_argument("--calibration-snapshot-id", default=None)
+    imp.add_argument("--context-layer-sha256", default=None)
+    imp.add_argument("--validation-expiry-date", default=None)
 
 
 def run_sme_kit_command(args: argparse.Namespace) -> int:
@@ -63,6 +71,8 @@ def run_sme_kit_command(args: argparse.Namespace) -> int:
                 min_cases=args.min_cases,
                 max_cases=args.max_cases,
                 policy_handbook=args.policy_handbook,
+                exported_date=args.exported_date,
+                validation_expiry_date=args.validation_expiry_date,
             )
             validated = SmeExportManifest.model_validate(raw).model_dump(mode="json")
         else:
@@ -82,6 +92,12 @@ def run_sme_kit_command(args: argparse.Namespace) -> int:
                 population_pass_rate=args.population_pass_rate,
                 population_sample_size=args.population_sample_size,
                 risk_tier=args.risk_tier,
+                rubric_version=args.rubric_version,
+                judge_model_snapshot_id=args.judge_model_snapshot_id,
+                judge_prompt_sha256=args.judge_prompt_sha256,
+                calibration_snapshot_id=args.calibration_snapshot_id,
+                context_layer_sha256=args.context_layer_sha256,
+                validation_expiry_date=args.validation_expiry_date,
             )
             validated = SmeImportReceipt.model_validate(raw).model_dump(mode="json")
     except (OSError, ValueError, KeyError) as exc:

@@ -143,9 +143,11 @@ def _run_negative_access_checks(
             "region_gold": {"denied": None, "error_class": None},
             "region_restricted_silver": {"denied": None, "error_class": None},
         }
-    gold_ds = prefixed_dataset(config.dataset_prefix, "agent_eval")
+    gold_internal_ds = prefixed_dataset(config.dataset_prefix, "agent_eval_internal")
     silver_restricted_ds = prefixed_dataset(config.dataset_prefix, "silver_restricted")
-    gold_sql = f"SELECT 1 AS ok FROM `{config.region_project}.{gold_ds}.eval_results` LIMIT 1"  # noqa: S608
+    gold_sql = (
+        f"SELECT 1 AS ok FROM `{config.region_project}.{gold_internal_ds}.eval_results` LIMIT 1"  # noqa: S608
+    )
     restricted_sql = (
         f"SELECT COUNT(*) AS cnt FROM `{config.region_project}.{silver_restricted_ds}.events`"  # noqa: S608
         f"(TIMESTAMP '{seed.window_from}', TIMESTAMP '{seed.window_to}')"

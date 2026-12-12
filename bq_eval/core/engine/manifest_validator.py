@@ -35,7 +35,12 @@ _EXPECTED_MODES_BY_LAYER_SIDE: dict[tuple[str, str], tuple[BootstrapMode, ...]] 
 }
 _OUTWARD_VIEWS_BY_MODE: dict[BootstrapMode, tuple[str, ...]] = {
     "silver": (),
-    "regional-eval": ("v_optimizer_gold_export", "v_gold_worm_snapshot_candidates"),
+    "regional-eval": (
+        "v_optimizer_gold_export",
+        "v_pass_hat_k",
+        "v_march_of_nines_frontier",
+        "v_gold_worm_snapshot_candidates",
+    ),
     "gold-hub": (
         "v_capacity_hourly_burndown_export",
         "v_staged_capacity_hourly_burndown_export",
@@ -274,7 +279,19 @@ def _check_read_relation(ref: _StmtRef, rel: str, ctx: _ModeCheckContext) -> lis
 
 def _check_open_only_read(ref: _StmtRef, rel: str, ctx: _ModeCheckContext) -> list[str]:
     rel_ds, rel_tbl = _relation_dataset_and_table(rel)
-    if rel_ds in ctx.forbidden_open_datasets or rel_tbl in _FORBIDDEN_OPEN_SHORT_TABLES:
+    parts = rel.split(".")
+    rel_proj_ds = f"{parts[0]}.{parts[1]}" if len(parts) >= 3 else rel_ds
+    gold_internal_eval_results = f"{ctx.settings.project_id.lower()}.{ctx.settings.gold_internal_dataset.lower()}.eval_results"
+    if (
+        rel == gold_internal_eval_results
+        and (ref.rel_path, ref.short_obj) in OPEN_ONLY_EVAL_RESULTS_EXCEPTIONS
+    ):
+        return []
+    if (
+        rel_ds in ctx.forbidden_open_datasets
+        or rel_proj_ds in ctx.forbidden_open_datasets
+        or rel_tbl in _FORBIDDEN_OPEN_SHORT_TABLES
+    ):
         return [
             f"{ref.rel_path} ({ref.obj_label}): rule open-only-boundary: open-only Gold file in "
             f"mode={ctx.mode!r} must not read forbidden relation {rel!r}"

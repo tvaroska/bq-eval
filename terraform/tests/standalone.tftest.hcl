@@ -68,8 +68,8 @@ run "standalone_cold_project_defaults" {
   }
 
   assert {
-    condition     = google_logging_project_bucket_config.default_analytics[0].retention_days == null
-    error_message = "_Default log bucket retention_days must stay opt-in (null when manage_default_log_retention = false)."
+    condition     = google_logging_project_bucket_config.default_analytics[0].retention_days == null && google_logging_project_bucket_config.default_analytics[0].location == "us-central1" && google_logging_linked_dataset.obs_logs[0].location == "us-central1"
+    error_message = "_Default log bucket retention_days must stay opt-in and both logging resources must inherit regional residency (var.region) by default."
   }
 }
 
@@ -307,4 +307,22 @@ run "reject_invalid_hub_expected_regions" {
   }
 
   expect_failures = [var.hub_expected_regions]
+}
+
+run "reject_regulated_prod_without_kms" {
+  command = plan
+
+  variables {
+    project_id         = "demo-bq-eval-bad7"
+    deployment_profile = "regulated_prod"
+  }
+
+  expect_failures = [
+    google_storage_bucket.shared,
+    google_storage_bucket.gold_worm_archive,
+    google_bigquery_dataset.agent_eval,
+    google_bigquery_dataset.agent_eval_internal,
+    google_bigquery_dataset.agent_eval_handoff,
+    google_bigquery_dataset.silver,
+  ]
 }

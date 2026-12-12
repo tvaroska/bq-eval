@@ -1,0 +1,20 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Originating deployment region identifier."},
+  {"name": "eval_run_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluation run identifier."},
+  {"name": "candidate_id", "type": "STRING", "mode": "REQUIRED", "description": "Candidate variant, skill SHA-256, or application identifier."},
+  {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Registered App Hub application identifier."},
+  {"name": "rubric_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluated rubric identifier."},
+  {"name": "autonomy_tier", "type": "STRING", "mode": "REQUIRED", "description": "Normalized autonomy tier from L0_CODE through L5_MULTI_AGENT."},
+  {"name": "total_traces", "type": "INT64", "mode": "REQUIRED", "description": "Total evaluated traces for this candidate."},
+  {"name": "rule0_passing_traces", "type": "INT64", "mode": "REQUIRED", "description": "Count of traces passing deterministic Rule-0 gates."},
+  {"name": "rule0_pass_rate", "type": "FLOAT64", "mode": "REQUIRED", "description": "Point estimate of Rule-0 pass rate."},
+  {"name": "rule0_ci_lower", "type": "FLOAT64", "mode": "REQUIRED", "description": "95% Wilson lower bound on Rule-0 pass rate."},
+  {"name": "judged_traces", "type": "INT64", "mode": "REQUIRED", "description": "Count of Rule-0-passing traces with non-synthetic scored verdicts."},
+  {"name": "calibrated_pass_rate", "type": "FLOAT64", "mode": "NULLABLE", "description": "Rogan-Gladen calibrated pass rate (NULL when uncalibrated)."},
+  {"name": "calibrated_ci_95_lower", "type": "FLOAT64", "mode": "NULLABLE", "description": "95% confidence interval lower bound on calibrated pass rate (NULL when uncalibrated)."},
+  {"name": "nines_lb", "type": "FLOAT64", "mode": "NULLABLE", "description": "Reliability lower bound -log10(1 - rule0_ci_lower * calibrated_ci_95_lower) in nines."},
+  {"name": "avg_trace_cost_usd", "type": "FLOAT64", "mode": "NULLABLE", "description": "Mean priced trace span cost in USD (NULL when unpriced)."},
+  {"name": "cost_per_verified_trace_usd", "type": "FLOAT64", "mode": "NULLABLE", "description": "Cost per verified trace in USD (NULL when unpriced or uncalibrated)."},
+  {"name": "marginal_cost_per_nine_usd", "type": "FLOAT64", "mode": "NULLABLE", "description": "Incremental cost per gained nine relative to the app baseline candidate."},
+  {"name": "is_pareto_frontier", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when candidate sits on the non-dominated (cost, nines_lb) frontier."}
+]

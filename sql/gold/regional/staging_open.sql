@@ -20,8 +20,9 @@ BEGIN
   CREATE OR REPLACE TEMP TABLE _tmp_open_waterfall AS
   SELECT * FROM `agent_eval.gold_source_handoff_open_waterfall`(p_from_time, p_to_time);
 
+  -- Match the whole-hour delete bounds (`v_hour_start..v_hour_end`) so moving 2h windows never overwrite hours with partial slices.
   CREATE OR REPLACE TEMP TABLE _tmp_open_req_rec AS
-  SELECT * FROM `agent_eval.gold_source_handoff_request_reconciliation`(p_from_time, p_to_time);
+  SELECT * FROM `agent_eval.gold_source_handoff_request_reconciliation`(v_hour_start, v_hour_end);
 
   CREATE OR REPLACE TEMP TABLE _tmp_open_nudges AS
   SELECT * FROM `agent_eval.gold_source_handoff_nudge_events`(p_from_time, p_to_time);
@@ -257,16 +258,16 @@ BEGIN
       label_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version, rater_id,
       rater_a_id, rater_b_id, adjudicator_id, sampling_stratum, rule0_pass, rater_a_score,
       rater_b_score, human_ordinal_score, human_pass, judge_ordinal_score, judge_pass,
-      judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, validation_expiry_date,
-      labeled_at, staged_at
+      judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, context_layer_sha256,
+      validation_expiry_date, labeled_at, staged_at
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       label_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version, rater_id,
       rater_a_id, rater_b_id, adjudicator_id, sampling_stratum, rule0_pass, rater_a_score,
       rater_b_score, human_ordinal_score, human_pass, judge_ordinal_score, judge_pass,
-      judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, validation_expiry_date,
-      labeled_at, v_now AS staged_at
+      judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, context_layer_sha256,
+      validation_expiry_date, labeled_at, v_now AS staged_at
     FROM `agent_eval.v_source_handoff_sme_labels`;
 
     DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_workload_thresholds`

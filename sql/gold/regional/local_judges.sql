@@ -17,6 +17,9 @@ WITH raw_tp AS (
   SELECT
     tp.trace_id,
     tp.trace_owner_app_id,
+    COALESCE(tp.trace_owner_app_id, t.trace_owner_app_id, '') AS owner_app_key,
+    COALESCE(t.business_unit, '') AS bu_key,
+    COALESCE(t.tenant_id, '') AS tenant_key,
     tp.previous_interaction_id,
     t.conversation_id,
     t.trace_start_time,
@@ -63,6 +66,9 @@ prior_turns AS (
   LEFT JOIN raw_tp AS prev
     ON cur.previous_interaction_id IS NOT NULL
     AND prev.trace_id != cur.trace_id
+    AND prev.owner_app_key = cur.owner_app_key
+    AND prev.bu_key = cur.bu_key
+    AND prev.tenant_key = cur.tenant_key
     AND (
       prev.trace_id = cur.previous_interaction_id
       OR (cur.conversation_id IS NOT NULL AND prev.conversation_id = cur.conversation_id AND prev.trace_start_time < cur.trace_start_time)
@@ -90,6 +96,55 @@ SELECT
 FROM prior_turns AS r;
 
 CREATE OR REPLACE VIEW `agent_eval.v_step2_all_trace_rubric_prompts` AS
+WITH deduped_turn_payloads AS (
+  SELECT
+    trace_id,
+    user_prompt,
+    retrieved_context,
+    step_outputs,
+    final_response,
+    missing_session_context
+  FROM `agent_eval.v_step2_session_reconstructed_payloads`
+  WHERE TRIM(
+    CONCAT(
+      COALESCE(user_prompt, ''),
+      COALESCE(retrieved_context, ''),
+      COALESCE(step_outputs, ''),
+      COALESCE(final_response, '')
+    )
+  ) != ''
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY trace_id
+    ORDER BY LENGTH(COALESCE(final_response, '')) DESC, LENGTH(COALESCE(user_prompt, '')) DESC, COALESCE(final_response, '') DESC, COALESCE(user_prompt, '') DESC
+  ) = 1
+),
+escaped_turn_payloads AS (
+  -- Escape &, <, and > inside <untrusted_text> once per trace before CROSS JOIN rubrics (`CRITICAL.md`).
+  SELECT
+    trace_id,
+    missing_session_context,
+    CONCAT(
+      'User Prompt:\n<untrusted_text>\n',
+      REPLACE(REPLACE(REPLACE(COALESCE(user_prompt, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
+      '\n</untrusted_text>\n\n',
+      'Retrieved Context:\n<untrusted_text>\n',
+      REPLACE(REPLACE(REPLACE(COALESCE(retrieved_context, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
+      '\n</untrusted_text>\n\n',
+      IF(
+        TRIM(COALESCE(step_outputs, '')) = '',
+        '',
+        CONCAT(
+          'Step Outputs & Tool Trajectory:\n<untrusted_text>\n',
+          REPLACE(REPLACE(REPLACE(COALESCE(step_outputs, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
+          '\n</untrusted_text>\n\n'
+        )
+      ),
+      'Agent Final Response:\n<untrusted_text>\n',
+      REPLACE(REPLACE(REPLACE(COALESCE(final_response, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
+      '\n</untrusted_text>'
+    ) AS untrusted_payload_text
+  FROM deduped_turn_payloads
+)
 SELECT
   t.trace_id,
   t.outcome_id,
@@ -111,51 +166,9 @@ SELECT
   r.dimension,
   r.passing_score,
   r.judge_model,
-  CONCAT(
-    r.rubric_prompt, '\n\n',
-    'User Prompt:\n<untrusted_text>\n',
-    REPLACE(REPLACE(REPLACE(COALESCE(p.user_prompt, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
-    '\n</untrusted_text>\n\n',
-    'Retrieved Context:\n<untrusted_text>\n',
-    REPLACE(REPLACE(REPLACE(COALESCE(p.retrieved_context, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
-    '\n</untrusted_text>\n\n',
-    IF(
-      TRIM(COALESCE(p.step_outputs, '')) = '',
-      '',
-      CONCAT(
-        'Step Outputs & Tool Trajectory:\n<untrusted_text>\n',
-        REPLACE(REPLACE(REPLACE(COALESCE(p.step_outputs, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
-        '\n</untrusted_text>\n\n'
-      )
-    ),
-    -- Escape &, <, and > inside <untrusted_text> so prompt text cannot break judge delimiters (`CRITICAL.md`).
-    'Agent Final Response:\n<untrusted_text>\n',
-    REPLACE(REPLACE(REPLACE(COALESCE(p.final_response, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'),
-    '\n</untrusted_text>'
-  ) AS prompt
+  CONCAT(r.rubric_prompt, '\n\n', p.untrusted_payload_text) AS prompt
 FROM `agent_eval.v_step1_trace_eval` AS t
-INNER JOIN (
-  SELECT
-    trace_id,
-    user_prompt,
-    retrieved_context,
-    step_outputs,
-    final_response,
-    missing_session_context
-  FROM `agent_eval.v_step2_session_reconstructed_payloads`
-  WHERE TRIM(
-    CONCAT(
-      COALESCE(user_prompt, ''),
-      COALESCE(retrieved_context, ''),
-      COALESCE(step_outputs, ''),
-      COALESCE(final_response, '')
-    )
-  ) != ''
-  QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY trace_id
-    ORDER BY LENGTH(COALESCE(final_response, '')) DESC, LENGTH(COALESCE(user_prompt, '')) DESC, COALESCE(final_response, '') DESC, COALESCE(user_prompt, '') DESC
-  ) = 1
-) AS p
+INNER JOIN escaped_turn_payloads AS p
   ON t.trace_id = p.trace_id
 CROSS JOIN `agent_eval.rubrics` AS r
 WHERE t.content_missing_call_count = 0;

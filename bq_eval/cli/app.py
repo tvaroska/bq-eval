@@ -14,15 +14,11 @@ from bq_eval.cli.capacity_cmd import (
     register_capacity_export_subparser,
     run_capacity_export_command,
 )
+from bq_eval.cli.judge_cmd import register_judge_sql_subparser, run_judge_sql_command
 from bq_eval.cli.sme_cmd import register_sme_kit_subparser, run_sme_kit_command
 from bq_eval.cli.transfer_cmd import (
     register_transfer_handoff_subparser,
     run_transfer_handoff_command,
-)
-from bq_eval.core.contract.pricing import MANAGED_EVALUATE_AGENT_METRICS
-from bq_eval.core.engine.sql_eval import (
-    build_ai_evaluate_agent_sql,
-    build_ai_generate_table_judge_sql,
 )
 
 
@@ -117,56 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional directory to export Bronze-shaped spans, registry, and trace payloads JSONL.",
     )
 
-    sql_p = sub.add_parser(
-        "judge-sql",
-        help="Generate stratified BigQuery judge SQL (AI.GENERATE_TABLE or Preview AI.EVALUATE_AGENT).",
-    )
-    sql_p.add_argument(
-        "--engine",
-        choices=("generate-table", "evaluate-agent"),
-        default="generate-table",
-        help="Judge SQL engine: generate-table (4-pt rubrics) or evaluate-agent (Preview managed metrics).",
-    )
-    sql_p.add_argument("--project-id", default="enterprise-ai-prod", help="GCP Project ID.")
-    sql_p.add_argument("--dataset-id", default="agent_eval", help="BigQuery Dataset ID.")
-    sql_p.add_argument(
-        "--rubric-id",
-        default="groundedness_4pt_v1",
-        help="Canonical 4-point ordinal rubric ID (for --engine generate-table).",
-    )
-    sql_p.add_argument(
-        "--judge-model",
-        choices=("gemini-3.8-flash", "gemini-4-argon"),
-        default=None,
-        help="Optional autorater model override for --engine generate-table (defaults to rubric setting).",
-    )
-    sql_p.add_argument(
-        "--eval-view",
-        default="v_eval_agent_turns",
-        help="Gold AgentData turn view name over Silver traces/payloads (for --engine evaluate-agent).",
-    )
-    sql_p.add_argument(
-        "--managed-metrics",
-        default=None,
-        help="Comma-separated Preview AI.EVALUATE_AGENT managed metric names (for --engine evaluate-agent).",
-    )
-    sql_p.add_argument(
-        "--canary-pct",
-        type=int,
-        default=None,
-        help="Canary sampling percentage for healthy traces (defaults to 5 for generate-table, 10 for evaluate-agent).",
-    )
-    sql_p.add_argument(
-        "--run-id",
-        default=None,
-        help="Optional fleet run_id filter against fleet_case_outcomes.",
-    )
-    sql_p.add_argument(
-        "--include-rule0-failures",
-        action="store_true",
-        help="Include traces failing Rule 0 / Step-1 checks in judge-sql (default: routine mode skips them).",
-    )
-
+    register_judge_sql_subparser(sub)
     register_bootstrap_subparser(sub)
     register_capacity_export_subparser(sub)
     register_sme_kit_subparser(sub)
@@ -283,37 +230,6 @@ def _run_loadgen(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_judge_sql(args: argparse.Namespace) -> int:
-    if args.engine == "evaluate-agent":
-        metrics = (
-            tuple(m.strip() for m in args.managed_metrics.split(",") if m.strip())
-            if args.managed_metrics
-            else MANAGED_EVALUATE_AGENT_METRICS
-        )
-        canary_pct = 10 if args.canary_pct is None else args.canary_pct
-        sql = build_ai_evaluate_agent_sql(
-            project_id=args.project_id,
-            dataset_id=args.dataset_id,
-            eval_view=args.eval_view,
-            managed_metrics=metrics,
-            canary_sample_pct=canary_pct,
-            run_id=args.run_id,
-        )
-    else:
-        canary_pct = 5 if args.canary_pct is None else args.canary_pct
-        sql = build_ai_generate_table_judge_sql(
-            project_id=args.project_id,
-            dataset_id=args.dataset_id,
-            rubric_id=args.rubric_id,
-            canary_sample_pct=canary_pct,
-            run_id=args.run_id,
-            judge_model=args.judge_model,
-            include_rule0_failures=bool(args.include_rule0_failures),
-        )
-    print(sql)
-    return 0
-
-
 def _run_capacity_export(args: argparse.Namespace) -> int:
     if getattr(args, "project_id", None):
         return run_capacity_export_command(args)
@@ -332,7 +248,7 @@ def _run_command(args: argparse.Namespace) -> int:
         "demo": _run_demo,
         "serve": _run_serve,
         "loadgen": _run_loadgen,
-        "judge-sql": _run_judge_sql,
+        "judge-sql": run_judge_sql_command,
         "bootstrap": run_bootstrap_command,
         "capacity-export": _run_capacity_export,
         "sme-kit": run_sme_kit_command,

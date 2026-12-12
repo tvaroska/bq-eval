@@ -46,7 +46,7 @@ WHERE source_region = '${source_region}'
 -- bring nothing until a later run succeeds. The run log still crosses: it is how the Hub learns of the refusal.
 SET v_refused = COALESCE(
   (
-    SELECT LOGICAL_AND(run_status = 'REFUSED')
+    SELECT LOGICAL_OR(run_status = 'REFUSED')
     FROM _xfer_gold_handoff_staging_runs
     WHERE staged_at = (SELECT MAX(staged_at) FROM _xfer_gold_handoff_staging_runs)
   ),
@@ -197,7 +197,7 @@ WHERE NOT v_refused AND source_region = '${source_region}';
 -- from the run log that crossed.
 SET v_refused = COALESCE(
   (
-    SELECT LOGICAL_AND(run_status = 'REFUSED')
+    SELECT LOGICAL_OR(run_status = 'REFUSED')
     FROM _xfer_gold_handoff_staging_runs
     WHERE staged_at = (SELECT MAX(staged_at) FROM _xfer_gold_handoff_staging_runs)
   ),
@@ -448,7 +448,174 @@ BEGIN TRANSACTION;
       CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_capacity_pools) AS STRING), '|',
       CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_capacity_allocations) AS STRING), '|',
       CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_allowed_models) AS STRING), '|',
-      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_workload_thresholds) AS STRING)
+      CAST((SELECT COUNT(*) FROM _xfer_gold_handoff_workload_thresholds) AS STRING), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(trace_id, ''), '|', COALESCE(apphub_application_id, ''), '|', COALESCE(business_unit, ''), '|',
+          COALESCE(effective_risk_tier, ''), '|', COALESCE(outcome_id, ''), '|',
+          CASE WHEN rule0_pass IS NULL THEN '' WHEN rule0_pass THEN '1' ELSE '0' END, '|',
+          IF(trace_span_cost_usd IS NULL, '', CAST(CAST(ROUND(trace_span_cost_usd * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(weighted_burndown_tokens IS NULL, '', CAST(CAST(ROUND(weighted_burndown_tokens * 1000000.0) AS INT64) AS STRING)), '|',
+          COALESCE(CAST(span_count AS STRING), ''), '|', COALESCE(CAST(model_call_count AS STRING), ''), '|',
+          CASE WHEN has_trace_payload IS NULL THEN '' WHEN has_trace_payload THEN '1' ELSE '0' END, '|',
+          CASE WHEN prior_turn_matched IS NULL THEN '' WHEN prior_turn_matched THEN '1' ELSE '0' END
+        ))) AS rh FROM _xfer_gold_handoff_trace_eval
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(outcome_id, ''), '|', COALESCE(apphub_application_id, ''), '|', COALESCE(business_unit, ''), '|',
+          COALESCE(outcome_status, ''), '|',
+          CASE WHEN is_verified IS NULL THEN '' WHEN is_verified THEN '1' ELSE '0' END, '|',
+          COALESCE(CAST(trace_count AS STRING), ''), '|',
+          IF(model_cost_usd IS NULL, '', CAST(CAST(ROUND(model_cost_usd * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(span_judge_cost_usd IS NULL, '', CAST(CAST(ROUND(span_judge_cost_usd * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(ai_cost_usd IS NULL, '', CAST(CAST(ROUND(ai_cost_usd * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(infra_cost_usd IS NULL, '', CAST(CAST(ROUND(infra_cost_usd * 1000000.0) AS INT64) AS STRING))
+        ))) AS rh FROM _xfer_gold_handoff_outcomes
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(outcome_id, ''), '|', COALESCE(trace_id, ''), '|', COALESCE(business_unit, ''), '|',
+          IF(verdict_cost_share IS NULL, '', CAST(CAST(ROUND(verdict_cost_share * 1000000.0) AS INT64) AS STRING))
+        ))) AS rh FROM _xfer_gold_handoff_outcome_traces
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(eval_id, ''), '|', COALESCE(trace_id, ''), '|', COALESCE(apphub_application_id, ''), '|',
+          COALESCE(rubric_id, ''), '|', COALESCE(rubric_version, ''), '|', COALESCE(judge_model_snapshot_id, ''), '|',
+          COALESCE(judge_prompt_sha256, ''), '|', COALESCE(sampling_stratum, ''), '|',
+          CASE WHEN rule0_pass IS NULL THEN '' WHEN rule0_pass THEN '1' ELSE '0' END, '|',
+          COALESCE(CAST(ordinal_score AS STRING), ''), '|',
+          CASE WHEN binary_pass IS NULL THEN '' WHEN binary_pass THEN '1' ELSE '0' END, '|',
+          COALESCE(judge_status, ''), '|',
+          CASE WHEN is_synthetic IS NULL THEN '' WHEN is_synthetic THEN '1' ELSE '0' END
+        ))) AS rh FROM _xfer_gold_handoff_eval_verdicts
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(label_id, ''), '|', COALESCE(trace_id, ''), '|', COALESCE(apphub_application_id, ''), '|',
+          COALESCE(rubric_id, ''), '|', COALESCE(rubric_version, ''), '|', COALESCE(rater_a_id, ''), '|',
+          COALESCE(rater_b_id, ''), '|', COALESCE(CAST(human_ordinal_score AS STRING), ''), '|',
+          CASE WHEN human_pass IS NULL THEN '' WHEN human_pass THEN '1' ELSE '0' END, '|',
+          COALESCE(CAST(judge_ordinal_score AS STRING), ''), '|',
+          CASE WHEN judge_pass IS NULL THEN '' WHEN judge_pass THEN '1' ELSE '0' END, '|',
+          COALESCE(judge_model_snapshot_id, ''), '|', COALESCE(judge_prompt_sha256, ''), '|',
+          COALESCE(CAST(validation_expiry_date AS STRING), '')
+        ))) AS rh FROM _xfer_gold_handoff_sme_labels
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(job_id, ''), '|', COALESCE(apphub_application_id, ''), '|', COALESCE(outcome_id, ''), '|',
+          COALESCE(CAST(total_bytes_billed AS STRING), ''), '|', COALESCE(CAST(total_slot_ms AS STRING), ''), '|',
+          COALESCE(pricing_mode, ''), '|',
+          IF(query_cost_usd IS NULL, '', CAST(CAST(ROUND(query_cost_usd * 1000000.0) AS INT64) AS STRING))
+        ))) AS rh FROM _xfer_gold_handoff_bq_query_jobs
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(entity_type, ''), '|', COALESCE(entity_id, ''), '|', COALESCE(reason, '')
+        ))) AS rh FROM _xfer_gold_handoff_tombstones
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(run_id, ''), '|', COALESCE(run_status, ''), '|', COALESCE(refusal_reason, ''), '|',
+          COALESCE(CAST(trace_eval_count AS STRING), ''), '|', COALESCE(CAST(outcome_count AS STRING), ''), '|',
+          COALESCE(CAST(sanitized_value_count AS STRING), '')
+        ))) AS rh FROM _xfer_gold_handoff_staging_runs
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(trace_id, ''), '|', COALESCE(span_id, ''), '|', COALESCE(apphub_application_id, ''), '|',
+          COALESCE(model_name, ''), '|', COALESCE(status_code, ''), '|',
+          CASE WHEN span_call_ok IS NULL THEN '' WHEN span_call_ok THEN '1' ELSE '0' END, '|',
+          COALESCE(serving_traffic_type, ''), '|', COALESCE(CAST(input_tokens AS STRING), ''), '|',
+          COALESCE(CAST(output_tokens AS STRING), ''), '|',
+          IF(weighted_burndown_tokens IS NULL, '', CAST(CAST(ROUND(weighted_burndown_tokens * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(span_cost_usd IS NULL, '', CAST(CAST(ROUND(span_cost_usd * 1000000.0) AS INT64) AS STRING))
+        ))) AS rh FROM _xfer_gold_handoff_open_waterfall
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          IF(usage_hour IS NULL, '', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', usage_hour)), '|',
+          COALESCE(apphub_application_id, ''), '|', COALESCE(model_name, ''), '|',
+          COALESCE(finops_traffic_type, ''), '|', COALESCE(serving_traffic_type, ''), '|',
+          COALESCE(CAST(span_count AS STRING), ''), '|', COALESCE(CAST(input_tokens AS STRING), ''), '|',
+          COALESCE(CAST(output_tokens AS STRING), ''), '|',
+          IF(weighted_burndown_tokens IS NULL, '', CAST(CAST(ROUND(weighted_burndown_tokens * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(total_cost_usd IS NULL, '', CAST(CAST(ROUND(total_cost_usd * 1000000.0) AS INT64) AS STRING))
+        ))) AS rh FROM _xfer_gold_handoff_open_kpi
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          IF(usage_hour IS NULL, '', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', usage_hour)), '|',
+          COALESCE(apphub_application_id, ''), '|', COALESCE(model_name, ''), '|',
+          COALESCE(CAST(otel_span_count AS STRING), ''), '|', COALESCE(CAST(server_request_count AS STRING), ''), '|',
+          COALESCE(CAST(otel_total_tokens AS STRING), ''), '|', COALESCE(CAST(server_total_tokens AS STRING), ''), '|',
+          COALESCE(reconciliation_status, '')
+        ))) AS rh FROM _xfer_gold_handoff_request_reconciliation
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(event_id, ''), '|', COALESCE(trace_owner_app_id, ''), '|',
+          COALESCE(nudge_id, ''), '|', COALESCE(event_type, ''), '|', COALESCE(feedback_reason, '')
+        ))) AS rh FROM _xfer_gold_handoff_nudge_events
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          IF(minute_utc IS NULL, '', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', minute_utc)), '|',
+          COALESCE(runtime_pool_id, ''), '|', COALESCE(trace_owner_app_id, ''), '|', COALESCE(risk_tier, ''), '|',
+          IF(weighted_burndown_units IS NULL, '', CAST(CAST(ROUND(weighted_burndown_units * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(committed_capacity_units IS NULL, '', CAST(CAST(ROUND(committed_capacity_units * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(peak_burst_ratio IS NULL, '', CAST(CAST(ROUND(peak_burst_ratio * 1000000.0) AS INT64) AS STRING)), '|',
+          COALESCE(CAST(http_429_count AS STRING), '')
+        ))) AS rh FROM _xfer_gold_handoff_burst_metrics_1m
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(app_id, ''), '|', COALESCE(apphub_application_id, ''), '|', COALESCE(environment, ''), '|',
+          COALESCE(owner, ''), '|', COALESCE(business_unit, ''), '|', COALESCE(risk_tier, ''), '|',
+          COALESCE(sampling_mode, ''), '|', COALESCE(CAST(validation_expiry_date AS STRING), '')
+        ))) AS rh FROM _xfer_gold_handoff_app_registry
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(order_id, ''), '|', COALESCE(pool_id, ''), '|', COALESCE(runtime_pool_id, ''), '|',
+          COALESCE(model, ''), '|', COALESCE(region, ''), '|',
+          IF(committed_units IS NULL, '', CAST(CAST(ROUND(committed_units * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(unit_rate IS NULL, '', CAST(CAST(ROUND(unit_rate * 1000000.0) AS INT64) AS STRING)), '|',
+          COALESCE(renewal_type, ''), '|', COALESCE(CAST(expiry_date AS STRING), '')
+        ))) AS rh FROM _xfer_gold_handoff_capacity_pools
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(allocation_id, ''), '|', COALESCE(pool_id, ''), '|', COALESCE(runtime_pool_id, ''), '|',
+          COALESCE(app_id, ''), '|', COALESCE(cost_center, ''), '|',
+          IF(funded_units IS NULL, '', CAST(CAST(ROUND(funded_units * 1000000.0) AS INT64) AS STRING))
+        ))) AS rh FROM _xfer_gold_handoff_capacity_allocations
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(provider, ''), '|', COALESCE(model, ''), '|', COALESCE(region, ''), '|',
+          COALESCE(environment, ''), '|', COALESCE(business_unit, ''), '|', COALESCE(risk_tier, ''), '|',
+          COALESCE(app_id, ''), '|',
+          CASE WHEN is_allowed IS NULL THEN '' WHEN is_allowed THEN '1' ELSE '0' END, '|',
+          COALESCE(invokable_status, ''), '|',
+          CASE WHEN zdr_allowed IS NULL THEN '' WHEN zdr_allowed THEN '1' ELSE '0' END, '|',
+          COALESCE(lifecycle_tier, ''), '|', COALESCE(CAST(eol_date AS STRING), ''), '|',
+          COALESCE(migration_target_model, '')
+        ))) AS rh FROM _xfer_gold_handoff_allowed_models
+      )), 'empty'), '|',
+      COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (
+        SELECT TO_HEX(SHA256(CONCAT(
+          COALESCE(apphub_application_id, ''), '|', COALESCE(cost_center, ''), '|',
+          IF(sla_latency_ms IS NULL, '', CAST(CAST(ROUND(sla_latency_ms * 1000000.0) AS INT64) AS STRING)), '|',
+          COALESCE(CAST(max_tool_calls AS STRING), ''), '|',
+          IF(monthly_budget_usd IS NULL, '', CAST(CAST(ROUND(monthly_budget_usd * 1000000.0) AS INT64) AS STRING)), '|',
+          CASE WHEN is_external_counterparty IS NULL THEN '' WHEN is_external_counterparty THEN '1' ELSE '0' END, '|',
+          IF(funded_gsus IS NULL, '', CAST(CAST(ROUND(funded_gsus * 1000000.0) AS INT64) AS STRING)), '|',
+          COALESCE(lifecycle_track_policy, '')
+        ))) AS rh FROM _xfer_gold_handoff_workload_thresholds
+      )), 'empty')
     )))
     -- @expr:manifest_sha256_end
     AS manifest_sha256,

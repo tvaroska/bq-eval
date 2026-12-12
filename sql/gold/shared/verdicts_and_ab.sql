@@ -112,6 +112,34 @@ run_pairs AS (
         AND b.eval_run_id < c.eval_run_id
       )
     )
+),
+waterfall_trace_agg AS (
+  SELECT
+    source_region,
+    trace_id,
+    SUM(IF(finops_traffic_type != 'autorater_judge', COALESCE(input_tokens, 0), 0)) AS agent_input_tokens,
+    SUM(IF(finops_traffic_type != 'autorater_judge', COALESCE(output_tokens, 0), 0)) AS agent_output_tokens,
+    SUM(IF(finops_traffic_type != 'autorater_judge', COALESCE(thinking_tokens, 0), 0)) AS agent_thinking_tokens,
+    SUM(
+      IF(
+        finops_traffic_type != 'autorater_judge',
+        COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) + COALESCE(thinking_tokens, 0),
+        0
+      )
+    ) AS agent_total_tokens,
+    IF(COUNTIF(span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(span_cost_usd)) AS span_cost_usd,
+    SUM(COALESCE(caller_retry_count, 0)) AS caller_retry_count,
+    LOGICAL_OR(COALESCE(is_long_context_cliff, FALSE)) AS hit_long_context_cliff
+  FROM `agent_eval.v_trace_waterfall`
+  GROUP BY source_region, trace_id
+),
+step3_trace_eval_agg AS (
+  SELECT
+    ${STEP3_TRACES_SOURCE_REGION_EXPR} AS source_region,
+    trace_id,
+    MAX(COALESCE(repeated_tool_call_count, 0)) AS repeated_tool_call_count
+  FROM `${STEP3_TRACES_RELATION}`
+  GROUP BY 1, 2
 )
 SELECT
   base.source_region,
@@ -159,7 +187,22 @@ SELECT
       ) > 0
     )
   ) AS is_unamended_negative_flip,
-  (NOT base.binary_pass AND COALESCE(cand.is_scored, FALSE) AND cand.binary_pass) AS is_positive_flip
+  (NOT base.binary_pass AND COALESCE(cand.is_scored, FALSE) AND cand.binary_pass) AS is_positive_flip,
+  (cand_wf.trace_id IS NOT NULL) AS candidate_has_waterfall,
+  COALESCE(cand_wf.agent_input_tokens, 0) AS agent_input_tokens,
+  COALESCE(cand_wf.agent_output_tokens, 0) AS agent_output_tokens,
+  COALESCE(cand_wf.agent_thinking_tokens, 0) AS agent_thinking_tokens,
+  COALESCE(cand_wf.agent_total_tokens, 0) AS agent_total_tokens,
+  cand_wf.span_cost_usd AS span_cost_usd,
+  COALESCE(cand_te.repeated_tool_call_count, 0) AS repeated_tool_call_count,
+  COALESCE(cand_wf.caller_retry_count, 0) AS caller_retry_count,
+  COALESCE(cand_wf.hit_long_context_cliff, FALSE) AS hit_long_context_cliff,
+  (base_wf.trace_id IS NOT NULL) AS baseline_has_waterfall,
+  COALESCE(base_wf.agent_total_tokens, 0) AS baseline_agent_total_tokens,
+  base_wf.span_cost_usd AS baseline_span_cost_usd,
+  COALESCE(base_te.repeated_tool_call_count, 0) AS baseline_repeated_tool_call_count,
+  COALESCE(base_wf.caller_retry_count, 0) AS baseline_caller_retry_count,
+  COALESCE(base_wf.hit_long_context_cliff, FALSE) AS baseline_hit_long_context_cliff
 FROM run_pairs AS rp
 INNER JOIN deduped_results AS base
   ON base.source_region = rp.source_region
@@ -172,7 +215,19 @@ LEFT JOIN deduped_results AS cand
   AND cand.apphub_application_id = rp.apphub_application_id
   AND cand.rubric_id = rp.rubric_id
   AND cand.eval_run_id = rp.candidate_run_id
-  AND cand.pair_key = base.pair_key;
+  AND cand.pair_key = base.pair_key
+LEFT JOIN waterfall_trace_agg AS base_wf
+  ON base_wf.source_region = base.source_region
+  AND base_wf.trace_id = base.trace_id
+LEFT JOIN step3_trace_eval_agg AS base_te
+  ON base_te.source_region = base.source_region
+  AND base_te.trace_id = base.trace_id
+LEFT JOIN waterfall_trace_agg AS cand_wf
+  ON cand_wf.source_region = cand.source_region
+  AND cand_wf.trace_id = cand.trace_id
+LEFT JOIN step3_trace_eval_agg AS cand_te
+  ON cand_te.source_region = cand.source_region
+  AND cand_te.trace_id = cand.trace_id;
 
 CREATE OR REPLACE VIEW `agent_eval.v_step3_policy_nfr_gate` AS
 SELECT
@@ -189,17 +244,40 @@ SELECT
   COUNTIF(is_unamended_negative_flip) AS unamended_negative_flips,
   COUNTIF(is_negative_flip AND is_clause_amended) AS amended_clause_flips,
   COUNTIF(is_positive_flip) AS positive_flips,
-  COALESCE(
-    SAFE_DIVIDE(
-      COUNTIF(is_unamended_negative_flip),
-      NULLIF(COUNTIF(baseline_pass AND NOT is_clause_amended AND NOT candidate_missing_or_unscored), 0)
-    ),
-    0.0
+  -- Fail closed when zero baseline-passing unamended pairs exist: NULL NFR and FALSE gate (`specs/open-defects.md`).
+  SAFE_DIVIDE(
+    COUNTIF(is_unamended_negative_flip),
+    NULLIF(COUNTIF(baseline_pass AND NOT is_clause_amended AND NOT candidate_missing_or_unscored), 0)
   ) AS unamended_nfr,
   (
-    COUNTIF(is_unamended_negative_flip) = 0
+    COUNTIF(NOT candidate_missing_or_unscored) > 0
+    AND COUNTIF(baseline_pass) > 0
+    AND COUNTIF(baseline_pass AND NOT is_clause_amended AND NOT candidate_missing_or_unscored) > 0
+    AND COUNTIF(is_unamended_negative_flip) = 0
     AND COUNTIF(candidate_missing_or_unscored) = 0
-  ) AS passes_nfr_gate
+  ) AS passes_nfr_gate,
+  SUM(agent_input_tokens) AS agent_input_tokens,
+  SUM(agent_output_tokens) AS agent_output_tokens,
+  SUM(agent_thinking_tokens) AS agent_thinking_tokens,
+  SUM(agent_total_tokens) AS agent_total_tokens,
+  IF(
+    COUNTIF(candidate_has_waterfall) = 0 OR COUNTIF(candidate_has_waterfall AND span_cost_usd IS NULL) > 0,
+    CAST(NULL AS FLOAT64),
+    SUM(COALESCE(span_cost_usd, 0.0))
+  ) AS span_cost_usd,
+  SUM(repeated_tool_call_count) AS repeated_tool_call_count,
+  SUM(caller_retry_count) AS caller_retry_count,
+  COUNTIF(hit_long_context_cliff) AS long_context_cliff_traces,
+  LOGICAL_OR(hit_long_context_cliff) AS hit_long_context_cliff,
+  SUM(baseline_agent_total_tokens) AS baseline_agent_total_tokens,
+  IF(
+    COUNTIF(baseline_has_waterfall) = 0 OR COUNTIF(baseline_has_waterfall AND baseline_span_cost_usd IS NULL) > 0,
+    CAST(NULL AS FLOAT64),
+    SUM(COALESCE(baseline_span_cost_usd, 0.0))
+  ) AS baseline_span_cost_usd,
+  SUM(baseline_repeated_tool_call_count) AS baseline_repeated_tool_call_count,
+  SUM(baseline_caller_retry_count) AS baseline_caller_retry_count,
+  COUNTIF(baseline_hit_long_context_cliff) AS baseline_long_context_cliff_traces
 FROM `agent_eval.v_step3_paired_run_comparison`
 GROUP BY
   source_region,

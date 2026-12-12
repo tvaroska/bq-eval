@@ -6,6 +6,7 @@ import argparse
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from bq_eval.core.contract.deploy_settings import DeploySettings
@@ -73,6 +74,21 @@ def register_capacity_export_subparser(
         help="Gold BigQuery dataset ID when --project-id is set (default: agent_eval).",
     )
     cap_p.add_argument(
+        "--location",
+        default="US",
+        help="BigQuery location when --project-id is set (default: US).",
+    )
+    cap_p.add_argument(
+        "--from-time",
+        default=None,
+        help="Optional inclusive UTC ISO-8601 window start to slice <= max-hours from 720h views.",
+    )
+    cap_p.add_argument(
+        "--to-time",
+        default=None,
+        help="Optional exclusive UTC ISO-8601 window end to slice <= max-hours from 720h views.",
+    )
+    cap_p.add_argument(
         "--silver-open-dataset",
         default="silver_open",
         help="Silver open dataset ID for burst_metrics_1m when --project-id is set (default: silver_open).",
@@ -133,6 +149,16 @@ def _optional_float(args: argparse.Namespace, name: str) -> float | None:
     return None if raw is None else float(raw)
 
 
+def _optional_iso_utc(args: argparse.Namespace, name: str) -> str | None:
+    raw = getattr(args, name, None)
+    if raw is None or not str(raw).strip():
+        return None
+    parsed = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError(f"--{name.replace('_', '-')} must include a timezone offset or 'Z'.")
+    return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 @dataclass(frozen=True)
 class _CapacityExportRequest:
     """Validated settings built once from parsed `capacity-export` CLI arguments."""
@@ -148,15 +174,24 @@ class _CapacityExportRequest:
     reserved_pt_capacity_tokens: float | None
     safety_headroom: float
     max_hours: int
+    from_time: str | None
+    to_time: str | None
 
 
 def _capacity_request_from_args(args: argparse.Namespace) -> _CapacityExportRequest:
     raw_project = getattr(args, "project_id", None)
     raw_handoff = getattr(args, "gold_handoff_dataset", None)
+    from_time = _optional_iso_utc(args, "from_time")
+    to_time = _optional_iso_utc(args, "to_time")
+    if from_time is not None and to_time is not None and from_time >= to_time:
+        raise ValueError(
+            f"--from-time ({from_time}) must be strictly before --to-time ({to_time})."
+        )
     deploy_settings = (
         DeploySettings(
             project_id=str(raw_project),
             dataset_id=str(getattr(args, "dataset_id", "agent_eval")),
+            location=str(getattr(args, "location", "US")),
             silver_open_dataset=str(getattr(args, "silver_open_dataset", "silver_open")),
             gold_handoff_dataset=str(raw_handoff) if raw_handoff else "agent_eval_handoff",
         )
@@ -175,7 +210,38 @@ def _capacity_request_from_args(args: argparse.Namespace) -> _CapacityExportRequ
         reserved_pt_capacity_tokens=_optional_float(args, "reserved_pt_capacity_tokens"),
         safety_headroom=float(args.safety_headroom),
         max_hours=int(args.max_hours),
+        from_time=from_time,
+        to_time=to_time,
     )
+
+
+def _filter_rows_by_window(
+    rows: Sequence[object],
+    *,
+    from_time: str | None,
+    to_time: str | None,
+    attr_or_key: str,
+) -> list[object]:
+    if from_time is None and to_time is None:
+        return list(rows)
+    lo = datetime.fromisoformat(from_time.replace("Z", "+00:00")) if from_time else None
+    hi = datetime.fromisoformat(to_time.replace("Z", "+00:00")) if to_time else None
+    kept: list[object] = []
+    for item in rows:
+        raw_ts = (
+            item.get(attr_or_key) if isinstance(item, Mapping) else getattr(item, attr_or_key, None)
+        )
+        if raw_ts is None:
+            continue
+        ts = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        if lo is not None and ts < lo:
+            continue
+        if hi is not None and ts >= hi:
+            continue
+        kept.append(item)
+    return kept
 
 
 def _load_offline_rows(
@@ -187,13 +253,32 @@ def _load_offline_rows(
             "'capacity-export' offline corpus mode requires the optional 'demo' extra; "
             "pass --project-id to query BigQuery or install `pip install 'bq-eval[demo]'`."
         )
-    return offline_loader(
+    loaded = offline_loader(
         req.corpus,
         req.scenario_file,
         req.provisioned_gsus,
         req.reserved_fixed_cost_usd,
         req.reserved_pt_capacity_tokens,
     )
+    if req.from_time is not None or req.to_time is not None:
+        hourly = loaded.get("hourly_rows")
+        burst = loaded.get("burst_rows")
+        loaded = {
+            **loaded,
+            "hourly_rows": _filter_rows_by_window(
+                hourly if isinstance(hourly, Sequence) else (),
+                from_time=req.from_time,
+                to_time=req.to_time,
+                attr_or_key="usage_hour",
+            ),
+            "burst_rows": _filter_rows_by_window(
+                burst if isinstance(burst, Sequence) else (),
+                from_time=req.from_time,
+                to_time=req.to_time,
+                attr_or_key="minute_utc",
+            ),
+        }
+    return loaded
 
 
 def _query_warehouse_sections(
@@ -201,14 +286,23 @@ def _query_warehouse_sections(
     settings: DeploySettings,
     *,
     use_handoff_burst: bool,
+    from_time: str | None = None,
+    to_time: str | None = None,
 ) -> tuple[_Rows, _Rows, _Rows, _Rows]:
     p = backend.project_id
     d = backend.dataset_id
+    burst_preds: list[str] = []
+    if from_time is not None:
+        burst_preds.append(f"minute_utc >= TIMESTAMP '{from_time}'")
+    if to_time is not None:
+        burst_preds.append(f"minute_utc < TIMESTAMP '{to_time}'")
+    burst_where = f"WHERE {' AND '.join(burst_preds)} " if burst_preds else ""
     if use_handoff_burst:
         ho = validate_sql_identifier(settings.gold_handoff_dataset, "gold_handoff_dataset")
         burst_rel = f"`{p}.{ho}.gold_handoff_burst_metrics_1m`"
         burst_sql = (
             f"SELECT source_region, {_BURST_SELECT_COLS} FROM {burst_rel} "  # noqa: S608
+            f"{burst_where}"
             "ORDER BY source_region, minute_utc, runtime_pool_id"
         )
         threshold_sql = (
@@ -219,7 +313,9 @@ def _query_warehouse_sections(
         so = validate_sql_identifier(settings.silver_open_dataset, "silver_open_dataset")
         burst_rel = f"`{p}.{so}.burst_metrics_1m`"
         burst_sql = (
-            f"SELECT {_BURST_SELECT_COLS} FROM {burst_rel} ORDER BY minute_utc, runtime_pool_id"  # noqa: S608
+            f"SELECT {_BURST_SELECT_COLS} FROM {burst_rel} "  # noqa: S608
+            f"{burst_where}"
+            "ORDER BY minute_utc, runtime_pool_id"
         )
         threshold_sql = (
             f"SELECT apphub_application_id, cost_center FROM `{p}.{d}.workload_thresholds` "  # noqa: S608
@@ -257,13 +353,21 @@ def _load_warehouse_rows(
     backend = BigQueryEvalBackend(
         project_id=settings.project_id,
         dataset_id=settings.dataset_id,
-        query_runner=query_runner or bq_cli_query_runner(settings.project_id),
+        query_runner=query_runner
+        or bq_cli_query_runner(settings.project_id, location=settings.location),
     )
-    hourly_rows = hourly_burndown_rows(backend, prefer_staged=req.prefer_staged)
+    hourly_rows = hourly_burndown_rows(
+        backend,
+        prefer_staged=req.prefer_staged,
+        from_time=req.from_time,
+        to_time=req.to_time,
+    )
     burst, gov, lob, thresholds = _query_warehouse_sections(
         backend,
         settings,
         use_handoff_burst=req.use_handoff_burst,
+        from_time=req.from_time,
+        to_time=req.to_time,
     )
     return {
         "corpus_id": f"bigquery:{backend.project_id}.{backend.dataset_id}",

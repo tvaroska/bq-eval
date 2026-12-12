@@ -416,7 +416,7 @@ def test_clause_scoped_nfr_gate_sql_view() -> None:
     """`v_step3_policy_nfr_gate` separates amended-clause flips from unamended negative flips."""
     with open_runner_for_spans() as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "e-b1",
@@ -760,10 +760,11 @@ def test_eval_results_is_synthetic_excluded_from_calibration_and_surfaced_in_run
                 "evaluated_at": "2026-11-22T18:20:00+00:00",
             }
         )
-        runner.load_rows("agent_eval.eval_results", syn_rows, append=False)
+        runner.load_rows("agent_eval_internal.eval_results", syn_rows, append=False)
         seed_sme_confusion(runner, "syn-app", ConfusionMatrix(tp=10, fn=0, tn=10, fp=0))
         run_row = runner.query(
-            "SELECT evaluated_traces, synthetic_traces FROM `agent_eval.v_step3_eval_runs` "
+            "SELECT evaluated_traces, synthetic_traces, step1_pass_rate, rubric_pass_rate, verified_outcome_rate "
+            "FROM `agent_eval.v_step3_eval_runs` "
             "WHERE eval_run_id = 'run-syn-1'"
         ).rows[0]
         sum_row = runner.query(
@@ -792,8 +793,11 @@ def test_eval_results_is_synthetic_excluded_from_calibration_and_surfaced_in_run
             "WHERE apphub_application_id = 'syn-app'"
         ).rows[0]
 
-    assert int(str(run_row["evaluated_traces"])) == 12
+    assert int(str(run_row["evaluated_traces"])) == 0
     assert int(str(run_row["synthetic_traces"])) == 12
+    assert run_row["step1_pass_rate"] is None
+    assert run_row["rubric_pass_rate"] is None
+    assert run_row["verified_outcome_rate"] is None
     assert int(str(sum_row["judged_samples"])) == 0
     assert sum_row["calibration_status"] == "UNJUDGED"
     assert sum_row["calibrated_pass_rate"] is None

@@ -47,5 +47,12 @@ SELECT
   total_ai_cost_usd,
   total_cost_with_infra_usd,
   SAFE_DIVIDE(total_ai_cost_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_ai_usd,
-  SAFE_DIVIDE(total_cost_with_infra_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd
+  SAFE_DIVIDE(total_ai_cost_usd, NULLIF(verified_outcomes, 0)) AS ai_cost_per_verified_outcome_usd,
+  SAFE_DIVIDE(total_cost_with_infra_usd, NULLIF(verified_outcomes, 0)) AS cost_per_verified_outcome_usd,
+  CASE
+    WHEN verified_outcomes IS NULL THEN 'UNCALIBRATED'
+    WHEN total_outcomes > 0 AND verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN verified_outcomes > 0 AND total_cost_with_infra_usd IS NOT NULL THEN 'VALID'
+    ELSE 'UNCALIBRATED'
+  END AS cpvo_status
 FROM per_app;

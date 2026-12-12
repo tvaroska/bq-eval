@@ -19,6 +19,8 @@ BEGIN
   DECLARE v_rest_trace_cnt INT64 DEFAULT 0;
   DECLARE v_cross_bu_cnt INT64 DEFAULT 0;
   DECLARE v_lb_missing_cnt INT64 DEFAULT 0;
+  DECLARE v_resumed_from TIMESTAMP DEFAULT NULL;
+  DECLARE v_dup_trace_cnt INT64 DEFAULT 0;
   DECLARE v_refusal_reason STRING DEFAULT NULL;
 
   BEGIN
@@ -55,6 +57,30 @@ BEGIN
     SELECT trace_id, raw_business_unit, tenant_id
     FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_restricted_trace_units`(v_trace_scan_from, p_to_time);
 
+    -- Re-evaluate traces paused past READ_MARGIN_MINUTES from their first span so late fragments stay whole.
+    CREATE OR REPLACE TEMP TABLE _tmp_resumed AS
+    SELECT s.trace_id, MIN(s.trace_start_time) AS trace_start_time
+    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` AS s
+    INNER JOIN _tmp_te AS te ON s.trace_id = te.trace_id
+    WHERE s.trace_start_time < TIMESTAMP_SUB(v_trace_scan_from, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+      AND s.trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+    GROUP BY s.trace_id;
+
+    SET v_resumed_from = (SELECT MIN(trace_start_time) FROM _tmp_resumed);
+
+    IF v_resumed_from IS NOT NULL THEN
+      DELETE FROM _tmp_te WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
+      INSERT INTO _tmp_te
+      SELECT * FROM `agent_eval.gold_trace_sql_evaluation`(v_resumed_from, p_to_time)
+      WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
+
+      DELETE FROM _tmp_tr_tenant WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
+      INSERT INTO _tmp_tr_tenant
+      SELECT trace_id, raw_business_unit, tenant_id
+      FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_restricted_trace_units`(v_resumed_from, p_to_time)
+      WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
+    END IF;
+
     -- Guard 3: an open-vs-restricted settled-turn mismatch exposes missing entitlements or hidden traces before hand-off (`ADR-055`).
     CREATE OR REPLACE TEMP TABLE _tmp_open_settled AS
     SELECT trace_id, bu_key
@@ -86,12 +112,24 @@ BEGIN
     CREATE OR REPLACE TEMP TABLE _tmp_tp AS
     SELECT * FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_trace_payload_flags`(v_trace_scan_from, p_to_time);
 
+    IF v_resumed_from IS NOT NULL THEN
+      DELETE FROM _tmp_tp WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
+      INSERT INTO _tmp_tp
+      SELECT * FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_trace_payload_flags`(v_resumed_from, p_to_time)
+      WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
+    END IF;
+
     CREATE OR REPLACE TEMP TABLE _tmp_prior_tp AS
-    SELECT te.trace_id, te.conversation_id, te.trace_start_time
+    SELECT
+      te.trace_id, te.apphub_application_id, COALESCE(tt.raw_business_unit, '') AS bu_key,
+      COALESCE(tt.tenant_id, '') AS tenant_key, te.conversation_id, te.trace_start_time
     FROM _tmp_te AS te
+    INNER JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
     INNER JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
     UNION DISTINCT
-    SELECT trace_id, conversation_id, trace_start_time
+    SELECT
+      trace_id, apphub_application_id, COALESCE(business_unit, '') AS bu_key,
+      COALESCE(tenant_id, '') AS tenant_key, conversation_id, trace_start_time
     FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
     WHERE has_trace_payload IS TRUE
       AND trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
@@ -103,12 +141,12 @@ BEGIN
       te.effective_risk_tier, te.risk_tier, te.outcome_id, te.outcome_owner, te.conversation_id,
       COALESCE(tp.previous_interaction_id, te.previous_interaction_id) AS previous_interaction_id,
       te.trace_start_time, te.trace_end_time, te.trace_latency_ms, te.span_count, te.model_call_count,
-      te.tool_call_count, te.tool_error_count, te.http_429_count, te.content_missing_call_count,
+      te.tool_call_count, te.repeated_tool_call_count, te.tool_error_count, te.http_429_count, te.content_missing_call_count,
       te.platform_guardrail_blocks, te.rule0_pass, te.is_loop_or_error_tail, te.is_healthy_slow_tail,
       te.primary_traffic_type, te.weighted_burndown_tokens, te.production_inference_usd,
       te.conflict_escalation_usd, te.agent_gym_eval_usd, te.span_autorater_judge_usd, te.optimize_usd,
       te.unclassified_usd, te.unpriced_spans, te.trace_span_cost_usd, te.sampling_mode,
-      te.sampling_probability, te.scaled_trace_weight, te.cache_hit_ratio,
+      te.sampling_probability, te.scaled_trace_weight, te.cache_hit_ratio, te.context_layer_sha256,
       (tp.trace_id IS NOT NULL) AS has_trace_payload,
       COALESCE(tp.empty_prior_history, TRUE) AS empty_prior_history,
       COALESCE(tp.payload_read_incomplete, FALSE) AS payload_read_incomplete,
@@ -122,17 +160,25 @@ BEGIN
     INNER JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
     INNER JOIN _tmp_full_units AS fu ON COALESCE(tt.raw_business_unit, '__unowned__') = fu.business_unit
     LEFT JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
-    LEFT JOIN (SELECT DISTINCT trace_id FROM _tmp_prior_tp) AS ptp
+    LEFT JOIN (
+      SELECT DISTINCT trace_id, apphub_application_id, bu_key, tenant_key FROM _tmp_prior_tp
+    ) AS ptp
       ON COALESCE(tp.previous_interaction_id, te.previous_interaction_id) IS NOT NULL
       AND COALESCE(tp.previous_interaction_id, te.previous_interaction_id) != te.trace_id
       AND ptp.trace_id = COALESCE(tp.previous_interaction_id, te.previous_interaction_id)
+      AND ptp.apphub_application_id = te.apphub_application_id
+      AND ptp.bu_key = COALESCE(tt.raw_business_unit, '')
+      AND ptp.tenant_key = COALESCE(tt.tenant_id, '')
     LEFT JOIN (
-      SELECT conversation_id, MIN(trace_start_time) AS min_payload_ts
+      SELECT apphub_application_id, bu_key, tenant_key, conversation_id, MIN(trace_start_time) AS min_payload_ts
       FROM _tmp_prior_tp
       WHERE conversation_id IS NOT NULL
-      GROUP BY conversation_id
+      GROUP BY apphub_application_id, bu_key, tenant_key, conversation_id
     ) AS pconv
-      ON te.conversation_id = pconv.conversation_id;
+      ON te.apphub_application_id = pconv.apphub_application_id
+      AND COALESCE(tt.raw_business_unit, '') = pconv.bu_key
+      AND COALESCE(tt.tenant_id, '') = pconv.tenant_key
+      AND te.conversation_id = pconv.conversation_id;
 
     -- Never rewind outcomes past the newest succeeded staging horizon during manual backfills of older windows.
     SET v_outcome_as_of = COALESCE(
@@ -322,13 +368,21 @@ BEGIN
     AND ht.trace_start_time < p_to_time
     AND ht.trace_id NOT IN (SELECT DISTINCT handoff_trace_id FROM _tmp_staged_trace_eval);
 
+  SET v_dup_trace_cnt = (
+    SELECT COUNT(*) - COUNT(DISTINCT trace_id) FROM _tmp_staged_trace_eval
+  );
+  IF v_dup_trace_cnt > 0 THEN
+    SET v_refusal_reason = 'refresh_gold_restricted_staging refused: duplicate trace_id in staged batch';
+    RAISE USING MESSAGE = v_refusal_reason;
+  END IF;
+
   BEGIN TRANSACTION;
     DELETE FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
     WHERE COALESCE(business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
       AND (
         (trace_start_time >= p_from_time AND trace_start_time < p_to_time)
         OR (
-          trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+          trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
           AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
           AND trace_id IN (SELECT DISTINCT trace_id FROM _tmp_staged_trace_eval)
         )
@@ -337,21 +391,21 @@ BEGIN
     INSERT INTO `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` (
       trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
       outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, repeated_tool_call_count, tool_error_count, http_429_count,
       content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
       primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
       agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
-      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio, context_layer_sha256,
       has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
     )
     SELECT
       trace_id, apphub_application_id, business_unit, tenant_id, effective_risk_tier, risk_tier,
       outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, repeated_tool_call_count, tool_error_count, http_429_count,
       content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
       primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
       agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
-      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio, context_layer_sha256,
       has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
     FROM _tmp_staged_trace_eval;
 
@@ -361,7 +415,7 @@ BEGIN
       AND (
         (trace_start_time >= p_from_time AND trace_start_time < p_to_time)
         OR (
-          trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+          trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
           AND trace_start_time < TIMESTAMP_ADD(p_to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
           AND trace_id IN (SELECT DISTINCT handoff_trace_id FROM _tmp_staged_trace_eval)
         )
@@ -371,11 +425,11 @@ BEGIN
       source_region, window_from_time, window_to_time,
       trace_id, apphub_application_id, business_unit, effective_risk_tier, risk_tier,
       outcome_id, outcome_owner, conversation_id, previous_interaction_id, trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, repeated_tool_call_count, tool_error_count, http_429_count,
       content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
       primary_traffic_type, weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
       agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
-      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio, context_layer_sha256,
       has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
     )
     SELECT
@@ -388,12 +442,13 @@ BEGIN
       IF(REGEXP_CONTAINS(conversation_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(conversation_id) > 64, TO_HEX(SHA256(conversation_id)), conversation_id) AS conversation_id,
       IF(REGEXP_CONTAINS(previous_interaction_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(previous_interaction_id) > 64, TO_HEX(SHA256(previous_interaction_id)), previous_interaction_id) AS previous_interaction_id,
       trace_start_time, trace_end_time,
-      trace_latency_ms, span_count, model_call_count, tool_call_count, tool_error_count, http_429_count,
+      trace_latency_ms, span_count, model_call_count, tool_call_count, repeated_tool_call_count, tool_error_count, http_429_count,
       content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
       IF(REGEXP_CONTAINS(primary_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(primary_traffic_type) > 64, NULL, primary_traffic_type) AS primary_traffic_type,
       weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
       agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
       trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
+      IF(REGEXP_CONTAINS(context_layer_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(context_layer_sha256) > 64, TO_HEX(SHA256(context_layer_sha256)), context_layer_sha256) AS context_layer_sha256,
       has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
     FROM _tmp_staged_trace_eval;
 
@@ -509,6 +564,7 @@ BEGIN
           + IF(REGEXP_CONTAINS(conversation_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(conversation_id) > 64, 1, 0)
           + IF(REGEXP_CONTAINS(previous_interaction_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(previous_interaction_id) > 64, 1, 0)
           + IF(REGEXP_CONTAINS(primary_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(primary_traffic_type) > 64, 1, 0)
+          + IF(REGEXP_CONTAINS(context_layer_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(context_layer_sha256) > 64, 1, 0)
         ) FROM _tmp_staged_trace_eval
       ), 0)
         + COALESCE((

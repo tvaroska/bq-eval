@@ -11,7 +11,7 @@ import pytest
 
 from bq_eval.cli.app import main as cli_main
 from bq_eval.core.contract.deploy_settings import DeploySettings
-from bq_eval.core.contract.handoff import HandoffTransferSpec
+from bq_eval.core.contract.handoff import TRANSFERRED_HANDOFF_TABLES, HandoffTransferSpec
 from bq_eval.core.engine.handoff_parity import (
     ViewQueryData,
     compare_hub_and_region_view,
@@ -41,14 +41,14 @@ from tests.support import (
 )
 
 
-def _assert_37_columns_equal(
+def _assert_39_columns_equal(
     actual: Mapping[str, Any],
     expected: Mapping[str, Any],
     cols: Sequence[str],
     *,
     label: str,
 ) -> None:
-    assert len(cols) == 37
+    assert len(cols) == 39
     for col in cols:
         av, ev = actual[col], expected[col]
         if isinstance(ev, (int, float)) and not isinstance(ev, bool):
@@ -61,8 +61,8 @@ def _assert_37_columns_equal(
 
 
 @pytest.mark.slow
-def test_two_region_sequential_transfer_matches_all_37_hub_columns() -> None:
-    """A 0-stand-in Hub fed solely by transfer matches all 37 columns for two regions loaded sequentially."""
+def test_two_region_sequential_transfer_matches_all_39_hub_columns() -> None:
+    """A 0-stand-in Hub fed solely by transfer matches all 39 columns for two regions loaded sequentially."""
     with (
         open_regional_runner(source_region="us-central1") as us_reg,
         open_regional_runner(source_region="europe-west1") as eu_reg,
@@ -104,71 +104,20 @@ def test_two_region_sequential_transfer_matches_all_37_hub_columns() -> None:
         assert (
             r_us.trace_eval_count == 18 and r_us.outcome_count == 4 and r_us.bq_query_job_count == 1
         )
+        us_hub_rows = {
+            tname: hub.query(
+                f"SELECT * FROM `agent_eval_handoff.{tname}` "  # noqa: S608
+                "WHERE source_region = 'us-central1'"
+            ).rows
+            for tname in TRANSFERRED_HANDOFF_TABLES
+        }
         expected_us_sha = compute_transfer_manifest_sha256(
             source_region="us-central1",
             batch_id=r_us.batch_id,
             window_from_time=WINDOW_FROM,
             window_to_time=WINDOW_TO,
-            counts={
-                "gold_handoff_trace_eval": r_us.trace_eval_count,
-                "gold_handoff_outcomes": r_us.outcome_count,
-                "gold_handoff_outcome_traces": r_us.outcome_trace_count,
-                "gold_handoff_eval_verdicts": r_us.eval_verdict_count,
-                "gold_handoff_sme_labels": r_us.sme_label_count,
-                "gold_handoff_bq_query_jobs": r_us.bq_query_job_count,
-                "gold_handoff_tombstones": r_us.tombstone_count,
-                "gold_handoff_staging_runs": r_us.staging_run_count,
-                "gold_handoff_open_waterfall": r_us.open_waterfall_count,
-                "gold_handoff_open_kpi": r_us.open_kpi_count,
-                "gold_handoff_request_reconciliation": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_request_reconciliation` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-                "gold_handoff_nudge_events": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_nudge_events` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-                "gold_handoff_burst_metrics_1m": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_burst_metrics_1m` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-                "gold_handoff_app_registry": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_app_registry` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-                "gold_handoff_capacity_pools": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_capacity_pools` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-                "gold_handoff_capacity_allocations": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_capacity_allocations` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-                "gold_handoff_allowed_models": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_allowed_models` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-                "gold_handoff_workload_thresholds": len(
-                    hub.query(
-                        "SELECT * FROM `agent_eval_handoff.gold_handoff_workload_thresholds` "
-                        "WHERE source_region = 'us-central1'"
-                    ).rows
-                ),
-            },
+            counts={tname: len(rows) for tname, rows in us_hub_rows.items()},
+            table_rows=us_hub_rows,
         )
         assert r_us.manifest_sha256 == expected_us_sha
 
@@ -190,8 +139,8 @@ def test_two_region_sequential_transfer_matches_all_37_hub_columns() -> None:
             for r in hub.query("SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary`").rows
         }
         assert set(hub_by_app) == {"us-kyc-app", "eu-claims-app"}
-        _assert_37_columns_equal(hub_by_app["us-kyc-app"], us_live, cols, label="us-kyc-app")
-        _assert_37_columns_equal(hub_by_app["eu-claims-app"], eu_live, cols, label="eu-claims-app")
+        _assert_39_columns_equal(hub_by_app["us-kyc-app"], us_live, cols, label="us-kyc-app")
+        _assert_39_columns_equal(hub_by_app["eu-claims-app"], eu_live, cols, label="eu-claims-app")
 
         batches = hub.query("SELECT * FROM `agent_eval_handoff.gold_handoff_batches`").rows
         assert {str(b["source_region"]) for b in batches} == {"us-central1", "europe-west1"}

@@ -462,6 +462,10 @@ def _populate_standard_span_attrs(
         ("http.response.status_code", span.http_status_code),
     )
     attrs.update({k: v for k, v in optional_pairs if v is not None and v != ""})
+    if span.skill_id and str(attrs.get("bq_eval.omit_skill_sha256", "")).lower() != "true":
+        if "bq_eval.skill.sha256" in attrs and "bq_eval.skill_sha256" not in attrs:
+            attrs["bq_eval.skill_sha256"] = attrs["bq_eval.skill.sha256"]
+        attrs.setdefault("bq_eval.skill_sha256", "0" * 64)
     attrs["bq_eval.traffic_type"] = str(span.finops_traffic_type)
     attrs["bq_eval.serving_tier"] = str(span.serving_traffic_type)
     if "gen_ai.request.previous_interaction_id" in attrs:
@@ -671,7 +675,7 @@ def spans_to_bronze_bundle(
             "agent_id": None,
             "apphub_application_id": app_id,
             "service_name": None,
-            "environment": None,
+            "environment": "prod",
             "allowed_landing_places": [
                 "test-proj.obs_traces._AllSpans",
                 "showcase-project.obs_traces._AllSpans",
@@ -717,7 +721,6 @@ def spans_to_bronze_bundle(
             "funded_gsus": 0.0,
             "spillover_tier": "standard",
             "pt_commitment_months": 0,
-            "owner_email": "offline@example.invalid",
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
         for app_id, (_, cc) in sorted(app_meta.items())
@@ -736,7 +739,11 @@ def _seed_runner_skills_and_tools(
         if app_id == "unregistered_app":
             continue
         if sp.skill_id:
-            sha = str(sp.attributes.get("bq_eval.skill.sha256") or ("0" * 64))
+            sha = str(
+                sp.attributes.get("bq_eval.skill_sha256")
+                or sp.attributes.get("bq_eval.skill.sha256")
+                or ("0" * 64)
+            )
             raw_prot = sp.attributes.get("bq_eval.skill.protected_block_sha256")
             skill_keys[(app_id, sp.skill_id)] = (
                 sp.skill_version or "1.0.0",
@@ -812,6 +819,15 @@ def populate_runner_from_spans(
     _seed_runner_skills_and_tools(runner, spans)
     if threshold_rows:
         runner.load_rows("agent_eval.workload_thresholds", threshold_rows, append=True)
+        owner_rows = [
+            {
+                "apphub_application_id": row["apphub_application_id"],
+                "owner_email": "offline@example.invalid",
+                "updated_at": row["updated_at"],
+            }
+            for row in threshold_rows
+        ]
+        runner.load_rows("agent_eval_internal.workload_owners", owner_rows, append=True)
     if bq_query_jobs:
         default_job_ts = (
             min(s.start_time.astimezone(UTC) for s in spans).isoformat()

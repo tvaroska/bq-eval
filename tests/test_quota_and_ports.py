@@ -115,7 +115,7 @@ def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
 
     with open_runner_for_spans(spans) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": f"ev-port-{i:03d}",
@@ -123,7 +123,11 @@ def test_eval_backend_port_local_offline_vs_cloud_bigquery_parity() -> None:
                     "trace_id": f"trace-port-{i:03d}",
                     "apphub_application_id": "port-app",
                     "rubric_id": "groundedness_4pt_v1",
+                    "rubric_version": "1.0",
                     "judge_model": "gemini-3.8-flash",
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "seed": 42,
                     "sampling_stratum": "CANARY_5PCT",
                     "rule0_pass": True,
                     "ordinal_score": 4 if (i < 9) else 2,
@@ -278,8 +282,10 @@ def test_bigquery_adapter_maps_all_spend_buckets() -> None:
             spans: Sequence[OTelGenAISpanRecord] = (),
             *,
             prefer_staged: bool = False,
+            from_time: str | None = None,
+            to_time: str | None = None,
         ) -> Sequence[Mapping[str, object]]:
-            _ = (spans, prefer_staged)
+            _ = (spans, prefer_staged, from_time, to_time)
             return [hourly_row]
 
     assert isinstance(_CustomHourlyBackend(), HourlyBurndownBackend)
@@ -556,8 +562,10 @@ def test_demo_and_capacity_export_accept_minimal_fake_ports() -> None:
             spans: Sequence[OTelGenAISpanRecord] = (),
             *,
             prefer_staged: bool = False,
+            from_time: str | None = None,
+            to_time: str | None = None,
         ) -> Sequence[Mapping[str, object]]:
-            _ = (spans, prefer_staged)
+            _ = (spans, prefer_staged, from_time, to_time)
             return [hourly_row]
 
     class _FakeHourlyPort:
@@ -569,8 +577,10 @@ def test_demo_and_capacity_export_accept_minimal_fake_ports() -> None:
             spans: Sequence[OTelGenAISpanRecord] = (),
             *,
             prefer_staged: bool = False,
+            from_time: str | None = None,
+            to_time: str | None = None,
         ) -> Sequence[Mapping[str, object]]:
-            _ = spans
+            _ = (spans, from_time, to_time)
             self.seen_prefer_staged.append(prefer_staged)
             return [hourly_row]
 

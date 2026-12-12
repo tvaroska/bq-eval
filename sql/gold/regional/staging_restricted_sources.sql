@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_t
   span_count INT64,
   model_call_count INT64,
   tool_call_count INT64,
+  repeated_tool_call_count INT64,
   tool_error_count INT64,
   http_429_count INT64,
   content_missing_call_count INT64,
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_t
   sampling_probability FLOAT64,
   scaled_trace_weight FLOAT64,
   cache_hit_ratio FLOAT64,
+  context_layer_sha256 STRING,
   has_trace_payload BOOL NOT NULL,
   empty_prior_history BOOL NOT NULL,
   payload_read_incomplete BOOL NOT NULL,
@@ -173,11 +175,13 @@ SELECT
   '${SOURCE_REGION}' AS source_region,
   t.trace_id, t.apphub_application_id, t.business_unit, t.tenant_id, t.effective_risk_tier, t.risk_tier,
   t.outcome_id, t.outcome_owner, t.conversation_id, t.previous_interaction_id, t.trace_start_time, t.trace_end_time,
-  t.trace_latency_ms, t.span_count, t.model_call_count, t.tool_call_count, t.tool_error_count, t.http_429_count,
+  t.trace_latency_ms, t.span_count, t.model_call_count, t.tool_call_count, t.repeated_tool_call_count,
+  t.tool_error_count, t.http_429_count,
   t.content_missing_call_count, t.platform_guardrail_blocks, t.rule0_pass, t.is_loop_or_error_tail, t.is_healthy_slow_tail,
   t.primary_traffic_type, t.weighted_burndown_tokens, t.production_inference_usd, t.conflict_escalation_usd,
   t.agent_gym_eval_usd, t.span_autorater_judge_usd, t.optimize_usd, t.unclassified_usd, t.unpriced_spans,
   t.trace_span_cost_usd, t.sampling_mode, t.sampling_probability, t.scaled_trace_weight, t.cache_hit_ratio,
+  t.context_layer_sha256,
   t.has_trace_payload, t.empty_prior_history, t.payload_read_incomplete, t.prior_turn_matched, t.staged_at
 FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` AS t
 WHERE EXISTS (

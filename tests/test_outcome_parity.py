@@ -44,7 +44,9 @@ _CPVO_METRICS: tuple[str, ...] = (
     "total_ai_cost_usd",
     "total_cost_with_infra_usd",
     "cost_per_verified_outcome_ai_usd",
+    "ai_cost_per_verified_outcome_usd",
     "cost_per_verified_outcome_usd",
+    "cpvo_status",
 )
 
 
@@ -159,9 +161,17 @@ def _aggregate_rollup_by_app(runner: OfflineSqlRunner, view_name: str) -> dict[s
         f"    NULLIF({verified}, 0))) "
         "  AS cost_per_verified_outcome_ai_usd, "
         "IF(LOGICAL_OR(has_unpriced), NULL, "
+        "  SAFE_DIVIDE(SUM(measured_model_cost_usd + measured_judge_cost_usd), "
+        f"    NULLIF({verified}, 0))) "
+        "  AS ai_cost_per_verified_outcome_usd, "
+        "IF(LOGICAL_OR(has_unpriced), NULL, "
         "  SAFE_DIVIDE(SUM(measured_model_cost_usd + measured_judge_cost_usd + estimated_infra_cost_usd + bq_query_cost_usd), "
         f"    NULLIF({verified}, 0))) "
-        "  AS cost_per_verified_outcome_usd "
+        "  AS cost_per_verified_outcome_usd, "
+        f"CASE WHEN {verified} IS NULL THEN 'UNCALIBRATED' "
+        f"WHEN COUNT(DISTINCT outcome_id) > 0 AND {verified} = 0 THEN 'ZERO_VERIFIED_OUTCOMES' "
+        f"WHEN {verified} > 0 AND NOT LOGICAL_OR(has_unpriced) THEN 'VALID' "
+        "ELSE 'UNCALIBRATED' END AS cpvo_status "
         f"FROM `{view_name}` GROUP BY 1 ORDER BY 1"
     )
     return {str(r["apphub_application_id"]): dict(r) for r in res.rows}
@@ -233,7 +243,7 @@ def test_all_bundled_corpora_36_column_parity_with_720h_lookback(
         cols_staged, staged_rows = _query_by_app(runner, _SUMMARY_VIEWS[1])
         cols_hub, hub_rows = _query_by_app(runner, _SUMMARY_VIEWS[2])
         assert cols_live == cols_staged == cols_hub
-        assert len(cols_live) == 37
+        assert len(cols_live) == 39
         assert set(live_rows) == set(staged_rows) == set(hub_rows)
         for app_id in sorted(live_rows):
             _assert_row_equal(
@@ -429,7 +439,7 @@ def test_links_multi_outcome_verdicts_and_span_judge_parity_on_isolated_hub() ->
             "2026-11-25T09:00:00+00:00",
             "2026-11-25T11:00:00+00:00",
         )
-        region.load_rows("agent_eval.eval_results", late_verdicts, append=True)
+        region.load_rows("agent_eval_internal.eval_results", late_verdicts, append=True)
         seed_sme_confusion(region, "multi-out-app", CALIBRATING_LABELS)
 
         cols_live, live_rows = _query_by_app(region, _SUMMARY_VIEWS[0])
@@ -601,7 +611,7 @@ def test_720h_lookback_excludes_stale_staged_rows_without_orphan_verdict_trip() 
     with _open_720h_gold_runner() as runner:
         populate_runner_from_spans(runner, spans)
         runner.load_rows("silver_internal.workflow_events_sor", events, append=True)
-        runner.load_rows("agent_eval.eval_results", verdicts, append=True)
+        runner.load_rows("agent_eval_internal.eval_results", verdicts, append=True)
         seed_sme_confusion(
             runner,
             "window-app",
@@ -737,7 +747,7 @@ def test_linked_primary_verdict_and_incremental_multi_window_and_cross_bu_fail_c
             append=True,
         )
         runner.load_rows("silver_internal.workflow_events_sor", events, append=True)
-        runner.load_rows("agent_eval.eval_results", verdicts, append=True)
+        runner.load_rows("agent_eval_internal.eval_results", verdicts, append=True)
 
         # Stage Window 1 then Window 2 incrementally; Window 2 must preserve Trace 1 on `out-lr-1`.
         runner.call_procedure(

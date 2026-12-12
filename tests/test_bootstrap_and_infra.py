@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tomllib
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -211,6 +212,23 @@ def test_offline_validator_rejects_renamed_span_column(tmp_path: Path) -> None:
     assert any("latency_ms" in err for err in bad_silver_report.errors), bad_silver_report.errors
 
 
+def _assert_dockerfile_wheel_force_includes(dockerfile: str) -> None:
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    force_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    copied_sources: set[str] = set()
+    for line in re.sub(r"\\\n\s*", " ", dockerfile).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("COPY "):
+            copied_sources.update(
+                p.rstrip("/") for p in stripped.split()[1:-1] if not p.startswith("--")
+            )
+    for src_path in force_include:
+        clean_src = src_path.rstrip("/")
+        assert clean_src in copied_sources, (
+            f"Dockerfile COPY missing pyproject.toml wheel force-include path: {clean_src}"
+        )
+
+
 @pytest.mark.unit
 def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
     """Verify Terraform WORM/RTBF + standalone/co-located layout, non-root Dockerfile & Trivy Cloud Build gate."""
@@ -245,14 +263,18 @@ def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
         "lock_worm_retention",
         "create_rtbf_kms_keyring",
         "iam_propagation_wait_duration",
+        "log_bucket_location",
     ):
         assert f'variable "{flag}"' in tf_vars
+    assert not re.search(r'location\s*=\s*"global"', tf_main)
+    assert "precondition" in tf_main
 
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "ghcr.io/astral-sh/uv:0.12.24" in dockerfile
     assert "USER 10001" in dockerfile
     assert "HEALTHCHECK" in dockerfile
     assert "/healthz" in dockerfile
+    _assert_dockerfile_wheel_force_includes(dockerfile)
 
     cb_text = (REPO_ROOT / "cloudbuild.yaml").read_text(encoding="utf-8")
     agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -320,6 +342,8 @@ def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
             "bq_eval/_bundled/sql/gold/schema/outward/v_capacity_hourly_burndown_export.json",
             "bq_eval/_bundled/sql/gold/schema/outward/v_staged_capacity_hourly_burndown_export.json",
             "bq_eval/_bundled/sql/gold/schema/outward/v_optimizer_gold_export.json",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_pass_hat_k.json",
+            "bq_eval/_bundled/sql/gold/schema/outward/v_march_of_nines_frontier.json",
             "bq_eval/_bundled/sql/gold/schema/outward/v_gold_worm_snapshot_candidates.json",
             "bq_eval/_bundled/sql/gold/schema/outward/v_app_risk_governance.json",
             "bq_eval/_bundled/sql/gold/schema/outward/v_lob_model_lifecycle_export.json",
@@ -454,7 +478,7 @@ def test_bq_query_cost_folded_into_cpvo_runner_parity(
 
     with open_runner_for_spans(all_spans, bq_query_jobs=[on_demand_row, slot_row]) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": f"ev-qc-{i:02d}",
@@ -463,7 +487,11 @@ def test_bq_query_cost_folded_into_cpvo_runner_parity(
                     "outcome_id": "out-qc-1" if i == 1 else f"out-qc-{i:02d}",
                     "apphub_application_id": "query-cost-app",
                     "rubric_id": "groundedness_4pt_v1",
+                    "rubric_version": "1.0",
                     "judge_model": "gemini-3.8-flash",
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "seed": 42,
                     "sampling_stratum": "CANARY_5PCT",
                     "rule0_pass": True,
                     "reasoning_trace": "ok",

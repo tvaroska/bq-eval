@@ -142,6 +142,8 @@ class SQLTraceEvalSummary(BaseModel):
     unclassified_usd: NonNegFloat = 0.0
     total_spend_usd: NonNegFloat
     cost_per_verified_outcome_usd: NonNegFloat | None
+    ai_cost_per_verified_outcome_usd: NonNegFloat | None = None
+    cpvo_status: Literal["VALID", "ZERO_VERIFIED_OUTCOMES", "UNCALIBRATED"] | None = None
     outcome_total_count: int = Field(default=0, ge=0)
     # None: the application's judge has scored without being calibrated, so the count is unknown.
     outcome_verified_count: int | None = Field(default=0, ge=0)

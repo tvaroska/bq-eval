@@ -167,7 +167,7 @@ def test_nfr_gate_needs_all_cases() -> None:
             }
 
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 _row("b1", "run-base", "case-1"),
                 _row("b2", "run-base", "case-2"),
@@ -186,7 +186,7 @@ def test_nfr_gate_needs_all_cases() -> None:
         assert int(str(nfr["passes_nfr_gate"])) == 0
         # Supplying scored passes at a later evaluated_at for case-2 and case-3 flips the gate to PASS.
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {**_row("c2ok", "run-cand", "case-2"), "evaluated_at": "2026-11-21T11:15:00+00:00"},
                 {**_row("c3ok", "run-cand", "case-3"), "evaluated_at": "2026-11-21T11:15:00+00:00"},

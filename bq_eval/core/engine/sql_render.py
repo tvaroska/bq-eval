@@ -58,9 +58,11 @@ def _relation_placeholders(hub_mode: bool) -> dict[str, str]:
             "ALLOWED_MODELS_RELATION": f"{ho}.gold_handoff_allowed_models",
             "WORKLOAD_THRESHOLDS_RELATION": f"{ho}.gold_handoff_workload_thresholds",
             "STEP3_CALIBRATION_STATUS_RELATION": "agent_eval.v_hub_judge_calibration_status",
+            "STEP3_TRACES_RELATION": f"{ho}.gold_handoff_trace_eval",
+            "STEP3_TRACES_SOURCE_REGION_EXPR": "source_region",
         }
     return {
-        "VERDICTS_SOURCE_RELATION": "agent_eval.eval_results",
+        "VERDICTS_SOURCE_RELATION": "${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results",
         "VERDICTS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
         "SME_LABELS_RELATION": "agent_eval.sme_labels",
         "SME_LABELS_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
@@ -88,6 +90,8 @@ def _relation_placeholders(hub_mode: bool) -> dict[str, str]:
         "ALLOWED_MODELS_RELATION": "${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models",
         "WORKLOAD_THRESHOLDS_RELATION": "agent_eval.workload_thresholds",
         "STEP3_CALIBRATION_STATUS_RELATION": "agent_eval.v_live_judge_calibration_status",
+        "STEP3_TRACES_RELATION": "agent_eval.v_trace_sql_evaluation",
+        "STEP3_TRACES_SOURCE_REGION_EXPR": "'${SOURCE_REGION}'",
     }
 
 
@@ -174,7 +178,7 @@ def render_sql(sql: str, settings: DeploySettings) -> str:
     rendered = sql
     for name, value in placeholder_values(settings).items():
         rendered = rendered.replace(f"${{{name}}}", value)
-    project = settings.project_id
+    project = settings.project_id.strip()
     return (
         rendered.replace(
             "endpoint = 'gemini-3.8-flash'", f"endpoint = '{settings.flash_judge_endpoint}'"

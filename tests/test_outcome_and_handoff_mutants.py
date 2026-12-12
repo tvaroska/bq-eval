@@ -161,7 +161,7 @@ def _seed_outcome_rollup_scenarios(silver_gold_runner: OfflineSqlRunner) -> None
         append=True,
     )
     silver_gold_runner.load_rows(
-        "agent_eval.eval_results",
+        "agent_eval_internal.eval_results",
         [
             make_eval_result_row(
                 "ev-j-eff-fail",
@@ -369,7 +369,7 @@ def test_restricted_staging_window_stamp_unit_scope_and_hub_region_isolation() -
             append=True,
         )
         region.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 make_eval_result_row(
                     "ev-ver-1",
@@ -409,7 +409,7 @@ def test_restricted_staging_window_stamp_unit_scope_and_hub_region_isolation() -
             "agent_eval_handoff.gold_handoff_eval_verdicts", [_eu_peer_verdict_row()], append=True
         )
         region.conn.execute("DELETE FROM agent_eval_handoff__gold_handoff_trace_eval")
-        region.conn.execute("DELETE FROM agent_eval__eval_results")
+        region.conn.execute("DELETE FROM agent_eval_internal__eval_results")
         transfer_region_to_hub_offline(
             region,
             hub,

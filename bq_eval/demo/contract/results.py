@@ -214,6 +214,9 @@ class ScenarioCorpusBundle(BaseModel):
     sampling_strata: dict[str, str] = Field(default_factory=dict)
     sme_confusion_by_app: dict[str, ConfusionMatrix] = Field(default_factory=dict)
     sme_ordinal_pairs_by_app: dict[str, tuple[tuple[int, int], ...]] = Field(default_factory=dict)
+    sme_dual_rater_scores_by_app: dict[str, tuple[tuple[str, int, str, int], ...]] = Field(
+        default_factory=dict
+    )
     distinct_prompt_variants: int = Field(default=4, ge=1)
     dilution_target_app_id: str | None = None
     reserved_pt_capacity_tokens: PosFloat = 100_000_000.0

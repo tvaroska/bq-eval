@@ -369,8 +369,8 @@ SELECT
   rubric_id, rubric_version, rater_id,
   rater_a_id, rater_b_id, adjudicator_id, sampling_stratum, rule0_pass, rater_a_score,
   rater_b_score, human_ordinal_score, human_pass, judge_ordinal_score, judge_pass,
-  judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, validation_expiry_date,
-  labeled_at,
+  judge_model_snapshot_id, judge_prompt_sha256, calibration_snapshot_id, context_layer_sha256,
+  validation_expiry_date, labeled_at,
   IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, 1, 0)
     + IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
     + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)

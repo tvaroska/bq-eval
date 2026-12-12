@@ -153,7 +153,7 @@
     },
     "uncalibrated_app_id": "shared-partner-app"
   },
-  "sql_changed_since_live_capture": false,
+  "sql_changed_since_live_capture": true,
   "sql_file_sha256": {
     "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
     "gold/hub/cpvo_views.sql": "e8d7e18f67f3e5d85127e96f32993d3ef366e16f23b8cefe8c1b496db833d137",

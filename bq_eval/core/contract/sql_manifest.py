@@ -374,6 +374,13 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         variant_kind="calibration_status",
     ),
     SqlManifestEntry(
+        path="gold/outward/regional_nines_and_frontier.sql",
+        layer="gold",
+        side="regional",
+        stage="gold_summary_and_finops",
+        modes=("regional-eval", "gold"),
+    ),
+    SqlManifestEntry(
         path="gold/shared/step3_eval_runs.sql",
         layer="gold",
         side="shared",
@@ -442,6 +449,8 @@ OUTWARD_CONTRACT_VIEWS: tuple[str, ...] = (
     "v_capacity_hourly_burndown_export",
     "v_staged_capacity_hourly_burndown_export",
     "v_optimizer_gold_export",
+    "v_pass_hat_k",
+    "v_march_of_nines_frontier",
     "v_gold_worm_snapshot_candidates",
     "v_app_risk_governance",
     "v_lob_model_lifecycle_export",

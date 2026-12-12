@@ -11,7 +11,11 @@
   {"name": "eval_split", "type": "STRING", "mode": "REQUIRED", "description": "Dataset split label: train, holdout, or unspecified."},
   {"name": "split_disjoint_verified", "type": "BOOL", "mode": "REQUIRED", "description": "TRUE when zero case_id values overlap between train and holdout splits in eval_run_id."},
   {"name": "nudge_id", "type": "STRING", "mode": "NULLABLE", "description": "Earliest associated nudge identifier observed on candidate traces."},
-  {"name": "ci_only_pareto_score", "type": "FLOAT64", "mode": "NULLABLE", "description": "Deterministic Rule-0 pass-rate Pareto proxy score for CI_ONLY filtering."},
+  {"name": "ci_only_pareto_score", "type": "FLOAT64", "mode": "NULLABLE", "description": "Cost-, cache-, cliff-, and loop-penalized Rule-0 CI Pareto efficiency score (NULL when unpriced)."},
   {"name": "min_cache_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Maximum minimum-prefix-cache token floor across models used by this candidate."},
-  {"name": "passes_prefix_cache_floor", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE when all candidate traces satisfy the model prefix-cache floor requirement."}
+  {"name": "passes_prefix_cache_floor", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE when all candidate traces satisfy the model prefix-cache floor requirement."},
+  {"name": "avg_span_cost_usd", "type": "FLOAT64", "mode": "NULLABLE", "description": "Mean per-trace priced span cost in USD (NULL when unpriced)."},
+  {"name": "avg_cache_hit_ratio", "type": "FLOAT64", "mode": "NULLABLE", "description": "Mean prefix-cache hit ratio across candidate traces."},
+  {"name": "repeated_tool_call_count", "type": "INT64", "mode": "NULLABLE", "description": "Total repeated identical tool-call count across candidate traces."},
+  {"name": "long_context_cliff_traces", "type": "INT64", "mode": "NULLABLE", "description": "Count of candidate traces exceeding the long-context pricing cliff."}
 ]

@@ -90,7 +90,7 @@ def test_every_string_column_is_declared_once_with_a_class_and_an_origin() -> No
         assert list(declared[table]) == [s.name for s in specs if s.type == "STRING"], table
 
     origins = Counter(decl.origin for columns in declared.values() for decl in columns.values())
-    assert origins == {"application": 90, "operator": 48, "pipeline": 38}
+    assert origins == {"application": 91, "operator": 49, "pipeline": 38}
     for table, columns in declared.items():
         for column, decl in columns.items():
             assert (decl.string_class == "region") == (column == "source_region"), (table, column)
@@ -186,6 +186,7 @@ SPAN_FIELDS = (
 SPAN_ATTRIBUTES = {
     "previous_interaction_id": "gen_ai.request.previous_interaction_id",
     "tool_definitions_sha256": "bq_eval.tool_definitions_sha256",
+    "context_layer_sha256": "bq_eval.context_layer_sha256",
 }
 EVAL_WELL_FORMED = {
     "eval_id": "ev-probe-ok",
@@ -312,6 +313,10 @@ PROBED: dict[tuple[str, str], tuple[str, str | None]] = {
         "tr-probe-prev",
         "previous_interaction_id",
     ),
+    ("gold_handoff_trace_eval", "context_layer_sha256"): (
+        "ctx-sha-probe-ok",
+        "context_layer_sha256",
+    ),
     ("gold_handoff_workload_thresholds", "apphub_application_id"): (APP, "join_app"),
 }
 
@@ -387,6 +392,7 @@ def _probe_spans() -> list[OTelGenAISpanRecord]:
             attributes={
                 "gen_ai.request.previous_interaction_id": "tr-probe-prev",
                 "bq_eval.tool_definitions_sha256": "feed" * 16,
+                "bq_eval.context_layer_sha256": "ctx-sha-probe-ok",
             },
         ),
         _span(
@@ -730,7 +736,7 @@ def hub_after_probe() -> Iterator[tuple[OfflineSqlRunner, HubTables]]:
             ],
             append=True,
         )
-        region.load_rows("agent_eval.eval_results", _probe_verdicts(), append=True)
+        region.load_rows("agent_eval_internal.eval_results", _probe_verdicts(), append=True)
         region.load_rows("silver_open.burst_metrics_1m", _probe_burst_rows(), append=True)
         region.load_rows("agent_eval.sme_labels", _probe_labels(), append=True)
         # Twice: the second run must find the rows of the first under their replaced identifiers.

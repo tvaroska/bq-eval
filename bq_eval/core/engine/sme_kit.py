@@ -13,11 +13,16 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from itertools import zip_longest
 from typing import Any
 
 from bq_eval.core.contract.results import ConfusionMatrix
-from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS, build_autorater_system_prompt
+from bq_eval.core.contract.rubrics import (
+    CANONICAL_RUBRICS,
+    build_autorater_system_prompt,
+    seed_rubric_prompt_sha256,
+)
 from bq_eval.core.contract.sme import (
     BlindHumanLabelRow,
     DualHumanCalibrationReport,
@@ -68,6 +73,8 @@ class SmeExportSpec:
     max_cases: int | None = None
     handbook_text: str | None = None
     source_label: str = "traces"
+    exported_date: str | None = None
+    validation_expiry_date: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,13 @@ class SmeMergeSqlInput:
     scores_a: Mapping[str, int]
     scores_b: Mapping[str, int]
     ordered_traces: Sequence[str]
+    rubric_version: str = "1.0"
+    judge_model_snapshot_id: str | None = None
+    judge_prompt_sha256: str | None = None
+    calibration_snapshot_id: str | None = None
+    context_layer_sha256: str | None = None
+    validation_expiry_date: str | None = None
+    sealed_validation_expiry_date: str | None = None
 
 
 def validate_human_rater_id(rater_id: str) -> str:
@@ -162,7 +176,7 @@ def _group_and_validate_blind_rows(
         _validate_strict_int_ordinal(row.human_ordinal_score, "human_ordinal_score")
         _validate_strict_int_ordinal(row.judge_ordinal_score, "judge_ordinal_score")
         by_trace.setdefault(row.trace_id, []).append(row)
-        all_raters.add(clean_rater)
+        all_raters.add(clean_rater.lower())
     return by_trace, all_raters
 
 
@@ -188,7 +202,7 @@ def validate_blind_dual_human_labels(
     counts = {"tp": 0, "fn": 0, "tn": 0, "fp": 0}
 
     for trace_id, trace_rows in sorted(by_trace.items()):
-        raters = {r.rater_id for r in trace_rows}
+        raters = {r.rater_id.strip().lower() for r in trace_rows}
         if len(raters) < min_raters_per_case:
             raise ValueError(
                 f"Trace {trace_id!r} has only {len(raters)} distinct blind human raters "
@@ -267,6 +281,42 @@ def _parse_strict_bool(raw: object, *, default: bool = True) -> bool:
     raise ValueError(f"Invalid boolean flag {raw!r}; expected bool or 'true'/'false'.")
 
 
+def _validate_iso_date(raw: str, *, field_name: str) -> str:
+    cleaned = raw.strip()
+    try:
+        return date.fromisoformat(cleaned).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be an ISO YYYY-MM-DD date (got {raw!r}).") from exc
+
+
+def _optional_clean_str(raw: object) -> str | None:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()
+    return cleaned or None
+
+
+_SEALED_PROVENANCE_KEYS: tuple[str, ...] = (
+    "rubric_version",
+    "judge_model_snapshot_id",
+    "judge_prompt_sha256",
+    "calibration_snapshot_id",
+    "context_layer_sha256",
+    "validation_expiry_date",
+)
+
+
+def _extract_sealed_provenance(row: Mapping[str, Any], tid: str) -> dict[str, str]:
+    sealed: dict[str, str] = {}
+    for key in _SEALED_PROVENANCE_KEYS:
+        val = _optional_clean_str(row.get(key))
+        if val is not None:
+            if key == "validation_expiry_date":
+                val = _validate_iso_date(val, field_name=f"trace {tid!r} {key}")
+            sealed[key] = val
+    return sealed
+
+
 def _select_eligible_sme_cases(
     raw_rows: Sequence[Mapping[str, Any]],
     spec: SmeExportSpec,
@@ -298,24 +348,20 @@ def _select_eligible_sme_cases(
         raw_r0 = row.get("rule0_pass", row.get("step1_pass", True))
         r0_bool = _parse_strict_bool(raw_r0, default=True)
         seen_traces.add(tid)
-        eligible.append(
-            {
-                "trace_id": tid,
-                "apphub_application_id": str(
-                    row.get("apphub_application_id") or "unregistered_app"
-                ),
-                "rubric_id": spec.rubric_id,
-                "passing_score": passing_score,
-                "rule0_pass": r0_bool,
-                "sampling_stratum": str(row.get("sampling_stratum") or "HEALTHY_POPULATION"),
-                "user_prompt": _scrub_blind_text(prompt),
-                "retrieved_context": _scrub_blind_text(
-                    str(row.get("retrieved_context", "")).strip()
-                ),
-                "final_response": _scrub_blind_text(resp),
-                "judge_ordinal_score": score_int,
-            }
-        )
+        case_row: dict[str, Any] = {
+            "trace_id": tid,
+            "apphub_application_id": str(row.get("apphub_application_id") or "unregistered_app"),
+            "rubric_id": spec.rubric_id,
+            "passing_score": passing_score,
+            "rule0_pass": r0_bool,
+            "sampling_stratum": str(row.get("sampling_stratum") or "HEALTHY_POPULATION"),
+            "user_prompt": _scrub_blind_text(prompt),
+            "retrieved_context": _scrub_blind_text(str(row.get("retrieved_context", "")).strip()),
+            "final_response": _scrub_blind_text(resp),
+            "judge_ordinal_score": score_int,
+            **_extract_sealed_provenance(row, tid),
+        }
+        eligible.append(case_row)
     if len(eligible) < spec.min_cases:
         raise ValueError(
             f"Need >= {spec.min_cases} judged traces with non-empty payloads; found {len(eligible)}."
@@ -358,19 +404,36 @@ def prepare_blind_sme_export(
     rater_a_cases = tuple(_deterministic_order(eligible, f"{rubric_id}:rater_a"))
     rater_b_cases = tuple(_deterministic_order(eligible, f"{rubric_id}:rater_b"))
 
+    exp_date_iso = (
+        _validate_iso_date(cfg.exported_date, field_name="exported_date")
+        if cfg.exported_date is not None
+        else datetime.now(UTC).date().isoformat()
+    )
+    expiry_date_iso = (
+        _validate_iso_date(cfg.validation_expiry_date, field_name="validation_expiry_date")
+        if cfg.validation_expiry_date is not None
+        else (date.fromisoformat(exp_date_iso) + timedelta(days=90)).isoformat()
+    )
+    sealed_cases: dict[str, dict[str, Any]] = {}
+    for c in eligible:
+        entry: dict[str, Any] = {
+            "apphub_application_id": c["apphub_application_id"],
+            "judge_ordinal_score": c["judge_ordinal_score"],
+            "rule0_pass": bool(c["rule0_pass"]),
+            "sampling_stratum": c["sampling_stratum"],
+        }
+        for key in _SEALED_PROVENANCE_KEYS:
+            if key in c:
+                entry[key] = c[key]
+        sealed_cases[c["trace_id"]] = entry
+
     sealed_payload: dict[str, Any] = {
         "rubric_id": rubric_id,
         "passing_score": rubric.passing_score,
         "case_count": len(eligible),
-        "cases": {
-            c["trace_id"]: {
-                "apphub_application_id": c["apphub_application_id"],
-                "judge_ordinal_score": c["judge_ordinal_score"],
-                "rule0_pass": bool(c["rule0_pass"]),
-                "sampling_stratum": c["sampling_stratum"],
-            }
-            for c in eligible
-        },
+        "exported_date": exp_date_iso,
+        "validation_expiry_date": expiry_date_iso,
+        "cases": sealed_cases,
     }
     sealed_bytes = (json.dumps(sealed_payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     sealed_sha = hashlib.sha256(sealed_bytes).hexdigest()
@@ -439,6 +502,35 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
     identifiers or malformed judge ordinal/boolean fields.
     """
     project_id, dataset_id = validate_bq_target_identifiers(spec.project_id, spec.dataset_id)
+    rubric = CANONICAL_RUBRICS.get(spec.rubric_id)
+    default_model_snap = _optional_clean_str(spec.judge_model_snapshot_id) or (
+        rubric.judge_model if rubric is not None else "gemini-3.8-flash"
+    )
+    seeded_prompt_sha = seed_rubric_prompt_sha256(spec.rubric_id)
+    default_prompt_sha = (
+        _optional_clean_str(spec.judge_prompt_sha256)
+        or seeded_prompt_sha
+        or (
+            hashlib.sha256(build_autorater_system_prompt(rubric).encode("utf-8")).hexdigest()
+            if rubric is not None
+            else hashlib.sha256(f"{spec.rubric_id}:{spec.rubric_version}".encode()).hexdigest()
+        )
+    )
+    default_cal_snap = (
+        _optional_clean_str(spec.calibration_snapshot_id)
+        or hashlib.sha256(
+            f"{spec.rubric_id}:{spec.rubric_version}:{default_model_snap}:{default_prompt_sha}".encode()
+        ).hexdigest()[:32]
+    )
+    default_ctx_sha = _optional_clean_str(spec.context_layer_sha256)
+    raw_default_expiry = _optional_clean_str(spec.validation_expiry_date) or _optional_clean_str(
+        spec.sealed_validation_expiry_date
+    )
+    default_expiry_iso = (
+        _validate_iso_date(raw_default_expiry, field_name="validation_expiry_date")
+        if raw_default_expiry is not None
+        else (datetime.now(UTC).date() + timedelta(days=90)).isoformat()
+    )
     selects: list[str] = []
     combined_rater = f"{spec.rater_a_id}+{spec.rater_b_id}"
     for tid in spec.ordered_traces:
@@ -451,6 +543,19 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
             "TRUE" if _parse_strict_bool(meta.get("rule0_pass", True), default=True) else "FALSE"
         )
         stratum = str(meta.get("sampling_stratum") or "HEALTHY_POPULATION")
+        rub_ver = _optional_clean_str(meta.get("rubric_version")) or spec.rubric_version
+        model_snap = _optional_clean_str(meta.get("judge_model_snapshot_id")) or default_model_snap
+        prompt_sha = _optional_clean_str(meta.get("judge_prompt_sha256")) or default_prompt_sha
+        cal_snap = _optional_clean_str(meta.get("calibration_snapshot_id")) or default_cal_snap
+        ctx_sha = _optional_clean_str(meta.get("context_layer_sha256")) or default_ctx_sha
+        ctx_sql = _sql_str(ctx_sha) if ctx_sha is not None else "CAST(NULL AS STRING)"
+        raw_case_exp = _optional_clean_str(meta.get("validation_expiry_date"))
+        case_expiry_iso = (
+            _validate_iso_date(raw_case_exp, field_name=f"sealed {tid!r} validation_expiry_date")
+            if raw_case_exp is not None
+            else default_expiry_iso
+        )
+        expiry_sql = f"DATE {_sql_str(case_expiry_iso)}"
         j_pass = "TRUE" if j_sc >= spec.passing_score else "FALSE"
         sc_a = spec.scores_a[tid]
         sc_b = spec.scores_b[tid]
@@ -460,11 +565,14 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
         selects.append(
             f"SELECT {_sql_str(label_id)} AS label_id, {_sql_str(tid)} AS trace_id, "
             f"{_sql_str(app_id)} AS apphub_application_id, {_sql_str(spec.rubric_id)} AS rubric_id, "
-            f"{_sql_str(stratum)} AS sampling_stratum, "
+            f"{_sql_str(rub_ver)} AS rubric_version, {_sql_str(stratum)} AS sampling_stratum, "
             f"{r0_sql} AS rule0_pass, {consensus} AS human_ordinal_score, {h_pass} AS human_pass, "
             f"{j_sc} AS judge_ordinal_score, {j_pass} AS judge_pass, "
             f"{_sql_str(combined_rater)} AS rater_id, {_sql_str(spec.rater_a_id)} AS rater_a_id, "
-            f"{_sql_str(spec.rater_b_id)} AS rater_b_id, {sc_a} AS rater_a_score, {sc_b} AS rater_b_score"
+            f"{_sql_str(spec.rater_b_id)} AS rater_b_id, {sc_a} AS rater_a_score, {sc_b} AS rater_b_score, "
+            f"{_sql_str(model_snap)} AS judge_model_snapshot_id, {_sql_str(prompt_sha)} AS judge_prompt_sha256, "
+            f"{_sql_str(cal_snap)} AS calibration_snapshot_id, {ctx_sql} AS context_layer_sha256, "
+            f"{expiry_sql} AS validation_expiry_date"
         )
     union_sql = "\n  UNION ALL\n  ".join(selects)
     return (
@@ -474,6 +582,7 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
         f"WHEN MATCHED THEN\n"
         f"  UPDATE SET\n"
         f"    apphub_application_id = src.apphub_application_id,\n"
+        f"    rubric_version = src.rubric_version,\n"
         f"    sampling_stratum = src.sampling_stratum,\n"
         f"    rule0_pass = src.rule0_pass,\n"
         f"    human_ordinal_score = src.human_ordinal_score,\n"
@@ -485,15 +594,24 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
         f"    rater_b_id = src.rater_b_id,\n"
         f"    rater_a_score = src.rater_a_score,\n"
         f"    rater_b_score = src.rater_b_score,\n"
-        f"    labeled_at = CURRENT_TIMESTAMP()\n"
+        f"    judge_model_snapshot_id = src.judge_model_snapshot_id,\n"
+        f"    judge_prompt_sha256 = src.judge_prompt_sha256,\n"
+        f"    calibration_snapshot_id = src.calibration_snapshot_id,\n"
+        f"    context_layer_sha256 = src.context_layer_sha256,\n"
+        f"    validation_expiry_date = LEAST(\n"
+        f"      COALESCE(target.validation_expiry_date, src.validation_expiry_date),\n"
+        f"      src.validation_expiry_date\n"
+        f"    )\n"
         f"WHEN NOT MATCHED THEN\n"
-        f"  INSERT (label_id, trace_id, apphub_application_id, rubric_id, sampling_stratum, rule0_pass, "
-        f"human_ordinal_score, human_pass, judge_ordinal_score, judge_pass, rater_id, "
-        f"rater_a_id, rater_b_id, rater_a_score, rater_b_score, labeled_at)\n"
-        f"  VALUES (src.label_id, src.trace_id, src.apphub_application_id, src.rubric_id, src.sampling_stratum, "
-        f"src.rule0_pass, src.human_ordinal_score, src.human_pass, src.judge_ordinal_score, "
-        f"src.judge_pass, src.rater_id, src.rater_a_id, src.rater_b_id, src.rater_a_score, "
-        f"src.rater_b_score, CURRENT_TIMESTAMP());\n"
+        f"  INSERT (label_id, trace_id, apphub_application_id, rubric_id, rubric_version, sampling_stratum, "
+        f"rule0_pass, human_ordinal_score, human_pass, judge_ordinal_score, judge_pass, rater_id, "
+        f"rater_a_id, rater_b_id, rater_a_score, rater_b_score, judge_model_snapshot_id, "
+        f"judge_prompt_sha256, calibration_snapshot_id, context_layer_sha256, validation_expiry_date, labeled_at)\n"
+        f"  VALUES (src.label_id, src.trace_id, src.apphub_application_id, src.rubric_id, src.rubric_version, "
+        f"src.sampling_stratum, src.rule0_pass, src.human_ordinal_score, src.human_pass, "
+        f"src.judge_ordinal_score, src.judge_pass, src.rater_id, src.rater_a_id, src.rater_b_id, "
+        f"src.rater_a_score, src.rater_b_score, src.judge_model_snapshot_id, src.judge_prompt_sha256, "
+        f"src.calibration_snapshot_id, src.context_layer_sha256, src.validation_expiry_date, CURRENT_TIMESTAMP());\n"
     )
 
 
@@ -503,7 +621,9 @@ def _collect_gate_failure_reasons(gate: AgreementGateVerdict) -> list[str]:
         reasons.append(f"paired_count {gate.paired_count} < {gate.required_pairs}")
     if gate.judge_vs_sme_ac2 < gate.required_ac2:
         reasons.append(f"judge_vs_sme_ac2 {gate.judge_vs_sme_ac2:.4f} < {gate.required_ac2:.2f}")
-    if gate.sme_vs_sme_ac2 is not None and gate.sme_vs_sme_ac2 < gate.required_ac2:
+    if gate.sme_vs_sme_ac2 is None:
+        reasons.append("missing dual-human SME-vs-SME agreement scores")
+    elif gate.sme_vs_sme_ac2 < gate.required_ac2:
         reasons.append(f"sme_vs_sme_ac2 {gate.sme_vs_sme_ac2:.4f} < {gate.required_ac2:.2f}")
     if gate.binary_cutpoint_agreement < 0.85:
         reasons.append(f"binary_cutpoint_agreement {gate.binary_cutpoint_agreement:.4f} < 0.85")
@@ -520,7 +640,7 @@ def evaluate_blind_sme_import(spec: SmeImportDecisionInput) -> SmeImportReceipt:
     """
     clean_a = validate_human_rater_id(spec.rater_a_id)
     clean_b = validate_human_rater_id(spec.rater_b_id)
-    if clean_a == clean_b:
+    if clean_a.lower() == clean_b.lower():
         raise ValueError("rater_a_id and rater_b_id must be two distinct human raters.")
     ordered_traces = sorted(spec.cases_map)
     sealed_ids = set(ordered_traces)

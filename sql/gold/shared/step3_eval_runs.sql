@@ -24,7 +24,7 @@ deduped_results AS (
   SELECT *
   FROM normalized_results
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY source_region, eval_run_id, trace_id, rubric_id
+    PARTITION BY source_region, eval_run_id, trace_id, rubric_id, is_synthetic
     ORDER BY IF(judge_status = 'SCORED', 0, 1) ASC, evaluated_at DESC, eval_id DESC
   ) = 1
 ),
@@ -41,14 +41,14 @@ SELECT
   e.rubric_id,
   e.judge_model,
   e.sampling_stratum,
-  COUNTIF(e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL) AS evaluated_traces,
-  COUNTIF(e.judge_status != 'SCORED' OR e.binary_pass IS NULL) AS rejected_traces,
+  COUNTIF(NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL) AS evaluated_traces,
+  COUNTIF(NOT e.is_synthetic AND (e.judge_status != 'SCORED' OR e.binary_pass IS NULL)) AS rejected_traces,
   COUNTIF(e.is_synthetic) AS synthetic_traces,
-  AVG(CASE WHEN e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass, 1.0, 0.0) END) AS step1_pass_rate,
-  AVG(CASE WHEN e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.binary_pass, 1.0, 0.0) END) AS rubric_pass_rate,
+  AVG(CASE WHEN NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass, 1.0, 0.0) END) AS step1_pass_rate,
+  AVG(CASE WHEN NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.binary_pass, 1.0, 0.0) END) AS rubric_pass_rate,
   IF(
     MAX(IF(cj.rubric_id IS NOT NULL, 1, 0)) = 1,
-    AVG(CASE WHEN e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass AND e.binary_pass, 1.0, 0.0) END),
+    AVG(CASE WHEN NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass AND e.binary_pass, 1.0, 0.0) END),
     CAST(NULL AS FLOAT64)
   ) AS verified_outcome_rate,
   MIN(e.evaluated_at) AS started_at,

@@ -37,6 +37,8 @@ class TraceEvalOptions:
     sampling_strata: Mapping[str, str] | None = None
     sla_latency_ms: float = 5000.0
     bq_query_jobs: Sequence[BqQueryCostRow] = ()
+    dual_human_sme_raters: bool = True
+    sme_dual_rater_scores: Mapping[str, Sequence[tuple[str, int, str, int]]] | None = None
 
 
 @runtime_checkable
@@ -48,6 +50,8 @@ class HourlyBurndownBackend(Protocol):
         spans: Sequence[OTelGenAISpanRecord] = (),
         *,
         prefer_staged: bool = False,
+        from_time: str | None = None,
+        to_time: str | None = None,
     ) -> Sequence[Mapping[str, object]]:
         """Read hourly capacity burndown rows from `v_capacity_hourly_burndown_export`.
 

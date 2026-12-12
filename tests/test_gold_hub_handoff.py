@@ -235,7 +235,7 @@ def test_single_summary_body_prevents_live_staged_hub_drift() -> None:
     assert live_cols == staged_cols == hub_cols
     assert "source_region" in live_cols
     assert "missing_session_context_count" in live_cols
-    assert len(live_cols) == 37
+    assert len(live_cols) == 39
 
 
 def _seed_isolated_hub_parity_region(region: OfflineSqlRunner, spans: list[object]) -> None:
@@ -267,7 +267,11 @@ def _seed_isolated_hub_parity_region(region: OfflineSqlRunner, spans: list[objec
             "trace_id": s.trace_id,  # type: ignore[attr-defined]
             "apphub_application_id": "hub-parity-app",
             "rubric_id": "groundedness_4pt_v1",
+            "rubric_version": "1.0",
             "judge_model": "gemini-3.8-flash",
+            "judge_model_snapshot_id": "gemini-3.8-flash-001",
+            "judge_prompt_sha256": "test-prompt-sha256-v1",
+            "seed": 42,
             "sampling_stratum": (
                 "ERROR_OR_SLA_TAIL" if s.latency_ms > 5000 else "CANARY_5PCT"  # type: ignore[attr-defined]
             ),
@@ -283,7 +287,7 @@ def _seed_isolated_hub_parity_region(region: OfflineSqlRunner, spans: list[objec
         }
         for idx, s in enumerate(spans)
     ]
-    region.load_rows("agent_eval.eval_results", eval_rows, append=True)
+    region.load_rows("agent_eval_internal.eval_results", eval_rows, append=True)
     seed_sme_confusion(
         region,
         "hub-parity-app",

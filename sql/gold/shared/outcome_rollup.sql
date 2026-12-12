@@ -13,30 +13,47 @@ WITH judge_calibration AS (
     apphub_application_id,
     rubric_id,
     calibration_status,
+    judge_is_calibrated,
     judged_samples
   FROM `${OUTCOME_CALIBRATION_STATUS_RELATION}`
-),
-uncalibrated_apps AS (
-  SELECT source_region, apphub_application_id
-  FROM judge_calibration
-  WHERE judged_samples > 0 AND calibration_status != 'CALIBRATED'
-  GROUP BY 1, 2
 ),
 verdicts_with_cal AS (
   SELECT
     v.source_region,
     v.eval_id,
+    v.apphub_application_id,
+    v.rubric_id,
     v.trace_id,
     v.outcome_id,
     v.binary_pass,
     v.s2 AS is_latest_valid_verdict,
+    (
+      (
+        NOT COALESCE(v.sc_ok, FALSE)
+        OR (v.ordinal_score IS NOT NULL AND NOT (v.ordinal_score BETWEEN 1 AND 4))
+      )
+      AND (
+        MAX(IF(v.s2, 1, 0)) OVER (PARTITION BY v.source_region, v.trace_id, v.rubric_id) = 0
+        OR v.evaluated_at > MAX(IF(v.s2, v.evaluated_at, NULL)) OVER (PARTITION BY v.source_region, v.trace_id, v.rubric_id)
+      )
+    ) AS is_unresolved_rejected_verdict,
     v.jc AS judge_cost_usd,
-    COALESCE(jc.calibration_status = 'CALIBRATED', FALSE) AS is_calibrated_verdict
+    COALESCE(jc.judge_is_calibrated, FALSE) AS is_calibrated_verdict
   FROM `${OUTCOME_VERDICTS_RELATION}` AS v
   LEFT JOIN judge_calibration AS jc
     ON v.source_region = jc.source_region
     AND v.apphub_application_id = jc.apphub_application_id
     AND v.rubric_id = jc.rubric_id
+),
+uncalibrated_apps AS (
+  SELECT source_region, apphub_application_id
+  FROM judge_calibration
+  WHERE judged_samples > 0 AND NOT COALESCE(judge_is_calibrated, FALSE)
+  UNION DISTINCT
+  SELECT source_region, apphub_application_id
+  FROM verdicts_with_cal
+  WHERE is_unresolved_rejected_verdict AND NOT is_calibrated_verdict
+  GROUP BY 1, 2
 ),
 window_slices AS (
   SELECT
@@ -74,7 +91,13 @@ outcome_verdicts AS (
     v.source_region,
     v.outcome_id,
     LOGICAL_AND(IF(v.is_latest_valid_verdict AND v.is_calibrated_verdict, v.binary_pass, NULL)) AS outcome_verdicts_pass,
-    COALESCE(LOGICAL_OR(v.is_latest_valid_verdict AND NOT v.is_calibrated_verdict), FALSE) AS has_uncalibrated_outcome_verdict,
+    COALESCE(
+      LOGICAL_OR(
+        (v.is_latest_valid_verdict AND NOT v.is_calibrated_verdict)
+        OR v.is_unresolved_rejected_verdict
+      ),
+      FALSE
+    ) AS has_uncalibrated_outcome_verdict,
     COUNTIF(v.judge_cost_usd IS NULL) AS unpriced_verdict_count,
     SUM(v.judge_cost_usd) AS verdict_cost_usd
   FROM verdicts_with_cal AS v
@@ -92,7 +115,13 @@ trace_verdicts AS (
       IF(is_trace_verdict AND is_latest_valid_verdict AND is_calibrated_verdict, COALESCE(binary_pass, TRUE), TRUE)
     ) AS trace_verdicts_pass,
     COALESCE(
-      LOGICAL_OR(is_trace_verdict AND is_latest_valid_verdict AND NOT is_calibrated_verdict),
+      LOGICAL_OR(
+        is_trace_verdict
+        AND (
+          (is_latest_valid_verdict AND NOT is_calibrated_verdict)
+          OR is_unresolved_rejected_verdict
+        )
+      ),
       FALSE
     ) AS has_uncalibrated_trace_verdict
   FROM (
@@ -103,6 +132,7 @@ trace_verdicts AS (
       ot.verdict_cost_share,
       v.judge_cost_usd,
       COALESCE(v.is_latest_valid_verdict, FALSE) AS is_latest_valid_verdict,
+      COALESCE(v.is_unresolved_rejected_verdict, FALSE) AS is_unresolved_rejected_verdict,
       COALESCE(v.is_calibrated_verdict, FALSE) AS is_calibrated_verdict,
       v.binary_pass,
       (

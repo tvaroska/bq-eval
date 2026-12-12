@@ -162,7 +162,11 @@ def build_pareto_table(pareto: ParetoEvalResult) -> TableView:
     return TableView(columns=cols, rows=tuple(rows))
 
 
-def build_live_receipt_cards(receipt: LiveFleetReceipt) -> tuple[CardView, ...]:
+def build_live_receipt_cards(
+    receipt: LiveFleetReceipt,
+    *,
+    has_calibrated_app: bool = False,
+) -> tuple[CardView, ...]:
     """Build the 4 empirical cohort cards from `m2_live_receipt.json`."""
     kyc = receipt.kyc_cohort
     kyc_card = CardView(
@@ -195,7 +199,7 @@ def build_live_receipt_cards(receipt: LiveFleetReceipt) -> tuple[CardView, ...]:
                     CellView(
                         text=(
                             f"{kyc.structural_step1_rejects + kyc.po_box_step1_traps_caught + kyc.ocr_step1_rejects}"
-                            f" of {kyc.total_cases} cases rejected at $0 judge spend"
+                            f" of {kyc.total_cases} cases rejected at 0 judge tokens"
                         )
                     ),
                 ),
@@ -235,12 +239,19 @@ def build_live_receipt_cards(receipt: LiveFleetReceipt) -> tuple[CardView, ...]:
 
     rfp_card = CardView(
         title="Empirical RFP Modality & >200K Context Cliff",
-        subtitle="Comparing structured A2A exchange, workhorse Flash PDF extraction, and >200K Argon PDF cliff.",
+        subtitle=(
+            "Comparing structured A2A exchange, workhorse Flash PDF extraction, and >200K Argon PDF cliff."
+            if has_calibrated_app
+            else "Rules-only closed outcomes (0 calibrated apps in corpus; calibrated CPVO stays NULL)."
+        ),
         table=TableView(
             columns=(
                 ColumnHeaderView(label="Source Mode"),
                 ColumnHeaderView(label="Agent"),
-                ColumnHeaderView(label="Verified Outcomes", align_right=True),
+                ColumnHeaderView(
+                    label="Verified Outcomes" if has_calibrated_app else "Rules-Only Closed",
+                    align_right=True,
+                ),
                 ColumnHeaderView(label="Input Tokens", align_right=True),
                 ColumnHeaderView(label="AI Cost / Outcome", align_right=True),
                 ColumnHeaderView(label="Total Cost / Outcome", align_right=True),
@@ -252,12 +263,20 @@ def build_live_receipt_cards(receipt: LiveFleetReceipt) -> tuple[CardView, ...]:
                     CellView(text=f"{m.verified_outcomes:,}", align_right=True),
                     CellView(text=f"{m.input_tokens:,}", align_right=True),
                     CellView(
-                        text=f"${m.ai_cost_per_verified_outcome_usd:.5f}",
+                        text=(
+                            f"${m.ai_cost_per_verified_outcome_usd:.5f}"
+                            if has_calibrated_app
+                            else "NULL (Fail-Closed)"
+                        ),
                         align_right=True,
-                        strong=True,
+                        strong=has_calibrated_app,
                     ),
                     CellView(
-                        text=f"${m.total_cost_per_verified_outcome_usd:.5f}",
+                        text=(
+                            f"${m.total_cost_per_verified_outcome_usd:.5f}"
+                            if has_calibrated_app
+                            else "NULL (Fail-Closed)"
+                        ),
                         align_right=True,
                     ),
                 )
@@ -272,6 +291,11 @@ def build_live_receipt_cards(receipt: LiveFleetReceipt) -> tuple[CardView, ...]:
         subtitle=(
             f"Version {sl.day1_version} to {sl.day2_version} ({sl.cpvo_reduction_pct:.1f}% CPVO reduction, "
             f"excluding human reviewer wages)."
+            if has_calibrated_app
+            else (
+                f"Version {sl.day1_version} to {sl.day2_version} (calibrated CPVO NULL — 0 calibrated apps in corpus; "
+                "deterministic review/cycle-time deltas only)."
+            )
         ),
         table=TableView(
             columns=(
@@ -284,14 +308,29 @@ def build_live_receipt_cards(receipt: LiveFleetReceipt) -> tuple[CardView, ...]:
             rows=(
                 (
                     CellView(text=sl.day1_version, code=True),
-                    CellView(text=f"${sl.day1_cpvo_usd:.5f}", align_right=True),
+                    CellView(
+                        text=(
+                            f"${sl.day1_cpvo_usd:.5f}"
+                            if has_calibrated_app
+                            else "NULL (Fail-Closed)"
+                        ),
+                        align_right=True,
+                    ),
                     CellView(text=f"{sl.day1_human_reviews_per_outcome:.2f}", align_right=True),
                     CellView(text=f"{sl.day1_avg_cycle_seconds:.2f} s", align_right=True),
                     CellView(text="Baseline Argon escalation + mandatory human review"),
                 ),
                 (
                     CellView(text=sl.day2_version, code=True),
-                    CellView(text=f"${sl.day2_cpvo_usd:.6f}", align_right=True, strong=True),
+                    CellView(
+                        text=(
+                            f"${sl.day2_cpvo_usd:.6f}"
+                            if has_calibrated_app
+                            else "NULL (Fail-Closed)"
+                        ),
+                        align_right=True,
+                        strong=has_calibrated_app,
+                    ),
                     CellView(text=f"{sl.day2_human_reviews_per_outcome:.2f}", align_right=True),
                     CellView(text=f"{sl.day2_avg_cycle_seconds:.2f} s", align_right=True),
                     CellView(

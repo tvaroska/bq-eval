@@ -226,8 +226,9 @@ def verify_concurrent_quota_lock_live(project_id: str, dataset_id: str) -> dict[
         if stmt.upper().startswith("CREATE OR REPLACE PROCEDURE"):
             runner(stmt)
 
+    internal_dataset_id = f"{dataset_id}_internal"
     runner(
-        f"DELETE FROM `{project_id}.{dataset_id}.eval_results` "  # noqa: S608
+        f"DELETE FROM `{project_id}.{internal_dataset_id}.eval_results` "  # noqa: S608
         f"WHERE eval_run_id IN ('m16_conc_call_a', 'm16_conc_call_b'); "
         f"DELETE FROM `{project_id}.{dataset_id}.eval_daily_quota_reservations` "
         f"WHERE rubric_id = 'groundedness_4pt_v1' AND apphub_application_id = 'cliff-benchmark-app'; "
@@ -288,7 +289,7 @@ def verify_concurrent_quota_lock_live(project_id: str, dataset_id: str) -> dict[
         f"WHERE quota_date_utc = CURRENT_DATE('UTC') GROUP BY status ORDER BY status"
     )
     scored_rows = runner(
-        f"SELECT COUNT(*) AS scored_count FROM `{project_id}.{dataset_id}.eval_results` "  # noqa: S608
+        f"SELECT COUNT(*) AS scored_count FROM `{project_id}.{internal_dataset_id}.eval_results` "  # noqa: S608
         f"WHERE eval_run_id IN ('m16_conc_call_a', 'm16_conc_call_b')"
     )
 
@@ -400,7 +401,7 @@ def build_sme_candidate_export_sql(
         f"WITH dedup_eval AS ("  # noqa: S608
         f"  SELECT trace_id, rubric_id, ordinal_score, "
         f"    COALESCE(sampling_stratum, 'HEALTHY_POPULATION') AS sampling_stratum "
-        f"  FROM `{source_project_id}.{source_dataset_id}.eval_results` "
+        f"  FROM `{source_project_id}.{source_dataset_id}.v_eval_verdicts_text_free` "
         f"  WHERE COALESCE(judge_status, 'SCORED') = 'SCORED' AND ordinal_score BETWEEN 1 AND 4 "
         f"  QUALIFY ROW_NUMBER() OVER (PARTITION BY trace_id, rubric_id ORDER BY evaluated_at DESC) = 1"
         f") "

@@ -11,6 +11,7 @@ import tempfile
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from bq_eval.core.contract.deploy_settings import DeploySettings
@@ -160,16 +161,45 @@ def _resolve_max_bytes_billed(explicit: int | None) -> int:
     return parsed
 
 
-def bq_cli_query_runner(
+def _validate_iso_utc_timestamp(raw: str, field_name: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must be a non-empty ISO-8601 UTC timestamp.")
+    parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError(f"{field_name} must include a timezone offset or 'Z': {raw!r}")
+    return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_bq_json_stdout(raw: str) -> Sequence[Mapping[str, object]]:
+    if not raw:
+        return []
+    if not raw.startswith("["):
+        if raw.lower().startswith(_BENIGN_NON_JSON_PREFIXES):
+            return []
+        raise ValueError(f"Unexpected non-JSON stdout from `bq query`: {raw[:200]!r}")
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list):
+        raise ValueError("Expected JSON list output from `bq query --format=json`.")
+    return parsed
+
+
+def bq_cli_query_runner(  # noqa: PLR0913
     project_id: str,
     *,
+    location: str | None = None,
     labels: Mapping[str, str] | None = None,
     max_rows: int = 100_000,
     maximum_bytes_billed: int | None = None,
     hooks: CliProcessHooks | None = None,
 ) -> QueryRunner:
-    """Return a `QueryRunner` executing GoogleSQL via `bq` with `--max_rows` and `--maximum_bytes_billed` guards."""
+    """Return a `QueryRunner` executing GoogleSQL via `bq` with `--location`, `--max_rows`, and `--maximum_bytes_billed` guards."""
     valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
+    location_flags: tuple[str, ...] = (
+        (f"--location={validate_sql_identifier(location, 'location', allow_hyphen=True)}",)
+        if location is not None and location.strip()
+        else ()
+    )
     if max_rows < 1:
         raise ValueError(f"max_rows must be >= 1, got {max_rows}")
     eff_bytes_cap = _resolve_max_bytes_billed(maximum_bytes_billed)
@@ -187,6 +217,7 @@ def bq_cli_query_runner(
                 "query",
                 "--quiet",
                 f"--project_id={valid_project}",
+                *location_flags,
                 "--use_legacy_sql=false",
                 "--format=json",
                 f"--max_rows={max_rows}",
@@ -201,16 +232,7 @@ def bq_cli_query_runner(
         if proc.returncode != 0:
             detail = _clean_cli_detail("", proc.stderr) or _clean_cli_detail(proc.stdout, "")
             raise OSError(f"BigQuery query failed: {detail}")
-        raw = proc.stdout.strip()
-        if not raw:
-            return []
-        if not raw.startswith("["):
-            if raw.lower().startswith(_BENIGN_NON_JSON_PREFIXES):
-                return []
-            raise ValueError(f"Unexpected non-JSON stdout from `bq query`: {raw[:200]!r}")
-        parsed = json.loads(raw)
-        if not isinstance(parsed, list):
-            raise ValueError("Expected JSON list output from `bq query --format=json`.")
+        parsed = _parse_bq_json_stdout(proc.stdout.strip())
         if len(parsed) >= max_rows:
             raise RuntimeError(
                 f"BigQuery query returned {len(parsed)} rows, hitting --max_rows={max_rows} "
@@ -640,6 +662,8 @@ class BigQueryEvalBackend:
         spans: Sequence[OTelGenAISpanRecord] = (),
         *,
         prefer_staged: bool = False,
+        from_time: str | None = None,
+        to_time: str | None = None,
     ) -> Sequence[Mapping[str, object]]:
         """Read hourly `v_capacity_hourly_burndown_export` (or staged) rows from BigQuery."""
         _ = spans
@@ -648,8 +672,23 @@ class BigQueryEvalBackend:
             if prefer_staged
             else "v_capacity_hourly_burndown_export"
         )
+        predicates: list[str] = []
+        norm_from = (
+            _validate_iso_utc_timestamp(from_time, "from_time") if from_time is not None else None
+        )
+        norm_to = _validate_iso_utc_timestamp(to_time, "to_time") if to_time is not None else None
+        if norm_from is not None and norm_to is not None and norm_from >= norm_to:
+            raise ValueError(
+                f"from_time ({norm_from}) must be strictly before to_time ({norm_to})."
+            )
+        if norm_from is not None:
+            predicates.append(f"usage_hour >= TIMESTAMP '{norm_from}'")
+        if norm_to is not None:
+            predicates.append(f"usage_hour < TIMESTAMP '{norm_to}'")
+        where_sql = f"WHERE {' AND '.join(predicates)} " if predicates else ""
         sql = (
             f"SELECT * FROM `{self.project_id}.{self.dataset_id}.{view_name}` "  # noqa: S608
+            f"{where_sql}"
             "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
         )
         return self.run_query(sql)

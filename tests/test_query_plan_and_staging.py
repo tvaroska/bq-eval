@@ -401,13 +401,18 @@ def test_split_sa_gold_staging_zero_json_and_uc4_tenant_isolation() -> None:
     assert ("proj-x", "silver_open", "requests") not in routine_auth.get("obs_logs", ())
 
     view_auth = build_gold_view_authorizations(DeploySettings(project_id="proj-x"))
-    for target_ds in ("agent_eval_internal", "silver_internal"):
-        vnames = {tbl for _, _, tbl in view_auth[target_ds]}
-        assert vnames == {
-            "v_staged_trace_eval",
-            "v_staged_outcomes",
-            "v_staged_outcome_traces",
-        }
+    assert {tbl for _, _, tbl in view_auth["silver_internal"]} == {
+        "v_staged_trace_eval",
+        "v_staged_outcomes",
+        "v_staged_outcome_traces",
+    }
+    assert {tbl for _, _, tbl in view_auth["agent_eval_internal"]} == {
+        "v_staged_trace_eval",
+        "v_staged_outcomes",
+        "v_staged_outcome_traces",
+        "v_eval_verdicts_text_free",
+        "v_gold_worm_snapshot_candidates",
+    }
 
     staged_traces, staged_outcomes = _staged_tenant_isolation_rows()
 
@@ -534,6 +539,7 @@ _STAGED_TRACE_COPY_COLS = (
     "span_count",
     "model_call_count",
     "tool_call_count",
+    "repeated_tool_call_count",
     "tool_error_count",
     "http_429_count",
     "content_missing_call_count",
@@ -555,6 +561,7 @@ _STAGED_TRACE_COPY_COLS = (
     "sampling_probability",
     "scaled_trace_weight",
     "cache_hit_ratio",
+    "context_layer_sha256",
 )
 
 
@@ -634,7 +641,11 @@ def test_staged_matches_live() -> None:
                 "trace_id": tid,
                 "apphub_application_id": "staged-parity-app",
                 "rubric_id": "groundedness_4pt_v1",
+                "rubric_version": "1.0",
                 "judge_model": "gemini-3.8-flash",
+                "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                "judge_prompt_sha256": "test-prompt-sha256-v1",
+                "seed": 42,
                 "sampling_stratum": "CANARY_5PCT",
                 "rule0_pass": True,
                 "ordinal_score": 4 if passed else 1,
@@ -651,7 +662,7 @@ def test_staged_matches_live() -> None:
                 *((f"tr-st-err-{i:02d}", False) for i in range(20)),
             ]
         ]
-        runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
+        runner.load_rows("agent_eval_internal.eval_results", eval_rows, append=True)
         seed_sme_confusion(
             runner,
             "staged-parity-app",
@@ -671,6 +682,39 @@ def test_staged_matches_live() -> None:
             _staged_rows_from_live_eval(live_te),
             append=False,
         )
+
+        live_sum = runner.query(
+            "SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary` "
+            "WHERE apphub_application_id = 'staged-parity-app'"
+        ).rows[0]
+        staged_trace_sum = runner.query(
+            "SELECT * FROM `agent_eval.v_staged_agent_eval_and_finops_summary` "
+            "WHERE apphub_application_id = 'staged-parity-app'"
+        ).rows[0]
+
+        assert (
+            int(str(staged_trace_sum["judged_samples"]))
+            == int(str(live_sum["judged_samples"]))
+            == 20
+        )
+        assert (
+            staged_trace_sum["calibration_status"] == live_sum["calibration_status"] == "CALIBRATED"
+        )
+        assert float(str(staged_trace_sum["raw_judge_pass_rate"])) == pytest.approx(0.65, abs=1e-12)
+        for col in (
+            "raw_judge_pass_rate",
+            "calibrated_pass_rate",
+            "calibrated_ci_95_lower",
+            "calibrated_ci_95_upper",
+            "autorater_judge_usd",
+            "total_spend_usd",
+            "cost_per_verified_outcome_usd",
+            "ai_cost_per_verified_outcome_usd",
+        ):
+            assert float(str(staged_trace_sum[col])) == pytest.approx(
+                float(str(live_sum[col])), abs=1e-12
+            )
+
         runner.load_rows(
             "agent_eval_internal.gold_staged_outcomes",
             [
@@ -690,31 +734,14 @@ def test_staged_matches_live() -> None:
             ],
             append=False,
         )
-
-        live_sum = runner.query(
-            "SELECT * FROM `agent_eval.v_agent_eval_and_finops_summary` "
-            "WHERE apphub_application_id = 'staged-parity-app'"
-        ).rows[0]
-        staged_sum = runner.query(
+        staged_outcome_sum = runner.query(
             "SELECT * FROM `agent_eval.v_staged_agent_eval_and_finops_summary` "
             "WHERE apphub_application_id = 'staged-parity-app'"
         ).rows[0]
-
-        assert int(str(staged_sum["judged_samples"])) == int(str(live_sum["judged_samples"])) == 20
-        assert staged_sum["calibration_status"] == live_sum["calibration_status"] == "CALIBRATED"
-        assert float(str(staged_sum["raw_judge_pass_rate"])) == pytest.approx(0.65, abs=1e-12)
-        for col in (
-            "raw_judge_pass_rate",
-            "calibrated_pass_rate",
-            "calibrated_ci_95_lower",
-            "calibrated_ci_95_upper",
-            "autorater_judge_usd",
-            "total_spend_usd",
-            "cost_per_verified_outcome_usd",
-        ):
-            assert float(str(staged_sum[col])) == pytest.approx(
-                float(str(live_sum[col])), abs=1e-12
-            )
+        assert float(str(staged_outcome_sum["cost_per_verified_outcome_usd"])) == pytest.approx(
+            0.50, abs=1e-12
+        )
+        assert staged_outcome_sum["cpvo_status"] == "VALID"
 
         # Cross-tenant (`tenant_id = NULL`) outcome is invisible to a single-tenant principal.
         runner.load_rows(

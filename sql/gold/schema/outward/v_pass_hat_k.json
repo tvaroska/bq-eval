@@ -1,0 +1,17 @@
+[
+  {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Originating deployment region identifier."},
+  {"name": "eval_run_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluation run identifier grouping repeated task trials."},
+  {"name": "candidate_id", "type": "STRING", "mode": "REQUIRED", "description": "Candidate variant, skill SHA-256, or application identifier."},
+  {"name": "apphub_application_id", "type": "STRING", "mode": "REQUIRED", "description": "Registered App Hub application identifier."},
+  {"name": "distinct_tasks", "type": "INT64", "mode": "REQUIRED", "description": "Count of distinct tasks/cases evaluated for this candidate."},
+  {"name": "total_trials", "type": "INT64", "mode": "REQUIRED", "description": "Total trajectory trials across all tasks."},
+  {"name": "min_trials_per_task", "type": "INT64", "mode": "REQUIRED", "description": "Minimum trial count per task in this run."},
+  {"name": "max_trials_per_task", "type": "INT64", "mode": "REQUIRED", "description": "Maximum trial count per task in this run."},
+  {"name": "pass_hat_1", "type": "FLOAT64", "mode": "REQUIRED", "description": "Mean single-trial pass consistency (pass^1) across tasks."},
+  {"name": "pass_hat_3", "type": "FLOAT64", "mode": "REQUIRED", "description": "Mean 3-trial reliability consistency (pass^3) across tasks."},
+  {"name": "pass_hat_5", "type": "FLOAT64", "mode": "REQUIRED", "description": "Mean 5-trial reliability consistency (pass^5) across tasks."},
+  {"name": "pass_hat_8", "type": "FLOAT64", "mode": "REQUIRED", "description": "Mean 8-trial reliability consistency (pass^8) across tasks."},
+  {"name": "combinatorial_pass_hat_3", "type": "FLOAT64", "mode": "NULLABLE", "description": "Unbiased combinatorial C(c_i, 3)/C(n_i, 3) estimator when min_trials_per_task >= 3."},
+  {"name": "rule0_pass_rate", "type": "FLOAT64", "mode": "REQUIRED", "description": "Mean Rule-0 pass rate across tasks."},
+  {"name": "verdict_scored_trials", "type": "INT64", "mode": "REQUIRED", "description": "Count of trials backed by scored non-synthetic verdicts."}
+]

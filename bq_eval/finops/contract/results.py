@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from bq_eval.core.contract.types import NonNegFloat, UnitFloat
+from bq_eval.core.contract.types import FiniteFloat, NonNegFloat, UnitFloat
+
+AutonomyTier = Literal[
+    "L0_CODE",
+    "L1_COPILOT",
+    "L2_HITL",
+    "L3_HOTL",
+    "L4_BOUNDED",
+    "L5_MULTI_AGENT",
+]
 
 
 class EvalFinOpsROI(BaseModel):
@@ -53,6 +62,11 @@ class ModelOption(BaseModel):
     calibrated_pass_rate: UnitFloat
     cost_per_verified_outcome_usd: NonNegFloat
     p95_latency_ms: NonNegFloat
+    calibrated_ci_95_lower: UnitFloat | None = None
+    rule0_ci_lower: UnitFloat | None = None
+    autonomy_tier: AutonomyTier = "L2_HITL"
+    nines_lb: NonNegFloat | None = None
+    marginal_cost_per_nine_usd: FiniteFloat | None = None
 
 
 class ParetoEvalResult(BaseModel):
@@ -64,6 +78,8 @@ class ParetoEvalResult(BaseModel):
     disqualified_options: tuple[ModelOption, ...]
     pareto_frontier: tuple[ModelOption, ...]
     recommended_default: ModelOption | None
+    nines_lb_by_config: dict[str, NonNegFloat] = Field(default_factory=dict)
+    marginal_cost_per_nine_by_config: dict[str, FiniteFloat | None] = Field(default_factory=dict)
 
 
 class FocusChargebackRow(BaseModel):

@@ -57,9 +57,16 @@ def hourly_burndown_rows(
     spans: Sequence[OTelGenAISpanRecord] = (),
     *,
     prefer_staged: bool = False,
+    from_time: str | None = None,
+    to_time: str | None = None,
 ) -> list[HourlyBurndownExportRow]:
     """Return hourly burndown export rows via any `HourlyBurndownBackend` port."""
     return [
         mapping_to_hourly_row(r)
-        for r in backend.read_hourly_burndown(spans, prefer_staged=prefer_staged)
+        for r in backend.read_hourly_burndown(
+            spans,
+            prefer_staged=prefer_staged,
+            from_time=from_time,
+            to_time=to_time,
+        )
     ]

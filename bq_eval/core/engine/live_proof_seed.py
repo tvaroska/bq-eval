@@ -124,13 +124,22 @@ def _build_sme_label_rows(
                     "trace_id": f"tr-sme-{tag}-{sampling_stratum.lower()}-{bucket_name}-{idx:02d}",
                     "apphub_application_id": app_id,
                     "rubric_id": rubric_id,
-                    "rater_id": "sme-reviewer-a",
+                    "rubric_version": "1.0",
+                    "rater_id": "sme-reviewer-a+sme-reviewer-b",
+                    "rater_a_id": "sme-reviewer-a",
+                    "rater_b_id": "sme-reviewer-b",
                     "sampling_stratum": sampling_stratum,
                     "rule0_pass": True,
+                    "rater_a_score": 4 if sme_pass else 1,
+                    "rater_b_score": 4 if sme_pass else 1,
                     "human_ordinal_score": 4 if sme_pass else 1,
                     "human_pass": sme_pass,
                     "judge_ordinal_score": 4 if judge_pass else 1,
                     "judge_pass": judge_pass,
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "proof-prompt-sha256-v1",
+                    "calibration_snapshot_id": "proof-cal-snap-v1",
+                    "validation_expiry_date": "2099-12-31",
                     "labeled_at": labeled_at,
                 }
             )
@@ -229,7 +238,11 @@ def build_region_proof_seed(
             "trace_id": sp.trace_id,
             "apphub_application_id": sp.resolved_application_id,
             "rubric_id": "groundedness_4pt_v1",
+            "rubric_version": "1.0",
             "judge_model": "gemini-3.8-flash",
+            "judge_model_snapshot_id": "gemini-3.8-flash-001",
+            "judge_prompt_sha256": "proof-prompt-sha256-v1",
+            "seed": 42,
             "sampling_stratum": "ERROR_OR_SLA_TAIL" if sp.latency_ms > 5000 else "CANARY_5PCT",
             "rule0_pass": sp.rule0_pass,
             "reasoning_trace": f"PRIVATE_RATIONALE_{tag.upper()}_{sp.trace_id}",
@@ -297,7 +310,7 @@ def build_region_proof_seed(
         ),
         "silver_ref.allowed_models": (
             {
-                "provider": "gcp",
+                "provider": "google",
                 "model": "gemini-3.8-flash",
                 "region": source_region,
                 "environment": "prod",
@@ -401,7 +414,7 @@ def build_region_proof_seed(
                 "payload_json": json.dumps({"feedback_reason": FREE_TEXT_SENTINEL_SENTENCE}),
             },
         ),
-        "agent_eval.eval_results": tuple(verdict_rows),
+        "agent_eval_internal.eval_results": tuple(verdict_rows),
         "agent_eval.sme_labels": tuple(sme_rows),
     }
 

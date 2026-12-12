@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import (
@@ -115,11 +115,18 @@ def _resolve_per_app_rubric_pairs(
     return sme_ordinal_pairs
 
 
+_OFFLINE_JUDGE_SNAPSHOT_ID = "offline_judge_fixed_rate_v1"
+_OFFLINE_JUDGE_PROMPT_SHA256 = "offline-prompt-sha256-v1"
+_OFFLINE_CAL_SNAPSHOT_ID = "offline-cal-snap-v1"
+_OFFLINE_VALIDATION_EXPIRY = "2099-12-31"
+
+
 @dataclass(frozen=True)
 class _SmeTarget:
     app_id: str
     rub_id: str
     labeled_at_iso: str
+    dual_human_sme_raters: bool = True
 
 
 @dataclass(frozen=True)
@@ -129,6 +136,10 @@ class _SmeScorePair:
     j_ord: int | None
     j_pass: bool | None
     sampling_stratum: str = "HEALTHY_POPULATION"
+    rater_a_id: str | None = None
+    rater_a_score: int | None = None
+    rater_b_id: str | None = None
+    rater_b_score: int | None = None
 
 
 def _make_sme_row(
@@ -137,7 +148,7 @@ def _make_sme_row(
     target: _SmeTarget,
     scores: _SmeScorePair,
 ) -> dict[str, object]:
-    return {
+    row: dict[str, object] = {
         "label_id": f"{prefix}-{seq}",
         "trace_id": f"sme-tr-{seq}",
         "apphub_application_id": target.app_id,
@@ -151,6 +162,29 @@ def _make_sme_row(
         "judge_pass": scores.j_pass,
         "labeled_at": target.labeled_at_iso,
     }
+    has_explicit_dual = (
+        scores.rater_a_id is not None
+        and scores.rater_b_id is not None
+        and scores.rater_a_score is not None
+        and scores.rater_b_score is not None
+    )
+    if has_explicit_dual or target.dual_human_sme_raters:
+        row["rubric_version"] = "1.0"
+        row["judge_model_snapshot_id"] = _OFFLINE_JUDGE_SNAPSHOT_ID
+        row["judge_prompt_sha256"] = _OFFLINE_JUDGE_PROMPT_SHA256
+        row["calibration_snapshot_id"] = _OFFLINE_CAL_SNAPSHOT_ID
+        row["validation_expiry_date"] = _OFFLINE_VALIDATION_EXPIRY
+    if has_explicit_dual:
+        row["rater_a_id"] = scores.rater_a_id
+        row["rater_b_id"] = scores.rater_b_id
+        row["rater_a_score"] = scores.rater_a_score
+        row["rater_b_score"] = scores.rater_b_score
+    elif target.dual_human_sme_raters and scores.h_ord is not None:
+        row["rater_a_id"] = "offline_sme_a"
+        row["rater_b_id"] = "offline_sme_b"
+        row["rater_a_score"] = scores.h_ord
+        row["rater_b_score"] = scores.h_ord
+    return row
 
 
 def _append_cm_rows(
@@ -183,11 +217,12 @@ def _append_cm_rows(
     return seq
 
 
-def _sme_rows_for_app_rubric(
+def _sme_rows_for_app_rubric(  # noqa: PLR0913
     target: _SmeTarget,
     passing_score: int,
     strata_cms: Sequence[tuple[str, ConfusionMatrix]],
     pairs: Sequence[tuple[int, int]] | None,
+    dual_scores: Sequence[tuple[str, int, str, int]] | None,
     seq: int,
 ) -> tuple[list[dict[str, object]], int]:
     rows: list[dict[str, object]] = []
@@ -201,13 +236,18 @@ def _sme_rows_for_app_rubric(
         )
     if pairs is not None:
         prefix = "sme-ord" if strata_cms else "sme-pair"
-        for h_ord, j_ord in pairs:
+        for idx, (h_ord, j_ord) in enumerate(pairs):
             seq += 1
+            dual = dual_scores[idx] if dual_scores is not None and idx < len(dual_scores) else None
             scores = _SmeScorePair(
                 h_ord=int(h_ord),
                 h_pass=None if strata_cms else (int(h_ord) >= passing_score),
                 j_ord=int(j_ord),
                 j_pass=None if strata_cms else (int(j_ord) >= passing_score),
+                rater_a_id=dual[0] if dual is not None else None,
+                rater_a_score=int(dual[1]) if dual is not None else None,
+                rater_b_id=dual[2] if dual is not None else None,
+                rater_b_score=int(dual[3]) if dual is not None else None,
             )
             rows.append(_make_sme_row(prefix, seq, target, scores))
     return rows, seq
@@ -216,15 +256,7 @@ def _sme_rows_for_app_rubric(
 def _build_sme_label_rows(
     app_ids: Sequence[str],
     rubric_ids: Sequence[str],
-    sme_confusion: ConfusionMatrix
-    | Mapping[str, ConfusionMatrix]
-    | Mapping[tuple[str, str], ConfusionMatrix]
-    | Mapping[tuple[str, str, str], ConfusionMatrix]
-    | None,
-    sme_ordinal_pairs: Sequence[tuple[int, int]]
-    | Mapping[str, Sequence[tuple[int, int]]]
-    | Mapping[tuple[str, str], Sequence[tuple[int, int]]]
-    | None,
+    options: TraceEvalOptions,
     labeled_at_iso: str,
 ) -> list[dict[str, object]]:
     sme_rows: list[dict[str, object]] = []
@@ -234,12 +266,23 @@ def _build_sme_label_rows(
             passing_score = (
                 CANONICAL_RUBRICS[rub_id].passing_score if rub_id in CANONICAL_RUBRICS else 3
             )
-            target = _SmeTarget(app_id=app_id, rub_id=rub_id, labeled_at_iso=labeled_at_iso)
+            target = _SmeTarget(
+                app_id=app_id,
+                rub_id=rub_id,
+                labeled_at_iso=labeled_at_iso,
+                dual_human_sme_raters=options.dual_human_sme_raters,
+            )
+            dual_scores = (
+                options.sme_dual_rater_scores.get(app_id)
+                if options.sme_dual_rater_scores is not None
+                else None
+            )
             batch, seq = _sme_rows_for_app_rubric(
                 target,
                 passing_score,
-                _resolve_per_app_rubric_strata_cms(sme_confusion, app_id, rub_id),
-                _resolve_per_app_rubric_pairs(sme_ordinal_pairs, app_id, rub_id),
+                _resolve_per_app_rubric_strata_cms(options.sme_confusion, app_id, rub_id),
+                _resolve_per_app_rubric_pairs(options.sme_ordinal_pairs, app_id, rub_id),
+                dual_scores,
                 seq,
             )
             sme_rows.extend(batch)
@@ -295,6 +338,8 @@ def _build_offline_eval_rows(
     trace_eval_rows: Mapping[str, Mapping[str, object]],
     sampling_strata: Mapping[str, str] | None,
     evaluated_at_iso: str,
+    *,
+    include_provenance: bool = True,
 ) -> list[dict[str, object]]:
     eval_rows: list[dict[str, object]] = []
     seq = 0
@@ -310,28 +355,34 @@ def _build_offline_eval_rows(
                 else "CANARY_5PCT"
             )
             seq += 1
-            eval_rows.append(
-                {
-                    "eval_id": f"offline-ev-{seq}",
-                    "eval_run_id": "offline-run-1",
-                    "trace_id": tid,
-                    "outcome_id": out_id,
-                    "apphub_application_id": app_id,
-                    "rubric_id": rub_id,
-                    "rubric_version": "1.0",
-                    "judge_model": "offline_judge_fixed_rate",
-                    "sampling_stratum": stratum,
-                    "rule0_pass": r0_ok,
-                    "reasoning_trace": "offline verdict",
-                    "ordinal_score": 4 if passed else 1,
-                    "binary_pass": bool(passed),
-                    "judge_status": "SCORED",
-                    "judge_input_tokens": 0,
-                    "judge_output_tokens": 1,
-                    "judge_thinking_tokens": 0,
-                    "evaluated_at": evaluated_at_iso,
-                }
-            )
+            row: dict[str, object] = {
+                "eval_id": f"offline-ev-{seq}",
+                "eval_run_id": "offline-run-1",
+                "trace_id": tid,
+                "outcome_id": out_id,
+                "apphub_application_id": app_id,
+                "rubric_id": rub_id,
+                "rubric_version": "1.0" if include_provenance else None,
+                "judge_model": "offline_judge_fixed_rate",
+                "judge_model_snapshot_id": (
+                    _OFFLINE_JUDGE_SNAPSHOT_ID if include_provenance else None
+                ),
+                "judge_prompt_sha256": (
+                    _OFFLINE_JUDGE_PROMPT_SHA256 if include_provenance else None
+                ),
+                "seed": 42 if include_provenance else None,
+                "sampling_stratum": stratum,
+                "rule0_pass": r0_ok,
+                "reasoning_trace": "offline verdict",
+                "ordinal_score": 4 if passed else 1,
+                "binary_pass": bool(passed),
+                "judge_status": "SCORED",
+                "judge_input_tokens": 0,
+                "judge_output_tokens": 1,
+                "judge_thinking_tokens": 0,
+                "evaluated_at": evaluated_at_iso,
+            }
+            eval_rows.append(row)
     return eval_rows
 
 
@@ -395,16 +446,21 @@ class OfflineEvalBackend:
             app_ids = sorted({str(r["apphub_application_id"]) for r in trace_eval_rows.values()})
             evaluated_at_iso = (max_end + timedelta(minutes=1)).isoformat()
             eval_rows = _build_offline_eval_rows(
-                rubric_map, trace_eval_rows, options.sampling_strata, evaluated_at_iso
+                rubric_map,
+                trace_eval_rows,
+                options.sampling_strata,
+                evaluated_at_iso,
+                include_provenance=bool(
+                    options.dual_human_sme_raters or options.sme_dual_rater_scores
+                ),
             )
             if eval_rows:
-                runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
+                runner.load_rows("agent_eval_internal.eval_results", eval_rows, append=True)
 
             sme_rows = _build_sme_label_rows(
                 app_ids,
                 sorted(set(rubric_map) | {options.rubric_id}),
-                options.sme_confusion,
-                options.sme_ordinal_pairs,
+                options,
                 evaluated_at_iso,
             )
             if sme_rows:
@@ -470,6 +526,8 @@ class OfflineEvalBackend:
         spans: Sequence[OTelGenAISpanRecord] = (),
         *,
         prefer_staged: bool = False,
+        from_time: str | None = None,
+        to_time: str | None = None,
     ) -> Sequence[Mapping[str, object]]:
         """Evaluate Silver + Gold `v_capacity_hourly_burndown_export` rows locally."""
         _ = prefer_staged
@@ -482,12 +540,22 @@ class OfflineEvalBackend:
             current_timestamp_utc=now_dt.isoformat(),
             default_dataset="agent_eval",
         )
+        preds: list[str] = []
+        if from_time is not None:
+            norm_from = datetime.fromisoformat(from_time.replace("Z", "+00:00")).astimezone(UTC)
+            preds.append(f"usage_hour >= TIMESTAMP '{norm_from.strftime('%Y-%m-%dT%H:%M:%SZ')}'")
+        if to_time is not None:
+            norm_to = datetime.fromisoformat(to_time.replace("Z", "+00:00")).astimezone(UTC)
+            preds.append(f"usage_hour < TIMESTAMP '{norm_to.strftime('%Y-%m-%dT%H:%M:%SZ')}'")
+        where_sql = f"WHERE {' AND '.join(preds)} " if preds else ""
+        sql = (
+            "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` "  # noqa: S608
+            + where_sql
+            + "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
+        )
         with open_silver_gold_runner(cfg) as runner:
             populate_runner_from_spans(runner, spans)
-            return runner.query(
-                "SELECT * FROM `agent_eval.v_capacity_hourly_burndown_export` "
-                "ORDER BY source_region, timestamp, tenant, model, finops_traffic_type, serving_traffic_type"
-            ).rows
+            return runner.query(sql).rows
 
 
 def evaluate_step1_traces(

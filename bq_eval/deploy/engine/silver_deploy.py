@@ -232,7 +232,7 @@ def build_silver_routine_authorizations(
 def build_gold_view_authorizations(
     settings: DeploySettings,
 ) -> dict[str, tuple[tuple[str, str, str], ...]]:
-    """Return `{target_dataset: ((project_id, view_dataset, view_id), ...)}` for 2-hop Gold staging views."""
+    """Return `{target_dataset: ((project_id, view_dataset, view_id), ...)}` for 2-hop Gold views."""
     project_id = settings.project_id
     gold_dataset_id = settings.dataset_id
     gold_internal_dataset = settings.gold_internal_dataset
@@ -242,12 +242,20 @@ def build_gold_view_authorizations(
         (project_id, gold_dataset_id, "v_staged_outcomes"),
         (project_id, gold_dataset_id, "v_staged_outcome_traces"),
     )
+    gold_internal_views = (
+        *staged_views,
+        (project_id, gold_dataset_id, "v_eval_verdicts_text_free"),
+        (project_id, gold_dataset_id, "v_gold_worm_snapshot_candidates"),
+    )
     auth_lists: dict[str, list[tuple[str, str, str]]] = {}
-    for target_ds in (gold_internal_dataset, silver_internal_dataset):
+    for target_ds, views in (
+        (gold_internal_dataset, gold_internal_views),
+        (silver_internal_dataset, staged_views),
+    ):
         if target_ds == gold_dataset_id:
             continue
         bucket = auth_lists.setdefault(target_ds, [])
-        for entry in staged_views:
+        for entry in views:
             if entry not in bucket:
                 bucket.append(entry)
     return {ds: tuple(entries) for ds, entries in auth_lists.items() if entries}

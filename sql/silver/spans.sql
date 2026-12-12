@@ -254,7 +254,9 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.spans
         'adk_invocation_id', JSON_VALUE(w.attributes, '$."gcp.vertex.agent.invocation_id"'),
         'adk_event_id', JSON_VALUE(w.attributes, '$."gcp.vertex.agent.event_id"'),
         'telemetry_sdk_name', JSON_VALUE(w.resource_attributes, '$."telemetry.sdk.name"'),
-        'telemetry_sdk_version', JSON_VALUE(w.resource_attributes, '$."telemetry.sdk.version"')
+        'telemetry_sdk_version', JSON_VALUE(w.resource_attributes, '$."telemetry.sdk.version"'),
+        'context_layer_sha256', JSON_VALUE(w.attributes, '$."bq_eval.context_layer_sha256"'),
+        'ontology_version', JSON_VALUE(w.attributes, '$."bq_eval.ontology_version"')
       )) AS stripped_labels
     FROM in_window AS w
   ),

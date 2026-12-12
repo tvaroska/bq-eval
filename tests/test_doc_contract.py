@@ -296,13 +296,18 @@ def test_receipts_recompute_from_spans_and_dry_run_manifest() -> None:
 
     parsed = json.loads(format_demo_json(artifacts))
     summaries = parsed["artifacts"]["summaries"]
-    for registered_app in (
-        "kyc-address-verification",
+    for rules_only_app in (
         "benefits-rfp-procurement",
         "meridian-loan-consolidation",
     ):
-        assert summaries[registered_app]["outcome_verified_count"] > 0
-        assert summaries[registered_app]["outcome_cost_per_verified_usd"] is not None
+        assert summaries[rules_only_app]["outcome_verified_count"] > 0
+        assert summaries[rules_only_app]["outcome_cost_per_verified_usd"] is not None
+    # m2-live carries Flash-vs-Argon proxy pairs (0 dual-human SME sheets, NULL provenance/TTL) -> fails closed (`ADR-074`).
+    assert summaries["kyc-address-verification"]["calibration_status"] == "STALE_CALIBRATION"
+    assert summaries["kyc-address-verification"]["passes_irr_gate"] is False
+    assert summaries["kyc-address-verification"]["calibrated_pass_rate"] is None
+    assert summaries["kyc-address-verification"]["outcome_verified_count"] is None
+    assert summaries["kyc-address-verification"]["outcome_cost_per_verified_usd"] is None
     assert summaries["unregistered_app"]["outcome_verified_count"] == 0
     assert summaries["unregistered_app"]["outcome_cost_per_verified_usd"] is None
 

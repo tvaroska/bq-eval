@@ -102,6 +102,7 @@ def _build_custom_scenario_bundle(
         reserved_pt_capacity_tokens=pt_capacity_tokens,
         reserved_pt_fixed_cost_usd=80.0,
         app_cost_centers={"app-clean": "CC-CLEAN", "app-hallucinator": "CC-LITE"},
+        calibration_provenance="synthetic_seed",
     )
 
 
@@ -186,6 +187,7 @@ def test_dynamic_pareto_skips_unjudged_apps(tmp_path: Path) -> None:
         spans=tuple(spans),
         judge_outcomes={f"tr-cal-{i:02d}": True for i in range(12)},
         sme_confusion_by_app={"calibrated-app": ConfusionMatrix(tp=45, fn=0, tn=5, fp=0)},
+        calibration_provenance="synthetic_seed",
     )
     scen_path = tmp_path / "a14.json"
     scen_path.write_text(json.dumps(bundle.model_dump(mode="json")), encoding="utf-8")

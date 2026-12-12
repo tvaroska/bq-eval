@@ -142,7 +142,7 @@ SELECT
   b.unpriced_spans, b.trace_span_cost_usd,
   b.sampling_mode, b.sampling_probability, b.scaled_trace_weight, b.scaled_trace_span_cost_usd,
   b.cache_hit_ratio, b.thinking_token_ratio, b.missing_parent_count, b.orphaned_activity_alert,
-  b.rule0_fail_reason
+  b.rule0_fail_reason, b.context_layer_sha256
 FROM costed AS b
 );
 

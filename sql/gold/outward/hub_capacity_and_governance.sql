@@ -134,64 +134,29 @@ app_models AS (
   WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
   GROUP BY 1, 2, 3
 ),
-judged_rubrics AS (
-  SELECT DISTINCT source_region, apphub_application_id, rubric_id
-  FROM `agent_eval.v_eval_verdicts_text_free`
-  WHERE COALESCE(judge_status, 'SCORED') = 'SCORED'
-    AND binary_pass IS NOT NULL
-    AND NOT COALESCE(is_synthetic, FALSE)
-),
-rubric_irr_gov AS (
-  SELECT
-    tet.source_region,
-    tet.apphub_application_id,
-    COALESCE(tier_gate.risk_tier, strictest_gate.risk_tier) AS effective_risk_tier,
-    CASE
-      WHEN jr.rubric_id IS NULL OR COALESCE(cm.opairs, 0) = 0 THEN CAST(NULL AS FLOAT64)
-      ELSE cm.gac2
-    END AS gwet_ac2,
-    CASE
-      WHEN jr.rubric_id IS NULL OR COALESCE(cm.opairs, 0) = 0 THEN CAST(NULL AS BOOL)
-      ELSE
-        -- Read risk-tiered SR 11-7 agreement bars from the single shared view (`ADR-049`), failing closed to RL-1.
-        cm.opairs >= COALESCE(tier_gate.min_required_samples, strictest_gate.min_required_samples)
-        AND cm.gac2 >= COALESCE(tier_gate.required_ac2_gate, strictest_gate.required_ac2_gate)
-        AND COALESCE(cm.bca, 0.0)
-          >= COALESCE(tier_gate.required_cutpoint_agreement, strictest_gate.required_cutpoint_agreement)
-        AND (
-          COALESCE(cm.dpairs, 0) = 0
-          OR (
-            cm.dpairs >= COALESCE(tier_gate.min_required_samples, strictest_gate.min_required_samples)
-            AND COALESCE(cm.sac2, 0.0) >= COALESCE(tier_gate.required_ac2_gate, strictest_gate.required_ac2_gate)
-          )
-        )
-    END AS passes_irr_gate
-  FROM `${TRACE_EFF_TIER_RELATION}` AS tet
-  LEFT JOIN active_apps AS aa ON tet.source_region = aa.source_region AND tet.apphub_application_id = aa.app_id
-  LEFT JOIN `agent_eval.v_risk_tier_agreement_gates` AS tier_gate
-    ON COALESCE(tet.effective_risk_tier, aa.risk_tier, 'RL-1') = tier_gate.risk_tier
-  INNER JOIN `agent_eval.v_risk_tier_agreement_gates` AS strictest_gate
-    ON strictest_gate.risk_tier = 'RL-1'
-  LEFT JOIN judged_rubrics AS jr ON tet.source_region = jr.source_region AND tet.apphub_application_id = jr.apphub_application_id
-  LEFT JOIN `agent_eval.v_eval_calibration_metrics` AS cm
-    ON tet.source_region = cm.source_region
-    AND tet.apphub_application_id = cm.app_id
-    AND jr.rubric_id = cm.rubric_id
-),
-app_irr AS (
+-- Derive outward governance gate directly from the binding's calibration status view so stale, unbalanced,
+-- or incomplete-stratum judges never export TRUE (`ADR-049`, `ADR-075`).
+app_cal AS (
   SELECT
     source_region,
     apphub_application_id,
-    MIN(effective_risk_tier) AS effective_risk_tier,
+    MIN(risk_tier) AS effective_risk_tier,
     CASE
-      WHEN COUNTIF(gwet_ac2 IS NULL) > 0 THEN CAST(NULL AS FLOAT64)
-      ELSE MIN(gwet_ac2)
+      WHEN COUNTIF(judged_samples > 0) = 0
+        OR COUNTIF(judged_samples > 0 AND gwet_ac2 IS NULL) > 0
+        THEN CAST(NULL AS FLOAT64)
+      ELSE MIN(IF(judged_samples > 0, gwet_ac2, NULL))
     END AS gwet_ac2,
     CASE
-      WHEN COUNTIF(passes_irr_gate IS NULL) > 0 THEN CAST(NULL AS BOOL)
-      ELSE LOGICAL_AND(passes_irr_gate)
-    END AS passes_irr_gate
-  FROM rubric_irr_gov
+      WHEN COUNTIF(judged_samples > 0) = 0 THEN CAST(NULL AS BOOL)
+      WHEN LOGICAL_OR(judged_samples > 0 AND passes_irr_gate IS FALSE) THEN FALSE
+      WHEN LOGICAL_AND(
+        judged_samples = 0
+        OR (calibration_status = 'CALIBRATED' AND passes_irr_gate IS TRUE)
+      ) THEN TRUE
+      ELSE CAST(NULL AS BOOL)
+    END AS passes_ac2_gate
+  FROM `${STEP3_CALIBRATION_STATUS_RELATION}`
   GROUP BY 1, 2
 )
 SELECT
@@ -207,12 +172,14 @@ SELECT
   COALESCE(am.model_lifecycle_track, 'long_term_ga') AS model_lifecycle_track,
   COALESCE(tg.required_ac2_gate, rl1.required_ac2_gate) AS required_ac2_gate,
   s.gwet_ac2,
-  IF(
-    s.gwet_ac2 IS NULL,
-    CAST(NULL AS BOOL),
-    COALESCE(s.passes_irr_gate, FALSE)
-    AND s.gwet_ac2 >= COALESCE(tg.required_ac2_gate, rl1.required_ac2_gate)
-  ) AS passes_ac2_gate,
+  CASE
+    WHEN s.passes_ac2_gate IS FALSE THEN FALSE
+    WHEN s.passes_ac2_gate IS TRUE
+      AND s.gwet_ac2 IS NOT NULL
+      AND s.gwet_ac2 >= COALESCE(tg.required_ac2_gate, rl1.required_ac2_gate)
+      THEN TRUE
+    ELSE CAST(NULL AS BOOL)
+  END AS passes_ac2_gate,
   NOT (
     (
       COALESCE(wt.pt_commitment_months, 0) >= 3
@@ -224,9 +191,10 @@ FROM active_apps AS r
 LEFT JOIN active_wt AS wt ON r.source_region = wt.source_region AND r.app_id = wt.apphub_application_id
 LEFT JOIN active_alloc AS ca ON r.source_region = ca.source_region AND r.app_id = ca.app_id
 LEFT JOIN app_models AS am ON r.source_region = am.source_region AND r.app_id = am.apphub_application_id
-LEFT JOIN app_irr AS s ON r.source_region = s.source_region AND r.app_id = s.apphub_application_id
+LEFT JOIN `${TRACE_EFF_TIER_RELATION}` AS tet ON r.source_region = tet.source_region AND r.app_id = tet.apphub_application_id
+LEFT JOIN app_cal AS s ON r.source_region = s.source_region AND r.app_id = s.apphub_application_id
 LEFT JOIN `agent_eval.v_risk_tier_agreement_gates` AS tg
-  ON COALESCE(s.effective_risk_tier, r.risk_tier, 'RL-1') = tg.risk_tier
+  ON COALESCE(s.effective_risk_tier, tet.effective_risk_tier, r.risk_tier, 'RL-1') = tg.risk_tier
 INNER JOIN `agent_eval.v_risk_tier_agreement_gates` AS rl1
   ON rl1.risk_tier = 'RL-1';
 
@@ -264,7 +232,7 @@ w_with_app AS (
     w.start_time,
     COALESCE(ar.business_unit, w.business_unit, 'unassigned_bu') AS business_unit,
     w.apphub_application_id,
-    COALESCE(ar.risk_tier, 'RL-3b') AS risk_tier,
+    COALESCE(ar.risk_tier, 'RL-1') AS risk_tier,
     w.model_name,
     IF(
       STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
@@ -307,10 +275,10 @@ w_with_allowed AS (
     ANY_VALUE(w.risk_tier) AS risk_tier,
     ANY_VALUE(w.model_name) AS model_name,
     ANY_VALUE(w.provider) AS provider,
-    COALESCE(MAX(am.lifecycle_tier), ANY_VALUE(w.span_lifecycle_track), 'long_term_ga') AS lifecycle_track,
+    COALESCE(MAX(am.lifecycle_tier), ANY_VALUE(w.span_lifecycle_track), 'unknown') AS lifecycle_track,
     MIN(am.eol_date) AS eol_date,
     MAX(am.migration_target_model) AS migration_target_model,
-    COALESCE(LOGICAL_AND(am.zdr_allowed), TRUE) AS zdr_allowed,
+    COALESCE(LOGICAL_AND(am.zdr_allowed), FALSE) AS zdr_allowed,
     ANY_VALUE(w.weighted_burndown_tokens) AS weighted_burndown_tokens,
     ANY_VALUE(w.span_cost_usd) AS span_cost_usd
   FROM w_with_app AS w

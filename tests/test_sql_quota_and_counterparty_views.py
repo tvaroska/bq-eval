@@ -8,6 +8,8 @@ import pytest
 
 from bq_eval.core.contract.otel import TracePayloadRecord
 from bq_eval.core.engine.sql_eval import build_ai_evaluate_agent_sql
+from bq_eval.core.engine.sql_render import render_sql
+from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS
 from tests.conftest import (
     SQL_DIR,
     make_span,
@@ -26,9 +28,10 @@ def _extract_quota_exceeded_query(
     app_batches: list[tuple[str, int]],
     batch_tokens: int,
 ) -> str:
+    rendered_sql = render_sql(quota_sql, OFFLINE_DEPLOY_SETTINGS)
     start_marker = "SET v_quota_exceeded = (\n"
     end_marker = "\n        );\n\n        IF COALESCE(v_quota_exceeded, TRUE) THEN"
-    subquery = quota_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
+    subquery = rendered_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
     union_rows = " UNION ALL ".join(
         f"SELECT '{app_id}' AS apphub_application_id, {tokens} AS batch_tokens"
         for app_id, tokens in app_batches
@@ -99,7 +102,7 @@ def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
             append=False,
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "e1",
@@ -173,7 +176,7 @@ def test_daily_quota_guard_no_config_fanout_and_engine_b_quota_trip() -> None:
         assert bool(row["quota_available"]) is True
 
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "e3",
@@ -282,7 +285,7 @@ def test_quota_reservation_check_executes() -> None:
             append=False,
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "ev-s18-1",
@@ -369,7 +372,7 @@ def test_rejected_judge_rows_stay_in_burn_and_dedup() -> None:
         current_timestamp_utc="2026-11-21T12:00:00+00:00",
     ) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "ev-s19-ok",

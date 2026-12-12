@@ -32,7 +32,7 @@ window_verdicts AS (
   FROM `${SUMMARY_VERDICTS_RELATION}`
   WHERE evaluated_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
 ),
-latest_scored_verdicts AS (
+latest_verdicts AS (
   SELECT
     source_region,
     apphub_application_id AS app_id,
@@ -41,9 +41,9 @@ latest_scored_verdicts AS (
     binary_pass,
     judge_model_snapshot_id,
     judge_prompt_sha256,
-    rubric_version
+    rubric_version,
+    (is_scored AND (ordinal_score IS NULL OR ordinal_score BETWEEN 1 AND 4)) AS is_valid_scored
   FROM window_verdicts
-  WHERE is_scored AND (ordinal_score IS NULL OR ordinal_score BETWEEN 1 AND 4)
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY source_region, apphub_application_id, trace_id, rubric_id
     ORDER BY evaluated_at DESC, eval_id DESC
@@ -108,6 +108,7 @@ window_traces AS (
       t.unclassified_usd,
       t.unpriced_spans,
       t.cache_hit_ratio,
+      t.context_layer_sha256,
       t.has_trace_payload,
       t.empty_prior_history,
       t.payload_read_incomplete,
@@ -150,49 +151,65 @@ app_rubric_counts AS (
     COUNTIF(s.in_window AND s.production_rules_pass AND NOT s.is_tail) AS healthy_population_count,
     SUM(IF(s.in_window AND s.production_rules_pass AND s.is_tail, COALESCE(s.sampling_weight, 0.0), 0.0)) AS tail_weight,
     SUM(IF(s.in_window AND s.production_rules_pass AND NOT s.is_tail, COALESCE(s.sampling_weight, 0.0), 0.0)) AS healthy_weight,
-    COUNTIF(s.in_window AND s.production_rules_pass AND verdict.trace_id IS NOT NULL AND s.is_tail) AS tail_judged_count,
+    COUNTIF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND s.is_tail) AS tail_judged_count,
     SAFE_DIVIDE(
       SUM(
         CASE
-          WHEN s.in_window AND s.production_rules_pass AND verdict.trace_id IS NOT NULL AND s.is_tail
+          WHEN s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND s.is_tail
             THEN s.sampling_weight * IF(verdict.binary_pass, 1.0, 0.0)
         END
       ),
       NULLIF(
         SUM(
           CASE
-            WHEN s.in_window AND s.production_rules_pass AND verdict.trace_id IS NOT NULL AND s.is_tail
+            WHEN s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND s.is_tail
               THEN s.sampling_weight
           END
         ),
         0.0
       )
     ) AS tail_pass_rate,
-    COUNTIF(s.in_window AND s.production_rules_pass AND verdict.trace_id IS NOT NULL AND NOT s.is_tail) AS healthy_judged_count,
+    COUNTIF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND NOT s.is_tail) AS healthy_judged_count,
     SAFE_DIVIDE(
       SUM(
         CASE
-          WHEN s.in_window AND s.production_rules_pass AND verdict.trace_id IS NOT NULL AND NOT s.is_tail
+          WHEN s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND NOT s.is_tail
             THEN s.sampling_weight * IF(verdict.binary_pass, 1.0, 0.0)
         END
       ),
       NULLIF(
         SUM(
           CASE
-            WHEN s.in_window AND s.production_rules_pass AND verdict.trace_id IS NOT NULL AND NOT s.is_tail
+            WHEN s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND NOT s.is_tail
               THEN s.sampling_weight
           END
         ),
         0.0
       )
     ) AS healthy_pass_rate,
-    COUNTIF(s.in_window AND verdict.trace_id IS NOT NULL) AS matched_verdict_count,
-    COUNTIF(NOT s.has_trace AND verdict.trace_id IS NOT NULL) AS orphan_verdict_count,
+    COUNTIF(s.in_window AND verdict.is_valid_scored) AS matched_verdict_count,
+    COUNTIF(NOT s.has_trace AND verdict.is_valid_scored) AS orphan_verdict_count,
+    COUNTIF(
+      s.in_window
+      AND s.production_rules_pass
+      AND verdict.trace_id IS NOT NULL
+      AND NOT verdict.is_valid_scored
+    ) AS rejected_verdict_count,
     AVG(IF(s.in_window, IF(s.rule0_pass, 1.0, 0.0), NULL)) AS rule0_pass_rate,
     AVG(IF(s.in_window, IF(s.tool_error_count = 0, 1.0, 0.0), NULL)) AS tool_success_rate,
-    MAX(IF(s.in_window AND s.production_rules_pass, verdict.judge_model_snapshot_id, NULL)) AS verdict_judge_model_snapshot_id,
-    MAX(IF(s.in_window AND s.production_rules_pass, verdict.judge_prompt_sha256, NULL)) AS verdict_judge_prompt_sha256,
-    MAX(IF(s.in_window AND s.production_rules_pass, verdict.rubric_version, NULL)) AS verdict_rubric_version,
+    MAX(IF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored, NULLIF(TRIM(verdict.judge_model_snapshot_id), ''), NULL)) AS verdict_judge_model_snapshot_id,
+    MAX(IF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored, NULLIF(TRIM(verdict.judge_prompt_sha256), ''), NULL)) AS verdict_judge_prompt_sha256,
+    MAX(IF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored, NULLIF(TRIM(verdict.rubric_version), ''), NULL)) AS verdict_rubric_version,
+    COUNTIF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND NULLIF(TRIM(verdict.judge_model_snapshot_id), '') IS NULL) AS missing_verdict_snapshot_count,
+    COUNTIF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND NULLIF(TRIM(verdict.judge_prompt_sha256), '') IS NULL) AS missing_verdict_prompt_count,
+    COUNTIF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored AND NULLIF(TRIM(verdict.rubric_version), '') IS NULL) AS missing_verdict_rubric_ver_count,
+    COUNT(DISTINCT IF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored, NULLIF(TRIM(verdict.judge_model_snapshot_id), ''), NULL)) AS distinct_verdict_snapshot_count,
+    COUNT(DISTINCT IF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored, NULLIF(TRIM(verdict.judge_prompt_sha256), ''), NULL)) AS distinct_verdict_prompt_count,
+    COUNT(DISTINCT IF(s.in_window AND s.production_rules_pass AND verdict.is_valid_scored, NULLIF(TRIM(verdict.rubric_version), ''), NULL)) AS distinct_verdict_rubric_ver_count,
+    MAX(IF(s.in_window AND s.production_rules_pass, NULLIF(TRIM(s.context_layer_sha256), ''), NULL)) AS trace_context_layer_sha256,
+    COUNTIF(s.in_window AND s.production_rules_pass AND NULLIF(TRIM(s.context_layer_sha256), '') IS NOT NULL) AS nonnull_trace_context_count,
+    COUNTIF(s.in_window AND s.production_rules_pass AND NULLIF(TRIM(s.context_layer_sha256), '') IS NULL) AS null_trace_context_count,
+    COUNT(DISTINCT IF(s.in_window AND s.production_rules_pass, NULLIF(TRIM(s.context_layer_sha256), ''), NULL)) AS distinct_trace_context_count,
     APPROX_QUANTILES(IF(s.in_window, s.trace_latency_ms, NULL), 100)[OFFSET(95)] AS p95_latency_ms,
     COALESCE(AVG(IF(s.in_window, s.cache_hit_ratio, NULL)), 0.0) AS avg_cache_hit_ratio,
     SUM(IF(s.in_window, COALESCE(s.weighted_burndown_tokens, 0.0), 0.0)) AS total_weighted_burndown_tokens,
@@ -234,7 +251,7 @@ app_rubric_counts AS (
   LEFT JOIN app_rubrics AS ar
     ON s.source_region = ar.source_region
     AND s.app_id = ar.app_id
-  LEFT JOIN latest_scored_verdicts AS verdict
+  LEFT JOIN latest_verdicts AS verdict
     ON ar.rubric_id IS NOT NULL
     AND s.source_region = verdict.source_region
     AND s.app_id = verdict.app_id
@@ -292,6 +309,8 @@ with_calibration_metrics AS (
     metrics.ssn AS calibrated_judge_model_snapshot_id,
     metrics.sps AS calibrated_judge_prompt_sha256,
     metrics.srv AS calibrated_rubric_version,
+    metrics.sctx AS calibrated_context_layer_sha256,
+    COALESCE(metrics.sctx_bad, FALSE) AS sme_context_invalid,
     COALESCE(metrics.opairs, 0) AS judge_vs_sme_pairs,
     metrics.bca AS binary_cutpoint_agreement,
     COALESCE(metrics.dpairs, 0) AS sme_vs_sme_pairs,
@@ -310,7 +329,10 @@ with_calibration_metrics AS (
     metrics.tsp_a AS tail_specificity_adjusted,
     metrics.tv_se AS tail_sensitivity_variance,
     metrics.tv_sp AS tail_specificity_variance,
-    COALESCE(metrics.tok, FALSE) AS tail_calibration_usable
+    COALESCE(metrics.tok, FALSE) AS tail_calibration_usable,
+    COALESCE(metrics.srows, 0) > 0 AS has_sme_calibration,
+    COALESCE(metrics.sbad, TRUE) AS sme_provenance_invalid,
+    COALESCE(metrics.smexp, TRUE) AS has_missing_sme_expiry
   FROM app_rubric_rows AS m
   CROSS JOIN ci_constants AS ci
   LEFT JOIN `agent_eval.v_eval_calibration_metrics` AS metrics
@@ -411,21 +433,41 @@ gate_inputs AS (
     ) AS tail_corrected_rate_adjusted,
     (
       (registry.validation_expiry_date IS NOT NULL AND registry.validation_expiry_date < CURRENT_DATE('UTC'))
-      OR (jm.earliest_validation_expiry_date IS NOT NULL AND jm.earliest_validation_expiry_date < CURRENT_DATE('UTC'))
       OR (
-        jm.calibrated_judge_model_snapshot_id IS NOT NULL
-        AND jm.verdict_judge_model_snapshot_id IS NOT NULL
-        AND jm.calibrated_judge_model_snapshot_id != jm.verdict_judge_model_snapshot_id
-      )
-      OR (
-        jm.calibrated_judge_prompt_sha256 IS NOT NULL
-        AND jm.verdict_judge_prompt_sha256 IS NOT NULL
-        AND jm.calibrated_judge_prompt_sha256 != jm.verdict_judge_prompt_sha256
-      )
-      OR (
-        jm.calibrated_rubric_version IS NOT NULL
-        AND jm.verdict_rubric_version IS NOT NULL
-        AND jm.calibrated_rubric_version != jm.verdict_rubric_version
+        jm.has_sme_calibration
+        AND (
+          (jm.earliest_validation_expiry_date IS NOT NULL AND jm.earliest_validation_expiry_date < CURRENT_DATE('UTC'))
+          OR (registry.validation_expiry_date IS NULL AND (jm.earliest_validation_expiry_date IS NULL OR jm.has_missing_sme_expiry))
+          OR jm.sme_provenance_invalid
+          OR jm.missing_verdict_snapshot_count > 0
+          OR jm.missing_verdict_prompt_count > 0
+          OR jm.missing_verdict_rubric_ver_count > 0
+          OR jm.distinct_verdict_snapshot_count != 1
+          OR jm.distinct_verdict_prompt_count != 1
+          OR jm.distinct_verdict_rubric_ver_count != 1
+          OR jm.calibrated_judge_model_snapshot_id IS NULL
+          OR jm.verdict_judge_model_snapshot_id IS NULL
+          OR jm.calibrated_judge_model_snapshot_id != jm.verdict_judge_model_snapshot_id
+          OR jm.calibrated_judge_prompt_sha256 IS NULL
+          OR jm.verdict_judge_prompt_sha256 IS NULL
+          OR jm.calibrated_judge_prompt_sha256 != jm.verdict_judge_prompt_sha256
+          OR jm.calibrated_rubric_version IS NULL
+          OR jm.verdict_rubric_version IS NULL
+          OR jm.calibrated_rubric_version != jm.verdict_rubric_version
+          OR jm.sme_context_invalid
+          OR jm.distinct_trace_context_count > 1
+          OR (
+            jm.calibrated_context_layer_sha256 IS NOT NULL
+            AND (
+              jm.null_trace_context_count > 0
+              OR jm.trace_context_layer_sha256 != jm.calibrated_context_layer_sha256
+            )
+          )
+          OR (
+            jm.calibrated_context_layer_sha256 IS NULL
+            AND jm.nonnull_trace_context_count > 0
+          )
+        )
       )
     ) AS is_stale,
     IF(
@@ -449,15 +491,33 @@ with_agreement_gate AS (
       gate_inputs.judge_vs_sme_pairs >= gate_inputs.min_required_samples
       AND gate_inputs.gwet_ac2 >= gate_inputs.required_ac2_gate
       AND COALESCE(gate_inputs.binary_cutpoint_agreement, 0.0) >= gate_inputs.required_cutpoint_agreement
-      AND (
-        gate_inputs.sme_vs_sme_pairs = 0
-        OR (
-          gate_inputs.sme_vs_sme_pairs >= gate_inputs.min_required_samples
-          AND COALESCE(gate_inputs.sme_vs_sme_ac2, 0.0) >= gate_inputs.required_ac2_gate
-        )
-      )
+      AND gate_inputs.sme_vs_sme_pairs >= gate_inputs.min_required_samples
+      AND COALESCE(gate_inputs.sme_vs_sme_ac2, 0.0) >= gate_inputs.required_ac2_gate
     ) AS passes_irr_gate
   FROM gate_inputs
+),
+with_judge_calibration AS (
+  SELECT
+    g.*,
+    (
+      g.missing_session_context_count = 0
+      AND g.judged_samples > 0
+      AND NOT g.is_stale
+      AND NOT g.has_incomplete_strata
+      AND g.corrected_pass_rate IS NOT NULL
+      AND g.raw_judge_pass_rate IS NOT NULL
+      AND g.judged_samples >= g.min_required_samples
+      AND (g.healthy_population_count = 0 OR g.healthy_judged_count >= 5)
+      AND (g.tail_population_count = 0 OR g.tail_judged_count >= 5)
+      AND COALESCE(g.passes_irr_gate, FALSE) IS TRUE
+      AND g.sensitivity IS NOT NULL
+      AND g.specificity IS NOT NULL
+      AND (g.true_positives + g.false_negatives) >= 5
+      AND (g.true_negatives + g.false_positives) >= 5
+      -- Fail closed when Youden's J <= 1e-6 so Rogan-Gladen never divides by near-zero (`ADR-004`, `CRITICAL.md`).
+      AND g.youden_j > 1e-6
+    ) AS judge_is_calibrated
+  FROM with_agreement_gate AS g
 ),
 with_status AS (
   SELECT
@@ -466,22 +526,12 @@ with_status AS (
       WHEN g.missing_session_context_count > 0 THEN 'MISSING_SESSION_CONTEXT'
       WHEN g.judged_samples = 0 THEN 'UNJUDGED'
       WHEN g.is_stale THEN 'STALE_CALIBRATION'
-      WHEN g.has_incomplete_strata
-        OR g.corrected_pass_rate IS NULL
-        OR g.raw_judge_pass_rate IS NULL
-        OR g.judged_samples < g.min_required_samples
-        OR (g.healthy_population_count > 0 AND g.healthy_judged_count < 5)
-        OR (g.tail_population_count > 0 AND g.tail_judged_count < 5)
-        OR COALESCE(g.passes_irr_gate, FALSE) IS FALSE
-        OR g.sensitivity IS NULL
-        OR g.specificity IS NULL
-        OR (g.true_positives + g.false_negatives) < 5
-        OR (g.true_negatives + g.false_positives) < 5
-        -- Fail closed when Youden's J <= 1e-6 so Rogan-Gladen never divides by near-zero (`ADR-004`, `CRITICAL.md`).
-        OR g.youden_j <= 1e-6 THEN 'UNCALIBRATED'
+      -- Unresolved REJECTED verdicts fail closed on trace-based summary/CPVO (`SQ-1`), while `judge_is_calibrated`
+      -- preserves per-outcome verification for validly scored outcomes in `outcome_rollup.sql`.
+      WHEN NOT g.judge_is_calibrated OR g.rejected_verdict_count > 0 THEN 'UNCALIBRATED'
       ELSE 'CALIBRATED'
     END AS calibration_status
-  FROM with_agreement_gate AS g
+  FROM with_judge_calibration AS g
 ),
 with_interval AS (
   SELECT
@@ -566,5 +616,6 @@ SELECT
   c.agent_gym_eval_usd,
   c.autorater_judge_usd,
   c.optimize_usd,
-  c.unclassified_usd
+  c.unclassified_usd,
+  c.judge_is_calibrated
 FROM with_interval AS c;

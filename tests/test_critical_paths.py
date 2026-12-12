@@ -111,6 +111,8 @@ def test_silver_gold_rogan_gladen_and_gwet_ac2_exact_parity() -> None:
         observed_pass_rate=22 / 25,
         sample_size=25,
         risk_tier="RL-3b",
+        rater_a_ordinal_scores=human_scores,
+        rater_b_ordinal_scores=human_scores,
     )
 
     assert summary.calibration_status == "CALIBRATED"
@@ -301,7 +303,7 @@ def test_judged_exceeding_population_fails_closed() -> None:
                 "ev-orphan-extra", "run-orphan", "tr-nonexistent-999", "orphan-app"
             )
         )
-        runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
+        runner.load_rows("agent_eval_internal.eval_results", eval_rows, append=True)
         seed_sme_confusion(runner, "orphan-app", cm)
         row = runner.query(
             "SELECT calibration_status, raw_judge_pass_rate, calibrated_pass_rate "
@@ -344,7 +346,7 @@ def test_agreement_gate_minimum_pairs_and_status() -> None:
 
     with open_runner_for_spans(spans) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 make_eval_result_row(
                     f"ev-st-{i:02d}",
@@ -576,7 +578,7 @@ def test_outcome_requires_step1() -> None:
 
     with open_runner_for_spans(spans) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": ev_id,
@@ -694,7 +696,7 @@ def _assert_sampled_weights_and_eval_run_exclusion() -> None:
                 ("tr-evalrun-notraffic", False, "CANARY_10PCT", True),
             ]
         ]
-        runner.load_rows("agent_eval.eval_results", eval_rows, append=True)
+        runner.load_rows("agent_eval_internal.eval_results", eval_rows, append=True)
         seed_sme_confusion(runner, "sampled-app", cm_perf, sampling_stratum="HEALTHY_POPULATION")
         seed_sme_confusion(runner, "sampled-app", cm_perf, sampling_stratum="ERROR_OR_SLA_TAIL")
         row = runner.query(
@@ -779,7 +781,7 @@ def test_sampling_and_stratum_fail_closed() -> None:
 
     with open_runner_for_spans(spans_200[:15]) as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 make_eval_result_row(f"ev-ns-{i}", "run-ns", f"tr-ci-h-{i:03d}", "ci-stratum-app")
                 for i in range(15)
@@ -852,7 +854,7 @@ def test_calibration_stratum_floors() -> None:
             "UPDATE silver_ref__app_registry SET risk_tier = 'RL-1' WHERE app_id = 'rl1-floor-app'"
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 make_eval_result_row(f"e-rl1-{i}", "r-rl1", s.trace_id, "rl1-floor-app")
                 for i, s in enumerate(rl1_spans)

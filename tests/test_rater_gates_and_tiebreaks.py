@@ -320,7 +320,7 @@ def test_equal_timestamp_verdict_tie_stable_across_summary_and_rollup() -> None:
                 tie_diff[order[1]],
                 *clean_verdicts,
             ]
-            runner.load_rows("agent_eval.eval_results", verdicts, append=False)
+            runner.load_rows("agent_eval_internal.eval_results", verdicts, append=False)
             seed_sme_confusion(
                 runner,
                 app_id,
@@ -462,7 +462,7 @@ def _equal_ts_tie_fixtures(
         {
             "provider": "google",
             "model": "gemini-3.8-flash",
-            "region": reg,
+            "region": "*",
             "environment": "prod",
             "business_unit": "*",
             "risk_tier": "*",
@@ -470,7 +470,7 @@ def _equal_ts_tie_fixtures(
             "is_allowed": True,
             "invokable_status": "active",
             "zdr_allowed": True,
-            "lifecycle_tier": "long_term_ga",
+            "lifecycle_tier": tier,
             "eol_date": eol,
             "deprecation_notice_days": 90,
             "migration_target_model": None,
@@ -478,7 +478,7 @@ def _equal_ts_tie_fixtures(
             "effective_from": same_ts,
             "effective_to": None,
         }
-        for reg, eol in (("europe-west1", "2028-01-01"), ("us-central1", "2028-06-01"))
+        for tier, eol in (("short_term_ga", "2028-01-01"), ("long_term_ga", "2028-06-01"))
     ]
     return spans, app_rows, wt_rows, allow_rows
 

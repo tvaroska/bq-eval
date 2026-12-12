@@ -69,7 +69,14 @@ def register_transfer_handoff_subparser(
     )
     p.add_argument("--batch-id", default="", help="Optional deterministic transfer batch ID.")
     p.add_argument(
-        "--location", default="US", help="BigQuery location for --dry-run (default: US)."
+        "--location",
+        default="US",
+        help="Hub BigQuery location for --dry-run and --apply (default: US).",
+    )
+    p.add_argument(
+        "--source-location",
+        default=None,
+        help="Optional regional source BigQuery location for gcs_bridge export (defaults to --location).",
     )
     exec_group = p.add_mutually_exclusive_group()
     exec_group.add_argument(
@@ -203,20 +210,26 @@ def run_transfer_handoff_command(args: argparse.Namespace) -> int:
         rendered_parts = {"transfer_sql": render_same_location_transfer_sql(norm)}
 
     written_paths = _write_rendered_sql(args.sql_out, norm.transport, rendered_parts)
+    hub_location = str(getattr(args, "location", "US"))
+    src_location = str(getattr(args, "source_location", None) or hub_location)
     if args.dry_run:
         targets = (
             [
-                (norm.source_project, rendered_parts["export_sql"]),
-                (norm.hub_project, rendered_parts["load_sql"]),
+                (norm.source_project, src_location, rendered_parts["export_sql"]),
+                (norm.hub_project, hub_location, rendered_parts["load_sql"]),
             ]
             if norm.transport == "gcs_bridge"
-            else [(norm.hub_project, rendered_parts["transfer_sql"])]
+            else [(norm.hub_project, hub_location, rendered_parts["transfer_sql"])]
         )
-        for proj, script in targets:
-            _dry_run_sql(proj, args.location, script)
+        for proj, loc, script in targets:
+            _dry_run_sql(proj, loc, script)
 
     if args.apply:
-        receipt = execute_bigquery_handoff_transfer(norm)
+        receipt = execute_bigquery_handoff_transfer(
+            norm,
+            location=hub_location,
+            source_location=src_location,
+        )
         if args.output_format == "json":
             print(json.dumps(receipt.model_dump(mode="json"), indent=2, sort_keys=True))
         else:

@@ -1,6 +1,13 @@
--- Regional-Only Gold Stored State Tables (`ADR-048`, `ADR-054`, `ADR-055`, `ADR-056`).
+-- Regional-Only Gold Stored State Tables (`ADR-048`, `ADR-054`, `ADR-055`, `ADR-056`, `SQL-014`).
 -- Deployed only in `regional-eval` and colocated `gold` modes; excluded from standalone `gold-hub`,
 -- which consumes text-free equivalents exclusively through `${GOLD_HANDOFF_DATASET}`.
+-- Sensitive judge rationale (`eval_results.reasoning_trace`) and owner contact email (`workload_owners`)
+-- live in `${GOLD_INTERNAL_DATASET}` behind 2-hop Authorized Views (`SQL-014`).
+
+CREATE SCHEMA IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}`
+OPTIONS (
+  description = 'Hidden trace/outcome-grain Gold staging, owner contact, and judge rationale tables accessed via Authorized Views in agent_eval.'
+);
 
 CREATE TABLE IF NOT EXISTS `agent_eval.workload_thresholds` (
   apphub_application_id STRING NOT NULL OPTIONS (description = 'Registered application ID joining to app_registry.'),
@@ -17,12 +24,21 @@ CREATE TABLE IF NOT EXISTS `agent_eval.workload_thresholds` (
   funded_gsus FLOAT64 OPTIONS (description = 'Fallback contracted GSU entitlement when capacity_allocations has no active row.'),
   spillover_tier STRING OPTIONS (description = 'Configured PayGo spillover tier (priority, standard, flex).'),
   pt_commitment_months INT64 OPTIONS (description = 'Provisioned Throughput commitment term in months.'),
-  owner_email STRING OPTIONS (description = 'Technical owner contact email.'),
   updated_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC last threshold update timestamp.')
 )
 CLUSTER BY apphub_application_id
 OPTIONS (
-  description = 'Gold-owned SLA, loop-cap, budget, and PT lifecycle governance thresholds keyed by application.'
+  description = 'Gold-owned SLA, loop-cap, budget, and PT lifecycle governance thresholds keyed by application (owner email isolated in agent_eval_internal.workload_owners).'
+);
+
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.workload_owners` (
+  apphub_application_id STRING NOT NULL OPTIONS (description = 'Registered application ID joining to app_registry and workload_thresholds.'),
+  owner_email STRING OPTIONS (description = 'Technical owner contact email isolated from open agent_eval readers (SQL-014).'),
+  updated_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC last owner contact update timestamp.')
+)
+CLUSTER BY apphub_application_id
+OPTIONS (
+  description = 'Restricted technical owner contact emails separated from open agent_eval.workload_thresholds (SQL-014).'
 );
 
 ALTER TABLE `agent_eval.workload_thresholds`
@@ -50,6 +66,7 @@ CREATE TABLE IF NOT EXISTS `agent_eval.sme_labels` (
   judge_model_snapshot_id STRING OPTIONS (description = 'Pinned judge model snapshot ID when calibrated.'),
   judge_prompt_sha256 STRING OPTIONS (description = 'Pinned judge system-prompt SHA-256 when calibrated.'),
   calibration_snapshot_id STRING OPTIONS (description = 'Pinned agent/skill/corpus/model snapshot digest for STALE_CALIBRATION invalidation.'),
+  context_layer_sha256 STRING OPTIONS (description = 'Pinned external knowledge/ontology SHA-256 or version for context drift checks.'),
   validation_expiry_date DATE OPTIONS (description = 'Optional MRM SR 11-7 calibration TTL expiry date.'),
   labeled_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC SME annotation timestamp.')
 )
@@ -71,6 +88,7 @@ ALTER TABLE `agent_eval.sme_labels`
   ADD COLUMN IF NOT EXISTS judge_model_snapshot_id STRING,
   ADD COLUMN IF NOT EXISTS judge_prompt_sha256 STRING,
   ADD COLUMN IF NOT EXISTS calibration_snapshot_id STRING,
+  ADD COLUMN IF NOT EXISTS context_layer_sha256 STRING,
   ADD COLUMN IF NOT EXISTS validation_expiry_date DATE;
 
 CREATE TABLE IF NOT EXISTS `agent_eval.bq_query_jobs` (
@@ -89,7 +107,7 @@ OPTIONS (
   description = 'Reconciled INFORMATION_SCHEMA.JOBS query scan/slot costs folded into Gold CPVO.'
 );
 
-CREATE TABLE IF NOT EXISTS `agent_eval.eval_results` (
+CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results` (
   eval_id STRING NOT NULL OPTIONS (description = 'Unique evaluation record ID.'),
   eval_run_id STRING OPTIONS (description = 'Logical run identifier grouping traces evaluated in one batch or experiment.'),
   trace_id STRING NOT NULL OPTIONS (description = 'Evaluated W3C trace identifier.'),
@@ -127,7 +145,7 @@ OPTIONS (
   description = 'In-region Gold evaluation results with rationale text, provenance, REJECTED retention (S-19), and paired A/B keys.'
 );
 
-ALTER TABLE `agent_eval.eval_results`
+ALTER TABLE `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results`
   ADD COLUMN IF NOT EXISTS outcome_id STRING,
   ADD COLUMN IF NOT EXISTS rubric_version STRING,
   ADD COLUMN IF NOT EXISTS judge_model_snapshot_id STRING,

@@ -318,7 +318,7 @@ def test_judge_sql_builder_vs_step2_prompts_and_quota_guard_parity(
         "run-parity-01",
     )
     judged = silver_gold_runner.query(
-        "SELECT trace_id, sampling_stratum FROM `agent_eval.eval_results` "
+        "SELECT trace_id, sampling_stratum FROM `agent_eval_internal.eval_results` "
         "WHERE eval_run_id = 'run-parity-01' ORDER BY trace_id"
     ).rows
     assert {str(r["trace_id"]) for r in judged} == {"tr-j-healthy", "tr-j-slow-tail"}
@@ -350,7 +350,7 @@ def test_outward_view_contract_mutation_fails_bootstrap_validation(tmp_path: Pat
     )
     assert not report.passed
     assert any("v_app_risk_governance" in e and "drifted" in e for e in report.errors)
-    assert len(OUTWARD_CONTRACT_VIEWS) == 6
+    assert len(OUTWARD_CONTRACT_VIEWS) == 8
 
 
 @pytest.mark.unit

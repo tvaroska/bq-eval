@@ -540,6 +540,10 @@ def _sqlite_sqrt(value: object) -> float | None:
     return None if value is None else math.sqrt(float(str(value)))
 
 
+def _sqlite_log10(value: object) -> float | None:
+    return None if value is None else math.log10(float(str(value)))
+
+
 def _sqlite_pow(base: object, exponent: object) -> float | None:
     if base is None or exponent is None:
         return None
@@ -620,6 +624,7 @@ _STATIC_SCALAR_UDFS: tuple[tuple[str, int, Callable[..., SqliteValue]], ...] = (
     ("BQ_GENERATE_UUID", 0, _sqlite_generate_uuid),
     ("GENERATE_UUID", 0, _sqlite_generate_uuid),
     ("SQRT", 1, _sqlite_sqrt),
+    ("BQ_LOG10", 1, _sqlite_log10),
     ("POW", 2, _sqlite_pow),
     ("POWER", 2, _sqlite_pow),
     ("CEIL", 1, _sqlite_ceil),
@@ -674,6 +679,7 @@ EXACT_SQLITE_FUNCTIONS: frozenset[str] = frozenset(
         "BQ_JSON_STRIP_NULLS",
         "BQ_JSON_VALUE",
         "BQ_LEAST",
+        "BQ_LOG10",
         "BQ_SAFE_CAST_BOOL",
         "BQ_SAFE_CAST_INT64",
         "BQ_SHA256_HEX",

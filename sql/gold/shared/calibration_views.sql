@@ -101,6 +101,8 @@ WITH rules_pass_labels AS (
     apphub_application_id,
     rubric_id,
     rubric_version,
+    rater_a_id,
+    rater_b_id,
     sampling_stratum,
     rule0_pass,
     rater_a_score,
@@ -111,6 +113,8 @@ WITH rules_pass_labels AS (
     judge_pass,
     judge_model_snapshot_id,
     judge_prompt_sha256,
+    calibration_snapshot_id,
+    context_layer_sha256,
     validation_expiry_date
   FROM `${SME_LABELS_RELATION}`
   WHERE rule0_pass = TRUE
@@ -262,6 +266,9 @@ sme_vs_sme_agreement AS (
     FROM rules_pass_labels
     WHERE rater_a_score BETWEEN 1 AND 4
       AND rater_b_score BETWEEN 1 AND 4
+      AND NULLIF(TRIM(rater_a_id), '') IS NOT NULL
+      AND NULLIF(TRIM(rater_b_id), '') IS NOT NULL
+      AND LOWER(TRIM(rater_a_id)) != LOWER(TRIM(rater_b_id))
     GROUP BY 1, 2, 3
   )
 ),
@@ -279,7 +286,12 @@ confusion AS (
     earliest_validation_expiry_date,
     calibrated_judge_model_snapshot_id,
     calibrated_judge_prompt_sha256,
-    calibrated_rubric_version
+    calibrated_rubric_version,
+    calibrated_context_layer_sha256,
+    sme_context_invalid,
+    sme_row_count,
+    sme_provenance_invalid,
+    has_missing_sme_expiry
   FROM (
     SELECT
       source_region,
@@ -290,9 +302,29 @@ confusion AS (
       COUNTIF(has_both_labels AND NOT human_pass AND NOT judge_pass) AS true_negatives,
       COUNTIF(has_both_labels AND NOT human_pass AND judge_pass) AS false_positives,
       MIN(validation_expiry_date) AS earliest_validation_expiry_date,
-      MAX(judge_model_snapshot_id) AS calibrated_judge_model_snapshot_id,
-      MAX(judge_prompt_sha256) AS calibrated_judge_prompt_sha256,
-      MAX(rubric_version) AS calibrated_rubric_version
+      MAX(NULLIF(TRIM(judge_model_snapshot_id), '')) AS calibrated_judge_model_snapshot_id,
+      MAX(NULLIF(TRIM(judge_prompt_sha256), '')) AS calibrated_judge_prompt_sha256,
+      MAX(NULLIF(TRIM(rubric_version), '')) AS calibrated_rubric_version,
+      MAX(NULLIF(TRIM(context_layer_sha256), '')) AS calibrated_context_layer_sha256,
+      (
+        COUNT(DISTINCT NULLIF(TRIM(context_layer_sha256), '')) > 1
+        OR (
+          COUNTIF(NULLIF(TRIM(context_layer_sha256), '') IS NOT NULL) > 0
+          AND COUNTIF(NULLIF(TRIM(context_layer_sha256), '') IS NULL) > 0
+        )
+      ) AS sme_context_invalid,
+      COUNT(*) AS sme_row_count,
+      (
+        COUNTIF(NULLIF(TRIM(judge_model_snapshot_id), '') IS NULL) > 0
+        OR COUNTIF(NULLIF(TRIM(judge_prompt_sha256), '') IS NULL) > 0
+        OR COUNTIF(NULLIF(TRIM(rubric_version), '') IS NULL) > 0
+        OR COUNTIF(NULLIF(TRIM(calibration_snapshot_id), '') IS NULL) > 0
+        OR COUNT(DISTINCT NULLIF(TRIM(judge_model_snapshot_id), '')) != 1
+        OR COUNT(DISTINCT NULLIF(TRIM(judge_prompt_sha256), '')) != 1
+        OR COUNT(DISTINCT NULLIF(TRIM(rubric_version), '')) != 1
+        OR COUNT(DISTINCT NULLIF(TRIM(calibration_snapshot_id), '')) != 1
+      ) AS sme_provenance_invalid,
+      (COUNTIF(validation_expiry_date IS NULL) > 0) AS has_missing_sme_expiry
     FROM (
       SELECT *, (human_pass IS NOT NULL AND judge_pass IS NOT NULL) AS has_both_labels
       FROM rules_pass_labels
@@ -341,7 +373,12 @@ SELECT
   p.tail_specificity_adjusted AS tsp_a,
   p.tail_sensitivity_variance AS tv_se,
   p.tail_specificity_variance AS tv_sp,
-  COALESCE(p.tail_calibration_usable, FALSE) AS tok
+  COALESCE(p.tail_calibration_usable, FALSE) AS tok,
+  cm.sme_row_count AS srows,
+  cm.sme_provenance_invalid AS sbad,
+  cm.has_missing_sme_expiry AS smexp,
+  cm.calibrated_context_layer_sha256 AS sctx,
+  cm.sme_context_invalid AS sctx_bad
 FROM confusion AS cm
 LEFT JOIN judge_vs_sme_agreement AS o ON cm.source_region = o.source_region AND cm.app_id = o.app_id AND cm.rubric_id = o.rubric_id
 LEFT JOIN sme_vs_sme_agreement AS d ON cm.source_region = d.source_region AND cm.app_id = d.app_id AND cm.rubric_id = d.rubric_id

@@ -73,11 +73,16 @@ WITH settled_traces AS (
     AND last_span_arrival_time <= TIMESTAMP_SUB(to_time, INTERVAL ${SETTLE_MINUTES} MINUTE)
 ),
 tool_calls_window AS (
+  -- Look back across GOLD_LOOKBACK_HOURS so single-use approval checks catch replays from earlier windows.
   SELECT *
-  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.tool_calls`(from_time, to_time)
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.tool_calls`(
+    TIMESTAMP_SUB(from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
+    to_time
+  )
 ),
 auth_events AS (
-  -- event_dup_count > 1 rejects replayed approval/commit IDs from passing write gates.
+  -- Look back across GOLD_LOOKBACK_HOURS for approvals and forward by READ_MARGIN_MINUTES for late commits;
+  -- keep action_id-less commits for orphan-commit detection.
   SELECT
     action_id,
     event_id,
@@ -90,12 +95,19 @@ auth_events AS (
     committed_args_sha256,
     approved_expires_at,
     actor_id,
+    COALESCE(duplicate_count, 0) AS duplicate_count,
+    COALESCE(conflict_count, 0) AS conflict_count,
     COUNT(*) OVER (PARTITION BY event_type, event_id) AS event_dup_count
-  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(from_time, to_time)
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(
+    TIMESTAMP_SUB(from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
+    TIMESTAMP_ADD(to_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+  )
   WHERE (
       is_authoritative IS TRUE
-      AND action_id IS NOT NULL
-      AND event_type IN ('outcome.approved', 'action.committed')
+      AND (
+        (event_type = 'outcome.approved' AND action_id IS NOT NULL)
+        OR event_type = 'action.committed'
+      )
     )
     OR (
       event_type = 'guardrail.intervention'
@@ -125,7 +137,7 @@ tool_governance AS (
       has_tool AND tool_rn = 1
       AND COALESCE(writes_state, FALSE)
       AND NOT (
-        COALESCE(approval_ok, FALSE)
+        COALESCE(single_use_approval_ok, FALSE)
         AND (COALESCE(args_hash_attested, FALSE) OR COALESCE(commit_attested, FALSE))
       )
     ) AS unauth_write_cnt,
@@ -141,18 +153,25 @@ tool_governance AS (
   FROM (
     SELECT
       j.*,
+      (COALESCE(j.approval_ok, FALSE) AND j.approval_use_count = 1) AS single_use_approval_ok,
       -- Any attested commit matching the span's action+args satisfies write attestation even if paired with an approval row.
       LOGICAL_OR(COALESCE(j.is_commit, FALSE) AND COALESCE(j.commit_strict_ok, FALSE))
         OVER (PARTITION BY j.tool_trace_id, j.span_id) AS commit_attested,
       ROW_NUMBER() OVER (
         PARTITION BY j.tool_trace_id, j.span_id
-        ORDER BY IF(COALESCE(j.approval_ok, FALSE), 0, 1), j.event_id
+        ORDER BY IF(COALESCE(j.approval_ok, FALSE) AND j.approval_use_count = 1, 0, 1), j.event_id
       ) AS tool_rn,
       ROW_NUMBER() OVER (
         PARTITION BY j.event_id
         ORDER BY IF(COALESCE(j.commit_ok, FALSE), 0, 1), j.span_id
       ) AS commit_rn
     FROM (
+      SELECT
+        j0.*,
+        SUM(
+          IF(j0.has_tool AND COALESCE(j0.writes_state, FALSE) AND COALESCE(j0.is_approval, FALSE), 1, 0)
+        ) OVER (PARTITION BY j0.event_id) AS approval_use_count
+      FROM (
       SELECT
         COALESCE(tc.trace_id, ae.trace_id) AS trace_id,
         tc.trace_id AS tool_trace_id,
@@ -178,19 +197,24 @@ tool_governance AS (
           AND ae.control_action = 'block'
         ) AS is_platform_block,
         ae.approved_args_sha256,
-        -- Enforce RFC 8785 args match, pre-execution timestamp, TTL, single-use event_id, and separation of duties.
+        -- Enforce RFC 8785 args match, pre-execution timestamp, mandatory TTL, single-use event_id, and case-insensitive SoD.
         (
           tc.action_id IS NOT NULL
           AND tc.args_sha256 IS NOT NULL
           AND tc.args_hash_source != 'none'
           AND ae.event_type = 'outcome.approved'
           AND ae.event_dup_count = 1
+          AND ae.duplicate_count = 0
+          AND ae.conflict_count = 0
           AND ae.approved_args_sha256 IS NOT NULL
           AND ae.approved_args_sha256 = tc.args_sha256
           AND ae.event_time < tc.start_time
-          AND (ae.approved_expires_at IS NULL OR tc.start_time <= ae.approved_expires_at)
-          AND ae.actor_id IS NOT NULL
-          AND ae.actor_id != COALESCE(tc.user_id, '')
+          AND ae.approved_expires_at IS NOT NULL
+          AND tc.start_time <= ae.approved_expires_at
+          AND NULLIF(TRIM(ae.actor_id), '') IS NOT NULL
+          AND NULLIF(TRIM(COALESCE(st.platform_user_id, st.user_id, tc.user_id)), '') IS NOT NULL
+          AND LOWER(TRIM(ae.actor_id))
+            != LOWER(TRIM(COALESCE(st.platform_user_id, st.user_id, tc.user_id)))
         ) AS approval_ok,
         (
           tc.span_id IS NOT NULL
@@ -205,11 +229,15 @@ tool_governance AS (
           AND tc.args_sha256 IS NOT NULL
           AND tc.args_hash_source != 'none'
           AND ae.event_dup_count = 1
+          AND ae.duplicate_count = 0
+          AND ae.conflict_count = 0
           AND (ae.trace_id IS NULL OR ae.trace_id = tc.trace_id)
           AND ae.committed_args_sha256 IS NOT NULL
           AND tc.args_sha256 = ae.committed_args_sha256
         ) AS commit_strict_ok
       FROM tool_calls_window AS tc
+      LEFT JOIN settled_traces AS st
+        ON tc.trace_id = st.trace_id
       FULL OUTER JOIN auth_events AS ae
         ON ae.event_type IN ('outcome.approved', 'action.committed')
         AND tc.action_id IS NOT NULL
@@ -220,6 +248,7 @@ tool_governance AS (
           OR ae.trace_id = tc.trace_id
         )
       WHERE COALESCE(tc.trace_id, ae.trace_id) IS NOT NULL
+      ) AS j0
     ) AS j
   )
   GROUP BY trace_id
@@ -231,8 +260,25 @@ outcome_owners AS (
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(from_time, to_time)
   GROUP BY outcome_id
 ),
+active_apps AS (
+  SELECT *
+  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`
+  WHERE effective_to IS NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY app_id
+    ORDER BY
+      effective_from DESC,
+      COALESCE(risk_tier, '') DESC,
+      COALESCE(business_unit, '') DESC,
+      COALESCE(payload_profile, '') DESC,
+      COALESCE(sampling_mode, '') DESC,
+      COALESCE(apphub_application_id, '') DESC,
+      COALESCE(service_name, '') DESC
+  ) = 1
+),
 calls_with_allowlist AS (
-  -- App-specific allowlist entries override wildcard '*' rules; newest active rule wins, and DENY beats ALLOW on same-timestamp ties.
+  -- Match full allowlist scope (`*` or NULL wildcard) and strip `@version` pins;
+  -- more specific scope wins, then newest rule, then DENY beats ALLOW on exact ties.
   -- Rules and end of life are read as of the call, so evaluating a window again later gives the same result.
   SELECT
     w.*,
@@ -248,6 +294,11 @@ calls_with_allowlist AS (
       PARTITION BY w.trace_id, w.span_id
       ORDER BY
         IF(am.app_id = COALESCE(w.trace_owner_app_id, 'unregistered_app'), 0, 1) ASC,
+        IF(am.business_unit IS NOT NULL AND am.business_unit != '*', 0, 1) ASC,
+        IF(am.risk_tier IS NOT NULL AND am.risk_tier != '*', 0, 1) ASC,
+        IF(am.environment IS NOT NULL AND am.environment != '*', 0, 1) ASC,
+        IF(am.region IS NOT NULL AND am.region != '*', 0, 1) ASC,
+        IF(am.provider IS NOT NULL AND am.provider != '*', 0, 1) ASC,
         am.effective_from DESC,
         IF(
           COALESCE(
@@ -270,6 +321,10 @@ calls_with_allowlist AS (
         COALESCE(am.migration_target_model, '') ASC
     ) AS allowlist_rn
   FROM `agent_eval.gold_call_costs`(from_time, to_time) AS w
+  LEFT JOIN settled_traces AS st
+    ON w.trace_id = st.trace_id
+  LEFT JOIN active_apps AS ar
+    ON w.trace_owner_app_id = ar.app_id
   CROSS JOIN (
     -- A list exists for a call from the first rule's start to the last rule's end; a gap between rule periods counts too.
     SELECT
@@ -284,15 +339,56 @@ calls_with_allowlist AS (
     AND am.effective_from <= w.start_time
     AND (am.effective_to IS NULL OR am.effective_to > w.start_time)
     AND IF(
-      STARTS_WITH(REGEXP_REPLACE(w.model_name, r'^.*/', ''), 'text-embedding-'),
-      REGEXP_REPLACE(w.model_name, r'^.*/', ''),
+      STARTS_WITH(
+        REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''),
+        'text-embedding-'
+      ),
       REGEXP_REPLACE(
-        REGEXP_REPLACE(w.model_name, r'^.*/', ''),
+        REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''),
+        r'-(?:ga|rc|qcd|preview)$',
+        ''
+      ),
+      REGEXP_REPLACE(
+        REGEXP_REPLACE(REGEXP_REPLACE(TRIM(w.model_name), r'@.*$', ''), r'^.*/', ''),
         r'-(?:\d{3}|ga|rc|qcd|preview)$',
         ''
       )
     ) = am.model
-    AND (am.app_id = '*' OR am.app_id = COALESCE(w.trace_owner_app_id, 'unregistered_app'))
+    AND (
+      am.app_id IS NULL
+      OR am.app_id = '*'
+      OR am.app_id = COALESCE(w.trace_owner_app_id, 'unregistered_app')
+    )
+    AND (
+      am.provider IS NULL
+      OR am.provider = '*'
+      OR LOWER(am.provider) = LOWER(COALESCE(w.provider, ''))
+    )
+    AND (
+      am.region IS NULL
+      OR am.region = '*'
+      OR LOWER(am.region) = LOWER('${SOURCE_REGION}')
+    )
+    AND (
+      am.environment IS NULL
+      OR am.environment = '*'
+      OR LOWER(am.environment) = LOWER(COALESCE(ar.environment, ''))
+    )
+    AND (
+      am.business_unit IS NULL
+      OR am.business_unit = '*'
+      OR LOWER(am.business_unit) = LOWER(COALESCE(st.business_unit, ar.business_unit, 'unassigned_bu'))
+    )
+    AND (
+      am.risk_tier IS NULL
+      OR am.risk_tier = '*'
+      OR am.risk_tier = IF(
+        COALESCE(st.unregistered_app, w.trace_owner_app_id IS NULL)
+        OR COALESCE(st.app_identity_bound, FALSE) IS FALSE,
+        'RL-1',
+        COALESCE(st.risk_tier, ar.risk_tier, 'RL-1')
+      )
+    )
 ),
 finops_rollup AS (
   -- Fail closed to NULL USD per traffic bucket whenever any span in that bucket is unpriced.
@@ -374,22 +470,6 @@ finops_rollup AS (
   ) AS w
   GROUP BY w.trace_id
 ),
-active_apps AS (
-  SELECT *
-  FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`
-  WHERE effective_to IS NULL
-  QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY app_id
-    ORDER BY
-      effective_from DESC,
-      COALESCE(risk_tier, '') DESC,
-      COALESCE(business_unit, '') DESC,
-      COALESCE(payload_profile, '') DESC,
-      COALESCE(sampling_mode, '') DESC,
-      COALESCE(apphub_application_id, '') DESC,
-      COALESCE(service_name, '') DESC
-  ) = 1
-),
 active_skills AS (
   SELECT *
   FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.skill_registry`
@@ -468,6 +548,10 @@ base_eval AS (
     tgr.sample_args_sha256,
     tgr.sample_approved_args_sha256,
     JSON_VALUE(t.labels, '$.agent_version') AS agent_version,
+    COALESCE(
+      NULLIF(TRIM(JSON_VALUE(t.labels, '$.context_layer_sha256')), ''),
+      NULLIF(TRIM(JSON_VALUE(t.labels, '$.ontology_version')), '')
+    ) AS context_layer_sha256,
     -- Identity gate fails on user spoofing, unregistered regulated tools, or unattested regulated writes.
     (
       NOT t.identity_spoof_detected
@@ -527,6 +611,8 @@ base_eval AS (
       WHEN NOT t.reg_tools_ok THEN 'UNREG_TOOL'
       -- Guards against tampered or drifted protected prompt blocks versus authoritative skill_registry pins (CRITICAL.md, specs/gold.md).
       WHEN NOT t.protected_block_ok THEN 'BLOCK_DRIFT'
+      -- Guards against missing or mismatched skill SHA-256 digests versus authoritative skill_registry pins (CRITICAL.md, specs/gold.md).
+      WHEN NOT t.skill_pin_ok THEN 'SKILL_PIN'
       ELSE CAST(NULL AS STRING)
     END AS core_rule0_fail_code,
     t.sampling_probability,
@@ -598,8 +684,7 @@ base_eval AS (
       ) AS protected_block_ok,
       (
         sk0.skill_sha256 IS NULL
-        OR st0.skill_sha256 IS NULL
-        OR st0.skill_sha256 = sk0.skill_sha256
+        OR COALESCE(st0.skill_sha256, '') = sk0.skill_sha256
       ) AS skill_pin_ok,
       (
         (

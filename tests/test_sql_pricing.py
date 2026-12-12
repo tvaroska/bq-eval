@@ -437,7 +437,7 @@ def test_price_row_overlap() -> None:
             append=True,
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "ev-overlap-1",

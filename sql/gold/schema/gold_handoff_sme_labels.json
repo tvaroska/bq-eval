@@ -23,6 +23,7 @@
   {"name": "judge_model_snapshot_id", "type": "STRING", "mode": "NULLABLE", "description": "Pinned judge model snapshot identifier when calibrated."},
   {"name": "judge_prompt_sha256", "type": "STRING", "mode": "NULLABLE", "description": "Pinned judge system-prompt SHA-256 when calibrated."},
   {"name": "calibration_snapshot_id", "type": "STRING", "mode": "NULLABLE", "description": "Pinned agent, skill, corpus, and model snapshot digest for staleness checks."},
+  {"name": "context_layer_sha256", "type": "STRING", "mode": "NULLABLE", "description": "Pinned external context layer SHA-256 or ontology version at calibration time."},
   {"name": "validation_expiry_date", "type": "DATE", "mode": "NULLABLE", "description": "Optional MRM calibration TTL expiry date."},
   {"name": "labeled_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC SME annotation timestamp."},
   {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this reviewer label row."}

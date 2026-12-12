@@ -14,7 +14,7 @@ WITH latest_verdict AS (
     COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) AS judge_status,
     e.ordinal_score,
     e.binary_pass
-  FROM `agent_eval.eval_results` AS e
+  FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results` AS e
   LEFT JOIN `agent_eval.rubrics` AS rb
     ON e.rubric_id = rb.rubric_id
   WHERE NOT COALESCE(e.is_synthetic, FALSE)
@@ -133,6 +133,11 @@ trace_candidates AS (
     t.rule0_pass,
     t.min_cache_tokens,
     t.meets_min_cache_floor,
+    COALESCE(t.cache_hit_ratio, 0.0) AS cache_hit_ratio,
+    t.hit_long_context_cliff,
+    COALESCE(t.repeated_tool_call_count, 0) AS repeated_tool_call_count,
+    COALESCE(t.unpriced_spans, 0) AS unpriced_spans,
+    t.trace_span_cost_usd,
     MIN(IF(t.case_id IS NOT NULL AND t.eval_split IN ('train', 'holdout'), t.eval_split, NULL))
       OVER (PARTITION BY COALESCE(t.eval_run_id, 'default_run'), t.case_id) AS min_case_split,
     MAX(IF(t.case_id IS NOT NULL AND t.eval_split IN ('train', 'holdout'), t.eval_split, NULL))
@@ -151,9 +156,41 @@ candidate_rollup AS (
     ANY_VALUE(tc.mounted_skills_json) AS mounted_skills_json,
     tc.eval_split,
     MAX(nr.nudge_id) AS nudge_id,
-    AVG(IF(tc.rule0_pass, 1.0, 0.0)) AS ci_only_pareto_score,
+    IF(
+      SUM(tc.unpriced_spans) > 0 OR COUNTIF(tc.trace_span_cost_usd IS NULL) > 0,
+      CAST(NULL AS FLOAT64),
+      GREATEST(
+        0.0,
+        LEAST(
+          1.0,
+          AVG(IF(tc.rule0_pass, 1.0, 0.0))
+          * AVG(
+            IF(
+              tc.meets_min_cache_floor,
+              0.85 + 0.15 * LEAST(1.0, GREATEST(0.0, tc.cache_hit_ratio)),
+              0.60
+            )
+          )
+          * GREATEST(
+            0.10,
+            1.0
+            - 0.15 * AVG(IF(tc.hit_long_context_cliff, 1.0, 0.0))
+            - LEAST(0.25, 0.05 * AVG(tc.repeated_tool_call_count))
+          )
+          * SAFE_DIVIDE(1.0, 1.0 + 25.0 * GREATEST(0.0, AVG(tc.trace_span_cost_usd)))
+        )
+      )
+    ) AS ci_only_pareto_score,
     MAX(tc.min_cache_tokens) AS min_cache_tokens,
     LOGICAL_AND(tc.meets_min_cache_floor) AS passes_prefix_cache_floor,
+    IF(
+      SUM(tc.unpriced_spans) > 0 OR COUNTIF(tc.trace_span_cost_usd IS NULL) > 0,
+      CAST(NULL AS FLOAT64),
+      AVG(tc.trace_span_cost_usd)
+    ) AS avg_span_cost_usd,
+    AVG(tc.cache_hit_ratio) AS avg_cache_hit_ratio,
+    SUM(tc.repeated_tool_call_count) AS repeated_tool_call_count,
+    COUNTIF(tc.hit_long_context_cliff) AS long_context_cliff_traces,
     COUNTIF(tc.min_case_split IS NOT NULL AND tc.min_case_split != tc.max_case_split) AS split_overlap_count
   FROM trace_candidates AS tc
   LEFT JOIN nudge_refs AS nr
@@ -175,5 +212,9 @@ SELECT
   cr.nudge_id,
   cr.ci_only_pareto_score,
   cr.min_cache_tokens,
-  cr.passes_prefix_cache_floor
+  cr.passes_prefix_cache_floor,
+  cr.avg_span_cost_usd,
+  cr.avg_cache_hit_ratio,
+  cr.repeated_tool_call_count,
+  cr.long_context_cliff_traces
 FROM candidate_rollup AS cr;

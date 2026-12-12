@@ -76,49 +76,6 @@ from bq_eval.runner.engine.eval_adapter import OfflineEvalBackend
 CorpusChoice = Literal["m2-live", "golden-4app", "retail-2app"]
 
 
-def _default_pareto_candidates() -> ParetoEvalResult:
-    return compute_pareto_frontier(
-        candidates=[
-            ModelOption(
-                config_id="flash-3.8-cached-prefix",
-                model_name="gemini-3.8-flash",
-                rule0_pass_rate=0.992,
-                fabrication_rate=0.0,
-                calibrated_pass_rate=0.915,
-                cost_per_verified_outcome_usd=0.0019,
-                p95_latency_ms=980.0,
-            ),
-            ModelOption(
-                config_id="argon-4-high-reasoning",
-                model_name="gemini-4-argon",
-                rule0_pass_rate=0.998,
-                fabrication_rate=0.0,
-                calibrated_pass_rate=0.968,
-                cost_per_verified_outcome_usd=0.0084,
-                p95_latency_ms=2150.0,
-            ),
-            ModelOption(
-                config_id="flash-3.8-uncached-fragmented",
-                model_name="gemini-3.8-flash",
-                rule0_pass_rate=0.985,
-                fabrication_rate=0.0,
-                calibrated_pass_rate=0.890,
-                cost_per_verified_outcome_usd=0.0034,
-                p95_latency_ms=1280.0,
-            ),
-            ModelOption(
-                config_id="unverified-draft-prompt",
-                model_name="gemini-3.5-flash-lite",
-                rule0_pass_rate=0.940,
-                fabrication_rate=0.025,
-                calibrated_pass_rate=0.820,
-                cost_per_verified_outcome_usd=0.0009,
-                p95_latency_ms=540.0,
-            ),
-        ]
-    )
-
-
 def _derive_dynamic_eval_roi(
     bundle: ScenarioCorpusBundle,
     summaries: dict[str, SQLTraceEvalSummary],
@@ -312,6 +269,12 @@ def _evaluate_bundle(
         sme_ordinal_pairs=sme_pairs_arg,
         sampling_strata=bundle.sampling_strata or None,
         rubric_id=bundle.rubric_id,
+        dual_human_sme_raters=bundle.calibration_provenance == "synthetic_seed",
+        sme_dual_rater_scores=(
+            {app: list(rows) for app, rows in bundle.sme_dual_rater_scores_by_app.items()}
+            if bundle.sme_dual_rater_scores_by_app
+            else None
+        ),
     )
     summaries_by_key, raw_hourly = active_backend.evaluate_traces_and_burndown(
         bundle.spans,
@@ -348,9 +311,9 @@ def _evaluate_bundle(
     if ac2 is None:
         ac2 = next((s.gwet_ac2 for s in summaries.values() if s.gwet_ac2 is not None), None)
 
+    pareto = _derive_dynamic_pareto_candidates(bundle, summaries)
     if dynamic_finops:
         eval_roi = _derive_dynamic_eval_roi(bundle, summaries)
-        pareto = _derive_dynamic_pareto_candidates(bundle, summaries)
     else:
         eval_roi = compute_eval_finops_roi(
             total_production_traces=100_000,
@@ -358,7 +321,6 @@ def _evaluate_bundle(
             canary_sample_rate=0.05,
             judge_cost_per_trace_usd=0.0025,
         )
-        pareto = _default_pareto_candidates()
 
     target_app = bundle.dilution_target_app_id or next(iter(summaries))
     target_spans = [s for s in bundle.spans if s.resolved_application_id == target_app]
@@ -565,16 +527,37 @@ def format_demo_json(artifacts: ShowcaseRunArtifacts) -> str:
     return json.dumps(payload, indent=2, sort_keys=True)
 
 
-def _render_live_receipt_markdown(receipt: LiveFleetReceipt) -> str:
+def _render_live_receipt_markdown(
+    receipt: LiveFleetReceipt,
+    *,
+    has_calibrated_app: bool = False,
+) -> str:
     kyc = receipt.kyc_cohort
     step1_total = (
         kyc.structural_step1_rejects + kyc.po_box_step1_traps_caught + kyc.ocr_step1_rejects
     )
-    rfp_parts = "; ".join(
-        f"`{m.source_mode}` (`{m.verified_outcomes}` outcomes, AI `${m.ai_cost_per_verified_outcome_usd:.5f}`/outcome, total `${m.total_cost_per_verified_outcome_usd:.5f}`/outcome)"
-        for m in receipt.rfp_modalities
-    )
-    sl = receipt.skill_lineage
+    if has_calibrated_app:
+        rfp_parts = "; ".join(
+            f"`{m.source_mode}` (`{m.verified_outcomes}` outcomes, AI `${m.ai_cost_per_verified_outcome_usd:.5f}`/outcome, total `${m.total_cost_per_verified_outcome_usd:.5f}`/outcome)"
+            for m in receipt.rfp_modalities
+        )
+        sl = receipt.skill_lineage
+        skill_line = (
+            f"- **Skill Lineage (`{sl.skill_id}`):** `{sl.day1_version}` (`${sl.day1_cpvo_usd:.5f}`/outcome) -> "
+            f"`{sl.day2_version}` (`${sl.day2_cpvo_usd:.6f}`/outcome, `{sl.cpvo_reduction_pct:.1f}%` CPVO reduction; "
+            f"human reviews `{sl.day1_human_reviews_per_outcome:.2f}` -> `{sl.day2_human_reviews_per_outcome:.2f}`/outcome)\n"
+        )
+    else:
+        rfp_parts = "; ".join(
+            f"`{m.source_mode}` (`{m.verified_outcomes}` rules-only closed outcomes, `{m.input_tokens:,}` input tokens; calibrated CPVO `NULL`)"
+            for m in receipt.rfp_modalities
+        )
+        sl = receipt.skill_lineage
+        skill_line = (
+            f"- **Skill Lineage (`{sl.skill_id}`):** `{sl.day1_version}` -> `{sl.day2_version}` "
+            f"(calibrated CPVO `NULL` — 0 calibrated apps in corpus; "
+            f"human reviews `{sl.day1_human_reviews_per_outcome:.2f}` -> `{sl.day2_human_reviews_per_outcome:.2f}`/outcome)\n"
+        )
     attr_parts = "; ".join(
         f"`{c.apphub_application_id}` (`{c.attributed_traces}/{c.total_traces}` attributed, `${c.attributed_spend_usd + c.unattributed_spend_usd:.5f}`, `{c.attribution_coverage_pct:.1f}%`)"
         for c in receipt.attribution_cohorts
@@ -585,14 +568,12 @@ def _render_live_receipt_markdown(receipt: LiveFleetReceipt) -> str:
         f"`{receipt.cumulative_closed_outcomes}` closed outcomes, `{receipt.cumulative_allspans_count}` spans; "
         f"lag p50 `{receipt.allspans_ingestion_lag_p50_ms:.0f} ms`, p95 `{receipt.allspans_ingestion_lag_p95_ms:,.0f} ms`)\n"
         f"- **KYC Funnel (`{kyc.total_cases}` cases):** `{kyc.structural_step1_rejects}` structural + "
-        f"`{kyc.po_box_step1_traps_caught}` PO Box + `{kyc.ocr_step1_rejects}` OCR = `{step1_total}` `$0` Step-1 rejects; "
+        f"`{kyc.po_box_step1_traps_caught}` PO Box + `{kyc.ocr_step1_rejects}` OCR = `{step1_total}` `0`-token Step-1 rejects; "
         f"`{kyc.step2_semantic_traps_caught}/{kyc.step2_semantic_traps_total}` Step-2 traps caught "
         f"(`{kyc.trap_recall * 100:.1f}%`, `{kyc.false_positives}/{kyc.clean_cases_evaluated}` false positives, "
         f"`{kyc.flash_argon_binary_agreed}/{kyc.argon_calibration_pairs}` Flash-vs-Argon)\n"
         f"- **Benefits RFP Modalities:** {rfp_parts}\n"
-        f"- **Skill Lineage (`{sl.skill_id}`):** `{sl.day1_version}` (`${sl.day1_cpvo_usd:.5f}`/outcome) -> "
-        f"`{sl.day2_version}` (`${sl.day2_cpvo_usd:.6f}`/outcome, `{sl.cpvo_reduction_pct:.1f}%` CPVO reduction; "
-        f"human reviews `{sl.day1_human_reviews_per_outcome:.2f}` -> `{sl.day2_human_reviews_per_outcome:.2f}`/outcome)\n"
+        f"{skill_line}"
         f"- **Attribution Cohorts:** {attr_parts}\n"
     )
 
@@ -626,7 +607,7 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
         primary_gate,
     )
     provenance_note = ""
-    if primary_gate is True and artifacts.calibration_provenance != "human_sme_verified":
+    if primary_gate is not None and artifacts.calibration_provenance != "human_sme_verified":
         prov_label = (
             "model-vs-model Flash/Argon proxy pairs"
             if artifacts.calibration_provenance == "model_vs_model_proxy"
@@ -681,7 +662,10 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
         )
 
     live_section = (
-        _render_live_receipt_markdown(artifacts.live_receipt)
+        _render_live_receipt_markdown(
+            artifacts.live_receipt,
+            has_calibrated_app=primary_cal is not None,
+        )
         if artifacts.live_receipt is not None
         else ""
     )

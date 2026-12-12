@@ -176,7 +176,8 @@
     "sampling_stratum": {"class": "code", "origin": "operator"},
     "judge_model_snapshot_id": {"class": "identifier", "origin": "operator"},
     "judge_prompt_sha256": {"class": "identifier", "origin": "operator"},
-    "calibration_snapshot_id": {"class": "identifier", "origin": "operator"}
+    "calibration_snapshot_id": {"class": "identifier", "origin": "operator"},
+    "context_layer_sha256": {"class": "identifier", "origin": "operator"}
   },
   "gold_handoff_staging_runs": {
     "source_region": {"class": "region", "origin": "pipeline"},
@@ -202,7 +203,8 @@
     "conversation_id": {"class": "identifier", "origin": "application"},
     "previous_interaction_id": {"class": "identifier", "origin": "application"},
     "primary_traffic_type": {"class": "code", "origin": "application"},
-    "sampling_mode": {"class": "code", "origin": "pipeline"}
+    "sampling_mode": {"class": "code", "origin": "pipeline"},
+    "context_layer_sha256": {"class": "identifier", "origin": "application"}
   },
   "gold_handoff_workload_thresholds": {
     "source_region": {"class": "region", "origin": "pipeline"},

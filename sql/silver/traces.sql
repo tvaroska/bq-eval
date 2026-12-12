@@ -97,6 +97,8 @@ WITH span_rollup AS (
     ARRAY_AGG(JSON_VALUE(labels, '$.a2a_task_id') IGNORE NULLS ORDER BY st, sid LIMIT 1)[SAFE_OFFSET(0)] AS e_a2i,
     ARRAY_AGG(JSON_VALUE(labels, '$.a2a_task_state') IGNORE NULLS ORDER BY st, sid LIMIT 1)[SAFE_OFFSET(0)] AS e_a2s,
     ARRAY_AGG(JSON_VALUE(labels, '$.adk_invocation_id') IGNORE NULLS ORDER BY st, sid LIMIT 1)[SAFE_OFFSET(0)] AS e_adk,
+    ARRAY_AGG(JSON_VALUE(labels, '$.context_layer_sha256') IGNORE NULLS ORDER BY st, sid LIMIT 1)[SAFE_OFFSET(0)] AS e_cls,
+    ARRAY_AGG(JSON_VALUE(labels, '$.ontology_version') IGNORE NULLS ORDER BY st, sid LIMIT 1)[SAFE_OFFSET(0)] AS e_ont,
     ARRAY_AGG(IF(is_p, caller_app_id, NULL) IGNORE NULLS ORDER BY st, sid LIMIT 1)[SAFE_OFFSET(0)] AS g_capp,
     ARRAY_AGG(IF(is_p AND caller_app_id IS NOT NULL, st, NULL) IGNORE NULLS ORDER BY st, sid LIMIT 1)[SAFE_OFFSET(0)] AS g_cst,
     COUNTIF(parent_span_id IS NOT NULL AND STRPOS(CONCAT('|', COALESCE(all_sids, ''), '|'), CONCAT('|', parent_span_id, '|')) = 0 AND COALESCE(otel_kind, '') NOT IN ('SERVER', 'CONSUMER')) AS mp_c,
@@ -147,7 +149,9 @@ core AS (
       'prompt_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_version'), sa.e_pv), 'mcp_method_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.mcp_method_name'), sa.e_mcp),
       'a2a_task_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_id'), sa.e_a2i), 'a2a_task_state', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_state'), sa.e_a2s),
       'adk_invocation_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.adk_invocation_id'), sa.e_adk),
-      'telemetry_sdk_name', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_name'), 'telemetry_sdk_version', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_version')
+      'telemetry_sdk_name', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_name'), 'telemetry_sdk_version', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_version'),
+      'context_layer_sha256', COALESCE(JSON_VALUE(sa.r_lbl, '$.context_layer_sha256'), sa.e_cls),
+      'ontology_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.ontology_version'), sa.e_ont)
     )) AS rl,
     JSON_STRIP_NULLS(JSON_OBJECT(
       'apphub_service_id', JSON_VALUE(sa.r_lbl, '$.apphub_service_id'), 'apphub_workload_id', JSON_VALUE(sa.r_lbl, '$.apphub_workload_id'),
@@ -158,7 +162,9 @@ core AS (
       'prompt_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_version'), sa.e_pv), 'mcp_method_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.mcp_method_name'), sa.e_mcp),
       'a2a_task_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_id'), sa.e_a2i), 'a2a_task_state', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_state'), sa.e_a2s),
       'adk_invocation_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.adk_invocation_id'), sa.e_adk),
-      'telemetry_sdk_name', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_name'), 'telemetry_sdk_version', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_version')
+      'telemetry_sdk_name', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_name'), 'telemetry_sdk_version', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_version'),
+      'context_layer_sha256', COALESCE(JSON_VALUE(sa.r_lbl, '$.context_layer_sha256'), sa.e_cls),
+      'ontology_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.ontology_version'), sa.e_ont)
     )) AS ol,
     ROW_NUMBER() OVER (PARTITION BY sa.trace_id ORDER BY gc_r.effective_from DESC, r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.risk_tier, '') ASC, COALESCE(r.service_name, '') ASC) AS oreg_rn
   FROM span_rollup AS sa

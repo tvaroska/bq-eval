@@ -38,7 +38,7 @@ def test_sql_app_daily_quota_view_and_procedure_splitter() -> None:
             append=True,
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "e1",

@@ -183,7 +183,9 @@ def _late_job(job_id: str, created_at: str) -> dict[str, object]:
 def _change_all_nine_sources(region: OfflineSqlRunner, *, verdict_at: str, older: str) -> None:
     """Change every regional relation behind the nine copied tables; `older` lies before any staged window."""
     region.load_rows(
-        "agent_eval.eval_results", [_late_verdict("ev-late-verdict", verdict_at)], append=True
+        "agent_eval_internal.eval_results",
+        [_late_verdict("ev-late-verdict", verdict_at)],
+        append=True,
     )
     label = _rows(region, "agent_eval.sme_labels")[0]
     region.load_rows("agent_eval.sme_labels", [{**label, "label_id": "label-late"}], append=True)
@@ -510,7 +512,7 @@ def test_late_changes_to_the_nine_copied_tables_reach_the_hub_only_through_stagi
         assert len(hub_minutes) == 2
 
         region.conn.execute(
-            "DELETE FROM agent_eval__eval_results WHERE eval_id = 'ev-late-verdict'"
+            "DELETE FROM agent_eval_internal__eval_results WHERE eval_id = 'ev-late-verdict'"
         )
         region.conn.execute("DELETE FROM agent_eval__sme_labels WHERE label_id = 'label-late'")
         region.set_current_timestamp("2026-11-25T12:40:00+00:00")

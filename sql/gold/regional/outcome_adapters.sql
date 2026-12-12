@@ -413,9 +413,34 @@ WITH tpw AS (
     CURRENT_TIMESTAMP()
   )
 ),
+tr_scope AS (
+  SELECT
+    trace_id,
+    COALESCE(trace_owner_app_id, 'unregistered_app') AS app_key,
+    COALESCE(business_unit, '') AS bu_key,
+    COALESCE(tenant_id, '') AS tenant_key,
+    (
+      is_turn IS TRUE
+      AND (model_call_count > 0 OR tool_call_count > 0)
+      AND content_missing_call_count < (model_call_count + tool_call_count)
+    ) AS has_prior_payload
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(
+    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
+    CURRENT_TIMESTAMP()
+  )
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY trace_id
+    ORDER BY
+      trace_start_time ASC,
+      COALESCE(trace_owner_app_id, '') ASC,
+      COALESCE(business_unit, '') ASC,
+      COALESCE(tenant_id, '') ASC
+  ) = 1
+),
 base AS (
   SELECT
     te.*,
+    COALESCE(cur_tr.tenant_key, '') AS tenant_key,
     (tp.trace_id IS NOT NULL) AS htp,
     COALESCE(tp.tpp, te.previous_interaction_id) AS eff_prev_id,
     (ptp.trace_id IS NOT NULL) AS ptm,
@@ -425,26 +450,27 @@ base AS (
     TIMESTAMP_SUB(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), INTERVAL 24 HOUR),
     CURRENT_TIMESTAMP()
   ) AS te
+  LEFT JOIN tr_scope AS cur_tr ON te.trace_id = cur_tr.trace_id
   LEFT JOIN tpw AS tp ON te.trace_id = tp.trace_id
   LEFT JOIN (
-    SELECT trace_id
-    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.traces`(
-      TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
-      CURRENT_TIMESTAMP()
-    )
-    WHERE is_turn IS TRUE
-      AND (model_call_count > 0 OR tool_call_count > 0)
-      AND content_missing_call_count < (model_call_count + tool_call_count)
-    GROUP BY trace_id
+    SELECT trace_id, app_key, bu_key, tenant_key
+    FROM tr_scope
+    WHERE has_prior_payload IS TRUE
+    GROUP BY 1, 2, 3, 4
   ) AS ptp
     ON COALESCE(tp.tpp, te.previous_interaction_id) IS NOT NULL
     AND COALESCE(tp.tpp, te.previous_interaction_id) != te.trace_id
     AND ptp.trace_id = COALESCE(tp.tpp, te.previous_interaction_id)
+    AND ptp.app_key = COALESCE(cur_tr.app_key, te.apphub_application_id)
+    AND ptp.bu_key = COALESCE(cur_tr.bu_key, '')
+    AND ptp.tenant_key = COALESCE(cur_tr.tenant_key, '')
 ),
 with_conv AS (
   SELECT
     b.*,
-    MIN(IF(b.htp, b.trace_start_time, NULL)) OVER (PARTITION BY b.conversation_id) AS cmts
+    MIN(IF(b.htp, b.trace_start_time, NULL)) OVER (
+      PARTITION BY b.apphub_application_id, b.business_unit, b.tenant_key, b.conversation_id
+    ) AS cmts
   FROM base AS b
 )
 SELECT
@@ -464,6 +490,7 @@ SELECT
   w.span_count,
   w.model_call_count,
   w.tool_call_count,
+  w.repeated_tool_call_count,
   w.tool_error_count,
   w.http_429_count,
   w.content_missing_call_count,
@@ -485,6 +512,7 @@ SELECT
   w.sampling_probability,
   w.scaled_trace_weight,
   w.cache_hit_ratio,
+  w.context_layer_sha256,
   w.htp AS has_trace_payload,
   w.eh AS empty_prior_history,
   w.badp AS payload_read_incomplete,

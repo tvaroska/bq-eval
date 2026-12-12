@@ -62,16 +62,23 @@ def test_ddl_and_views_table_parity() -> None:
     }
     expected_regional_ddl_tables = {
         "agent_eval.workload_thresholds",
+        "agent_eval_internal.workload_owners",
         "agent_eval.sme_labels",
         "agent_eval.bq_query_jobs",
-        "agent_eval.eval_results",
+        "agent_eval_internal.eval_results",
         "agent_eval.fleet_case_outcomes",
     }
     created_shared_tables = set(
         re.findall(r"CREATE TABLE IF NOT EXISTS `(agent_eval\.[a-z0-9_]+)`", ddl_sql)
     )
+    rendered_regional_ddl = regional_ddl_sql.replace(
+        "${PROJECT_ID}.${GOLD_INTERNAL_DATASET}", "agent_eval_internal"
+    )
     created_regional_tables = set(
-        re.findall(r"CREATE TABLE IF NOT EXISTS `(agent_eval\.[a-z0-9_]+)`", regional_ddl_sql)
+        re.findall(
+            r"CREATE TABLE IF NOT EXISTS `(agent_eval(?:_internal)?\.[a-z0-9_]+)`",
+            rendered_regional_ddl,
+        )
     )
     assert created_shared_tables == expected_shared_ddl_tables
     assert created_regional_tables == expected_regional_ddl_tables
@@ -104,6 +111,8 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_eval_agent_turns",
         "agent_eval.v_gold_worm_snapshot_candidates",
         "agent_eval.v_optimizer_gold_export",
+        "agent_eval.v_pass_hat_k",
+        "agent_eval.v_march_of_nines_frontier",
         "agent_eval.v_outcomes",
         "agent_eval.v_step1_cost_per_outcome",
         "agent_eval.v_cost_per_verified_outcome",

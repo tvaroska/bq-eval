@@ -88,7 +88,9 @@ def test_worm_snapshot_candidates_source_present_and_absent() -> None:
         )
         synthetic_row["rubric_version"] = "9.9"
         synthetic_row["is_synthetic"] = True
-        runner.load_rows("agent_eval.eval_results", [scored_row, synthetic_row], append=False)
+        runner.load_rows(
+            "agent_eval_internal.eval_results", [scored_row, synthetic_row], append=False
+        )
         runner.load_rows(
             "agent_eval.sme_labels",
             [
@@ -260,7 +262,9 @@ def test_newest_row_tiebreaks_stable_under_reversed_load_order() -> None:
             verdicts = [verdict_a, verdict_z]
             quotas = [quota_a, quota_z]
             nudges = [nudge_a, nudge_z]
-            runner.load_rows("agent_eval.eval_results", [verdicts[i] for i in order], append=False)
+            runner.load_rows(
+                "agent_eval_internal.eval_results", [verdicts[i] for i in order], append=False
+            )
             runner.load_rows(
                 "agent_eval.eval_daily_quota_config", [quotas[i] for i in order], append=True
             )

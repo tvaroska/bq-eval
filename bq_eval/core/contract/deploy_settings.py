@@ -39,7 +39,7 @@ def _require_match(value: str, pattern: re.Pattern[str], name: str) -> str:
 class DeploySettings(BaseModel):
     """Single validated deployment configuration threaded across Silver, Gold, CLI and the offline runner."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
     mode: BootstrapMode = "gold"
     project_id: str = "showcase-project"
@@ -86,6 +86,8 @@ class DeploySettings(BaseModel):
     def _validate_dataset_fields(self) -> None:
         for field_name in (
             "silver_internal_dataset",
+            "silver_ref_dataset",
+            "silver_open_dataset",
             "silver_restricted_dataset",
             "gold_internal_dataset",
             "gold_handoff_dataset",
@@ -103,9 +105,8 @@ class DeploySettings(BaseModel):
                 _require_match(raw_opt, _IDENT_RE, field_name)
         for region in self.hub_expected_regions:
             _require_match(region, _LOCATION_RE, "hub_expected_regions")
+        # Bronze read-only inputs may point to a BigLake Metastore `catalog.namespace` path.
         for field_name in (
-            "silver_ref_dataset",
-            "silver_open_dataset",
             "traces_dataset_id",
             "platform_traces_dataset_id",
             "logs_dataset_id",

@@ -351,7 +351,7 @@ def test_eval_dedup_cpvo_unverified_rule0_nfr_and_traffic_lane_guards() -> None:
                 target_clause_id="CL-1",
             ),
         ]
-        runner.load_rows("agent_eval.eval_results", eval_rows, append=False)
+        runner.load_rows("agent_eval_internal.eval_results", eval_rows, append=False)
         seed_sme_confusion(runner, "guard-app", ConfusionMatrix(tp=10, fn=0, tn=10, fp=0))
         corrupt_sme = [
             {
@@ -480,7 +480,7 @@ def test_quota_sql_contract_and_failed_billed_cap_boundary_guards() -> None:
             append=False,
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "e-q1",
@@ -528,7 +528,7 @@ def test_quota_sql_contract_and_failed_billed_cap_boundary_guards() -> None:
         assert int(str(a_rows["app-q"]["app_quota_available"])) == 0
 
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     **make_eval_result_row(
@@ -584,7 +584,7 @@ def test_quota_procedure_candidate_selection_headroom_order() -> None:
         runner.load_rows(
             "agent_eval.eval_daily_quota_config", [_quota_guard_config_row()], append=False
         )
-        runner.load_rows("agent_eval.eval_results", (), append=False)
+        runner.load_rows("agent_eval_internal.eval_results", (), append=False)
         runner.load_rows("agent_eval.eval_daily_quota_reservations", (), append=False)
         selected = runner.query(extract_selected_candidates_query(quota_text)).rows
         assert [str(r["trace_id"]) for r in selected] == ["tr-p-a1", "tr-p-a2", "tr-p-b1"]

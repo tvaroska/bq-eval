@@ -127,11 +127,18 @@ def test_generate_table_judge_sql_rule0_failure_mode() -> None:
     assert '"seed": 77' in default_sql
     assert "77 AS seed" in default_sql
     assert "@2026-11" not in default_sql
-    assert "CAST(NULL AS STRING) AS judge_model_snapshot_id" in default_sql
+    assert (
+        "NULLIF(JSON_VALUE(full_response, '$.modelVersion'), '') AS judge_model_snapshot_id"
+        in default_sql
+    )
+    pinned_sql = build_ai_generate_table_judge_sql(
+        project_id="test-proj", judge_model_snapshot_id="gemini-3.8-flash-001"
+    )
+    assert "'gemini-3.8-flash-001' AS judge_model_snapshot_id" in pinned_sql
     assert "'JUDGE_ERROR'" in default_sql
     assert "WHERE COALESCE(status" not in default_sql
     assert "AS judge_prompt_sha256" in default_sql
-    assert "zdr.zdr_permitted" in default_sql
+    assert "t.zdr_permitted" in default_sql
 
     parsed = parse_bigquery_sql(normalize_ai_tvf_sql(default_sql), "default_judge_sql")
     assert len(parsed) == 1
@@ -214,7 +221,8 @@ def test_judge_sql_requires_payload_and_status() -> None:
     """Judge SQL requires whole Silver payloads, enforces `allowed_models.zdr_allowed`, and ignores NULL verdicts."""
     sql = build_ai_generate_table_judge_sql(project_id="test-proj")
     assert "INNER JOIN deduped_payloads" in sql
-    assert "LEFT JOIN" not in sql
+    assert "LEFT JOIN deduped_payloads" not in sql
+    assert "NOT EXISTS (" not in sql
     assert "COALESCE(status, '') = ''" in sql
     assert "ordinal_score BETWEEN 1 AND 4" in sql
     assert "usageMetadata.thoughtsTokenCount" in sql
@@ -265,8 +273,94 @@ def test_judge_sql_requires_payload_and_status() -> None:
         )
         assert runner.query(cand_query).rows == ()
 
+        # Same-timestamp ALLOW + DENY tie on app_id lets DENY win; unmatched judge fails closed when allow-list exists.
         runner.load_rows(
-            "agent_eval.eval_results",
+            "silver_ref.allowed_models",
+            [
+                {
+                    "app_id": "*",
+                    "model": "gemini-3.8-flash",
+                    "provider": "google",
+                    "is_allowed": True,
+                    "zdr_allowed": True,
+                    "invokable_status": "active",
+                    "eol_date": "2028-01-01",
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                },
+                {
+                    "app_id": "a5-app",
+                    "model": "gemini-3.8-flash",
+                    "provider": "google",
+                    "is_allowed": True,
+                    "zdr_allowed": True,
+                    "invokable_status": "active",
+                    "eol_date": "2028-01-01",
+                    "effective_from": "2026-06-01T00:00:00+00:00",
+                    "effective_to": None,
+                },
+                {
+                    "app_id": "a5-app",
+                    "model": "gemini-3.8-flash",
+                    "provider": "google",
+                    "is_allowed": False,
+                    "zdr_allowed": True,
+                    "invokable_status": "active",
+                    "eol_date": "2028-01-01",
+                    "effective_from": "2026-06-01T00:00:00+00:00",
+                    "effective_to": None,
+                },
+            ],
+            append=False,
+        )
+        assert runner.query(cand_query).rows == ()
+
+        # Active allow-list covering another model only must fail closed (never allow unlisted judge model).
+        runner.load_rows(
+            "silver_ref.allowed_models",
+            [
+                {
+                    "app_id": "*",
+                    "model": "gemini-4-argon",
+                    "provider": "google",
+                    "is_allowed": True,
+                    "zdr_allowed": True,
+                    "invokable_status": "active",
+                    "eol_date": "2028-01-01",
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+            ],
+            append=False,
+        )
+        assert runner.query(cand_query).rows == ()
+
+        # Expired eol_date must fail closed.
+        runner.load_rows(
+            "silver_ref.allowed_models",
+            [
+                {
+                    "app_id": "*",
+                    "model": "gemini-3.8-flash",
+                    "provider": "google",
+                    "is_allowed": True,
+                    "zdr_allowed": True,
+                    "invokable_status": "active",
+                    "eol_date": "2026-11-01",
+                    "effective_from": "2026-01-01T00:00:00+00:00",
+                    "effective_to": None,
+                }
+            ],
+            append=False,
+        )
+        assert runner.query(cand_query).rows == ()
+
+        # Clearing allow-list restores default open evaluation for subsequent assertions.
+        runner.load_rows("silver_ref.allowed_models", (), append=False)
+        assert [str(r["trace_id"]) for r in runner.query(cand_query).rows] == ["tr-ok-1"]
+
+        runner.load_rows(
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": f"ev-nv-{i:02d}",
@@ -484,7 +578,7 @@ def test_tail_sampling_and_summary_strata_alignment() -> None:
             "tr-healthy-slow-extra-1",
         )
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": f"ev-ta-{idx}",
@@ -492,7 +586,11 @@ def test_tail_sampling_and_summary_strata_alignment() -> None:
                     "trace_id": tid,
                     "apphub_application_id": "tail-align-app",
                     "rubric_id": "groundedness_4pt_v1",
+                    "rubric_version": "1.0",
                     "judge_model": "gemini-3.8-flash",
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "seed": 42,
                     "sampling_stratum": "ERROR_OR_SLA_TAIL",
                     "rule0_pass": True,
                     "ordinal_score": 4,
@@ -512,7 +610,11 @@ def test_tail_sampling_and_summary_strata_alignment() -> None:
                     "trace_id": f"tr-healthy-fast-{idx}",
                     "apphub_application_id": "tail-align-app",
                     "rubric_id": "groundedness_4pt_v1",
+                    "rubric_version": "1.0",
                     "judge_model": "gemini-3.8-flash",
+                    "judge_model_snapshot_id": "gemini-3.8-flash-001",
+                    "judge_prompt_sha256": "test-prompt-sha256-v1",
+                    "seed": 42,
                     "sampling_stratum": "CANARY_5PCT",
                     "rule0_pass": True,
                     "ordinal_score": 4,

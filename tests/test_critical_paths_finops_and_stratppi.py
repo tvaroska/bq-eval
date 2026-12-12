@@ -185,7 +185,7 @@ def test_step3_paired_run_comparison_temporal_order_and_dedup() -> None:
     """`v_step3_paired_run_comparison` orders `run_9` -> `run_10` temporally and pairs `shadow_of_trace_id`."""
     with open_runner_for_spans() as runner:
         runner.load_rows(
-            "agent_eval.eval_results",
+            "agent_eval_internal.eval_results",
             [
                 {
                     "eval_id": "e-r9-stale",

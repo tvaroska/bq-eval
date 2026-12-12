@@ -29,6 +29,14 @@ WITH with_cost_and_outcomes AS (
       + calibration.agent_gym_eval_usd
       + calibration.autorater_judge_usd
       + calibration.optimize_usd
+      + calibration.unclassified_usd
+    ) AS ai_spend_usd,
+    (
+      calibration.production_inference_usd
+      + calibration.conflict_escalation_usd
+      + calibration.agent_gym_eval_usd
+      + calibration.autorater_judge_usd
+      + calibration.optimize_usd
       + COALESCE(query_cost.bq_query_cost_usd, 0.0)
       + calibration.unclassified_usd
     ) AS spend_usd
@@ -74,13 +82,38 @@ SELECT
   c.unclassified_usd,
   IF(c.unpriced_spans > 0, CAST(NULL AS FLOAT64), c.spend_usd) AS total_spend_usd,
   CASE
-    WHEN c.unpriced_spans > 0
-      OR c.calibrated_pass_rate IS NULL
-      OR c.calibrated_pass_rate <= 0.0
-      OR c.production_rules_pass_traces = 0
-      THEN CAST(NULL AS FLOAT64)
+    WHEN c.unpriced_spans > 0 OR c.calibrated_pass_rate IS NULL THEN CAST(NULL AS FLOAT64)
+    WHEN c.outcome_total_count > 0 THEN
+      IF(
+        c.outcome_verified_count IS NULL OR c.outcome_verified_count <= 0,
+        CAST(NULL AS FLOAT64),
+        c.outcome_cost_per_verified_usd
+      )
+    WHEN c.calibrated_pass_rate <= 0.0 OR c.production_rules_pass_traces = 0 THEN CAST(NULL AS FLOAT64)
     ELSE SAFE_DIVIDE(c.spend_usd, c.production_rules_pass_traces * c.calibrated_pass_rate)
   END AS cost_per_verified_outcome_usd,
+  CASE
+    WHEN c.unpriced_spans > 0 OR c.calibrated_pass_rate IS NULL THEN CAST(NULL AS FLOAT64)
+    WHEN c.outcome_total_count > 0 THEN
+      IF(
+        c.outcome_verified_count IS NULL OR c.outcome_verified_count <= 0,
+        CAST(NULL AS FLOAT64),
+        c.outcome_cost_per_verified_ai_usd
+      )
+    WHEN c.calibrated_pass_rate <= 0.0 OR c.production_rules_pass_traces = 0 THEN CAST(NULL AS FLOAT64)
+    ELSE SAFE_DIVIDE(c.ai_spend_usd, c.production_rules_pass_traces * c.calibrated_pass_rate)
+  END AS ai_cost_per_verified_outcome_usd,
+  CASE
+    WHEN c.calibrated_pass_rate IS NULL THEN 'UNCALIBRATED'
+    WHEN c.outcome_total_count > 0 AND c.outcome_verified_count IS NULL THEN 'UNCALIBRATED'
+    WHEN c.outcome_total_count > 0 AND c.outcome_verified_count = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN c.outcome_total_count > 0 AND c.outcome_verified_count > 0
+      AND c.unpriced_spans = 0 AND c.outcome_cost_per_verified_usd IS NOT NULL THEN 'VALID'
+    WHEN c.outcome_total_count = 0
+      AND (c.calibrated_pass_rate <= 0.0 OR c.production_rules_pass_traces = 0) THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN c.outcome_total_count = 0 AND c.unpriced_spans = 0 THEN 'VALID'
+    ELSE 'UNCALIBRATED'
+  END AS cpvo_status,
   c.outcome_total_count,
   c.outcome_verified_count,
   c.outcome_cost_per_verified_ai_usd,

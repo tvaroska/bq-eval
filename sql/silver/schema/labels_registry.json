@@ -47,6 +47,8 @@
     {"key": "adk_event_id", "source_attribute": "gcp.vertex.agent.event_id", "value_type": "STRING", "open_safe": true, "objects": ["spans", "model_calls", "tool_calls", "tool_calls_open"]},
     {"key": "telemetry_sdk_name", "source_attribute": "telemetry.sdk.name", "value_type": "STRING", "open_safe": true, "objects": ["spans", "traces", "traces_open", "trace_payloads"]},
     {"key": "telemetry_sdk_version", "source_attribute": "telemetry.sdk.version", "value_type": "STRING", "open_safe": true, "objects": ["spans", "traces", "traces_open", "trace_payloads"]},
+    {"key": "context_layer_sha256", "source_attribute": "bq_eval.context_layer_sha256", "value_type": "STRING", "open_safe": true, "objects": ["spans", "traces", "traces_open", "trace_payloads"]},
+    {"key": "ontology_version", "source_attribute": "bq_eval.ontology_version", "value_type": "STRING", "open_safe": true, "objects": ["spans", "traces", "traces_open", "trace_payloads"]},
     {"key": "request_type_header", "source_attribute": "request_type_header", "value_type": "STRING", "open_safe": true, "objects": ["requests"]}
   ]
 }

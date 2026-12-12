@@ -127,6 +127,10 @@ def mapping_to_summary(row: Mapping[str, object]) -> SQLTraceEvalSummary:
             "cost_per_verified_outcome_usd": _optional_float(
                 row.get("cost_per_verified_outcome_usd")
             ),
+            "ai_cost_per_verified_outcome_usd": _optional_float(
+                row.get("ai_cost_per_verified_outcome_usd")
+            ),
+            "cpvo_status": str(row["cpvo_status"]) if row.get("cpvo_status") else None,
             "outcome_total_count": parse_required_int(row.get("outcome_total_count"), 0),
             # A NULL count means "judge not calibrated" and must not turn into 0; a row that
             # lacks the column altogether has no outcome figures.

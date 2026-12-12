@@ -146,6 +146,7 @@ def render_gcs_bridge_transfer_sql(
     hub_preamble = [
         sections.declarations,
         "DECLARE v_expected_sha STRING;",
+        "DECLARE v_manifest_rows INT64 DEFAULT 0;",
         *(f"DECLARE v_cnt_{tname} INT64 DEFAULT 0;" for tname in TRANSFERRED_HANDOFF_TABLES),
         sections.watermark_lookup,
         f"LOAD DATA OVERWRITE {stage_manifest} (\n"
@@ -158,6 +159,11 @@ def render_gcs_bridge_transfer_sql(
         f"  format = 'PARQUET',\n"
         f"  uris = ['{batch_prefix}/_manifest/*.parquet']\n"
         f");",
+        f"SET v_manifest_rows = (SELECT COUNT(*) FROM {stage_manifest});",  # noqa: S608
+        f"IF v_manifest_rows != 1 THEN\n"
+        f"  DROP TABLE IF EXISTS {stage_manifest};\n"
+        f"  RAISE USING MESSAGE = 'Mode-3 GCS bridge transfer refused: expected exactly 1 manifest row';\n"
+        f"END IF;",
         f"SET v_expected_sha = (SELECT manifest_sha256 FROM {stage_manifest} LIMIT 1);",  # noqa: S608
         *(
             f"SET v_cnt_{tname} = (SELECT {_GCS_BRIDGE_COUNT_COLS[tname]} FROM {stage_manifest} LIMIT 1);"  # noqa: S608
@@ -188,7 +194,7 @@ def render_gcs_bridge_transfer_sql(
             f"END IF;"
         )
     verify_manifest_guard = (
-        f"IF {sections.manifest_sha256_expr} != v_expected_sha THEN\n"
+        f"IF v_expected_sha IS NULL OR {sections.manifest_sha256_expr} IS DISTINCT FROM v_expected_sha THEN\n"
         f"  RAISE USING MESSAGE = 'Mode-3 GCS bridge transfer refused: loaded row manifest mismatch';\n"
         f"END IF;"
     )
@@ -202,10 +208,12 @@ def render_gcs_bridge_transfer_sql(
     return region_sql, hub_sql
 
 
-def execute_bigquery_handoff_transfer(
+def execute_bigquery_handoff_transfer(  # noqa: PLR0913
     spec: HandoffTransferSpec,
     *,
     sql_dir: Path | None = None,
+    location: str | None = None,
+    source_location: str | None = None,
     source_runner: QueryRunner | None = None,
     hub_runner: QueryRunner | None = None,
 ) -> HandoffTransferReceipt:
@@ -214,11 +222,13 @@ def execute_bigquery_handoff_transfer(
     if norm.transport == "offline":
         raise ValueError("Use transfer_region_to_hub_offline for transport='offline'.")
     eff_hub = hub_runner or bq_cli_query_runner(
-        norm.hub_project, labels={"step": "handoff-transfer"}
+        norm.hub_project, location=location, labels={"step": "handoff-transfer"}
     )
     if norm.transport == "gcs_bridge":
         eff_src = source_runner or bq_cli_query_runner(
-            norm.source_project, labels={"step": "handoff-export"}
+            norm.source_project,
+            location=source_location or location,
+            labels={"step": "handoff-export"},
         )
         wm_sql = (
             "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', MAX(watermark_to_time), 'UTC') "  # noqa: S608
