@@ -50,6 +50,7 @@ class MultiRubricJudgeConfig:
     judge_model_snapshot_id: str | None = None
     rubric_version: str = "1.0"
     include_healthy_slow_in_tail: bool = True
+    dedup_equivalence_clusters: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class ValidatedJudgeSqlArgs:
     selected_model: str
     remote_model: str
     snapshot_id_expr: str
+    dedup_equivalence_clusters: bool = False
 
 
 def escape_sql_xml_expr(column_expr: str) -> str:
@@ -295,6 +297,7 @@ def validate_common_judge_args(config: MultiRubricJudgeConfig) -> ValidatedJudge
         selected_model=selected_model,
         remote_model=remote_model,
         snapshot_id_expr=snapshot_id_expr,
+        dedup_equivalence_clusters=config.dedup_equivalence_clusters,
     )
 
 
@@ -369,6 +372,13 @@ def build_candidate_traces_with_sql(
         common.valid_project, common.valid_ref, common.selected_model
     )
     zdr_cte = _build_zdr_scoped_traces_cte(common.valid_project, common.valid_dataset)
+    cluster_join = (
+        f"\n  INNER JOIN `{common.valid_project}.{common.valid_dataset}.v_step2_trace_equivalence_clusters` AS eq\n"
+        "    ON t.trace_id = eq.trace_id\n"
+        "    AND eq.is_cluster_representative = TRUE"
+        if common.dedup_equivalence_clusters
+        else ""
+    )
     return f"""WITH {rules_cte},
 {zdr_cte},
 silver_payloads AS (
@@ -435,7 +445,7 @@ candidate_traces AS (
     ) AS prompt
   FROM zdr_scoped_traces AS t
   INNER JOIN deduped_payloads AS p
-    ON t.trace_id = p.trace_id
+    ON t.trace_id = p.trace_id{cluster_join}
 {where_clause}
 )"""  # noqa: S608
 

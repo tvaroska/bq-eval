@@ -14,6 +14,7 @@ from bq_eval.core.contract.results import (
     SQLTraceEvalSummary,
 )
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS
+from bq_eval.core.engine.calibration import agreement_at_k, threshold_corridor
 from bq_eval.core.engine.ports import SummaryKey, TraceEvalOptions
 from bq_eval.core.engine.summary_rows import mapping_to_summary
 from bq_eval.runner.contract.spec import RunnerConfig
@@ -579,16 +580,65 @@ def evaluate_step1_traces(
         return {str(r["trace_id"]): dict(r) for r in rows}
 
 
-def run_ci_only_eval(
+def _summarize_agreement_at_k(
+    judge_verdict_samples: Mapping[str, Sequence[int | str | float]],
+) -> dict[str, object]:
+    per_item = {
+        str(item_id): agreement_at_k(samples) for item_id, samples in judge_verdict_samples.items()
+    }
+    vals = list(per_item.values())
+    return {
+        "per_item": per_item,
+        "min": min(vals) if vals else None,
+        "mean": (sum(vals) / len(vals)) if vals else None,
+    }
+
+
+def _evaluate_ci_only_corridor(
+    export_rows: Sequence[Mapping[str, object]],
+    *,
+    min_mean: float,
+    max_std: float | None,
+    min_p05: float | None,
+) -> dict[str, object]:
+    scores: list[float] = []
+    for row in export_rows:
+        raw_score = row.get("ci_only_pareto_score")
+        if raw_score is None:
+            raise ValueError(
+                "Cannot evaluate CI_ONLY threshold_corridor when a candidate has NULL ci_only_pareto_score."
+            )
+        scores.append(float(str(raw_score)))
+    return threshold_corridor(
+        scores,
+        min_mean=min_mean,
+        max_std=max_std,
+        min_p05=min_p05,
+    ).model_dump()
+
+
+def run_ci_only_eval(  # noqa: PLR0913
     spans: Sequence[OTelGenAISpanRecord],
     *,
     max_seconds: float = 5.0,
+    include_equivalence_clusters: bool = False,
+    corridor_min_mean: float | None = None,
+    corridor_max_std: float | None = None,
+    corridor_min_p05: float | None = None,
+    judge_verdict_samples: Mapping[str, Sequence[int | str | float]] | None = None,
 ) -> dict[str, object]:
     """Execute `< 5s` CPU `CI_ONLY` deterministic Rule-0 + Optimizer Gold export offline (`UC5`, `UC7`)."""
     t0 = time.perf_counter()
     c0 = time.process_time()
     if not spans:
-        return {
+        if corridor_min_mean is not None:
+            _evaluate_ci_only_corridor(
+                (),
+                min_mean=corridor_min_mean,
+                max_std=corridor_max_std,
+                min_p05=corridor_min_p05,
+            )
+        empty_out: dict[str, object] = {
             "calibration_mode": "CI_ONLY",
             "total_traces": 0,
             "candidates": [],
@@ -596,6 +646,15 @@ def run_ci_only_eval(
             "cpu_sec": 0.0,
             "elapsed_sec": 0.0,
         }
+        if include_equivalence_clusters:
+            empty_out["equivalence_clusters"] = {
+                "cluster_count": 0,
+                "representative_trace_ids": [],
+                "rows": [],
+            }
+        if judge_verdict_samples is not None:
+            empty_out["agreement_at_k"] = _summarize_agreement_at_k(judge_verdict_samples)
+        return empty_out
     max_end = max(s.end_time.astimezone(UTC) for s in spans)
     now_dt = max_end + timedelta(minutes=10)
     cfg = RunnerConfig(
@@ -617,6 +676,17 @@ def run_ci_only_eval(
             }
             for r in runner.query("SELECT * FROM `agent_eval.v_optimizer_gold_export`").rows
         ]
+        cluster_rows = (
+            [
+                dict(r)
+                for r in runner.query(
+                    "SELECT * FROM `agent_eval.v_step2_trace_equivalence_clusters` "
+                    "ORDER BY equivalence_cluster_id, cluster_rank"
+                ).rows
+            ]
+            if include_equivalence_clusters
+            else None
+        )
     elapsed = time.perf_counter() - t0
     cpu_sec = time.process_time() - c0
     if cpu_sec >= max_seconds:
@@ -624,7 +694,7 @@ def run_ci_only_eval(
             f"CI_ONLY runner exceeded {max_seconds:.1f}s CPU ceiling "
             f"({cpu_sec:.3f}s CPU / {elapsed:.3f}s wall, cache_mode={cache_mode})"
         )
-    return {
+    result: dict[str, object] = {
         "calibration_mode": "CI_ONLY",
         "total_traces": len({s.trace_id for s in spans}),
         "candidates": export_rows,
@@ -632,3 +702,22 @@ def run_ci_only_eval(
         "cpu_sec": round(cpu_sec, 4),
         "elapsed_sec": round(elapsed, 4),
     }
+    if cluster_rows is not None:
+        rep_ids = [
+            str(r["trace_id"]) for r in cluster_rows if bool(r.get("is_cluster_representative"))
+        ]
+        result["equivalence_clusters"] = {
+            "cluster_count": len({str(r["equivalence_cluster_id"]) for r in cluster_rows}),
+            "representative_trace_ids": rep_ids,
+            "rows": cluster_rows,
+        }
+    if corridor_min_mean is not None:
+        result["threshold_corridor"] = _evaluate_ci_only_corridor(
+            export_rows,
+            min_mean=corridor_min_mean,
+            max_std=corridor_max_std,
+            min_p05=corridor_min_p05,
+        )
+    if judge_verdict_samples is not None:
+        result["agreement_at_k"] = _summarize_agreement_at_k(judge_verdict_samples)
+    return result

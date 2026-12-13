@@ -15,6 +15,15 @@ CalibrationStatus = Literal[
     "STALE_CALIBRATION",
     "MISSING_SESSION_CONTEXT",
 ]
+ArmCpvoStatus = Literal["VALID", "ZERO_VERIFIED_OUTCOMES", "UNCALIBRATED", "UNPRICED"]
+PairedCpvoStatus = Literal[
+    "VALID",
+    "ZERO_VERIFIED_OUTCOMES",
+    "REGRESSION_TO_ZERO_VERIFIED_OUTCOMES",
+    "RECOVERED_FROM_ZERO_VERIFIED_OUTCOMES",
+    "UNCALIBRATED",
+    "UNPRICED",
+]
 RiskTier = Literal["RL-1", "RL-2", "RL-3", "RL-3a", "RL-3b", "RL-4", "RL-5"]
 
 _CANONICAL_RISK_TIERS: dict[str, RiskTier] = {
@@ -107,6 +116,95 @@ class CalibrationResult(BaseModel):
     passes_irr_gate: bool
     confusion_matrix: ConfusionMatrix
     rogan_gladen: RoganGladenResult | None = None
+
+
+class CorridorCheckResult(BaseModel):
+    """Evaluation result for stochastic metric corridors across N trials."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    n_trials: int = Field(..., gt=0)
+    sample_mean: FiniteFloat
+    sample_std: NonNegFloat
+    p05: FiniteFloat
+    p95: FiniteFloat
+    passes: bool
+    failures: list[str] = Field(default_factory=list)
+
+
+class PairedPolicyGateSummary(BaseModel):
+    """Paired A/B policy NFR and calibrated CPVO gate separating `UNCALIBRATED` (`NULL`) from `ZERO_VERIFIED_OUTCOMES` (`0`)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_region: str = "local"
+    apphub_application_id: str
+    rubric_id: str
+    baseline_run_id: str
+    candidate_run_id: str
+    paired_traces: int = Field(..., ge=0)
+    baseline_total_traces: int = Field(..., ge=0)
+    missing_or_unscored_candidates: int = Field(..., ge=0)
+    baseline_passing_traces: int = Field(..., ge=0)
+    unamended_negative_flips: int = Field(..., ge=0)
+    unamended_nfr: UnitFloat | None = None
+    passes_nfr_gate: bool
+    calibration_status: CalibrationStatus
+    baseline_verified_outcomes: int | None = Field(default=None, ge=0)
+    candidate_verified_outcomes: int | None = Field(default=None, ge=0)
+    baseline_cpvo_usd: NonNegFloat | None = None
+    candidate_cpvo_usd: NonNegFloat | None = None
+    cpvo_delta_usd: FiniteFloat | None = None
+    baseline_cpvo_status: ArmCpvoStatus
+    candidate_cpvo_status: ArmCpvoStatus
+    paired_cpvo_status: PairedCpvoStatus
+
+    @model_validator(mode="after")
+    def _validate_paired_cpvo_invariants(self) -> PairedPolicyGateSummary:
+        if self.calibration_status != "CALIBRATED":
+            if (
+                self.baseline_verified_outcomes is not None
+                or self.candidate_verified_outcomes is not None
+                or self.baseline_cpvo_usd is not None
+                or self.candidate_cpvo_usd is not None
+                or self.cpvo_delta_usd is not None
+                or self.baseline_cpvo_status != "UNCALIBRATED"
+                or self.candidate_cpvo_status != "UNCALIBRATED"
+                or self.paired_cpvo_status != "UNCALIBRATED"
+            ):
+                raise ValueError(
+                    "Non-CALIBRATED paired gate requires NULL verified counts/CPVO and UNCALIBRATED statuses."
+                )
+            return self
+        if self.paired_cpvo_status == "REGRESSION_TO_ZERO_VERIFIED_OUTCOMES" and (
+            self.baseline_verified_outcomes is None
+            or self.baseline_verified_outcomes <= 0
+            or self.candidate_verified_outcomes != 0
+            or self.candidate_cpvo_status != "ZERO_VERIFIED_OUTCOMES"
+            or self.candidate_cpvo_usd is not None
+            or self.cpvo_delta_usd is not None
+        ):
+            raise ValueError(
+                "REGRESSION_TO_ZERO_VERIFIED_OUTCOMES requires baseline_verified_outcomes > 0, "
+                "candidate_verified_outcomes == 0, and NULL candidate_cpvo_usd / cpvo_delta_usd."
+            )
+        if self.paired_cpvo_status == "ZERO_VERIFIED_OUTCOMES" and (
+            self.baseline_verified_outcomes != 0
+            or self.candidate_verified_outcomes != 0
+            or self.cpvo_delta_usd is not None
+        ):
+            raise ValueError(
+                "ZERO_VERIFIED_OUTCOMES requires both verified counts == 0 and NULL cpvo_delta_usd."
+            )
+        if self.paired_cpvo_status == "VALID" and (
+            self.baseline_cpvo_usd is None
+            or self.candidate_cpvo_usd is None
+            or self.cpvo_delta_usd is None
+        ):
+            raise ValueError(
+                "VALID paired_cpvo_status requires non-null baseline/candidate CPVO and delta."
+            )
+        return self
 
 
 class SQLTraceEvalSummary(BaseModel):

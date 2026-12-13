@@ -65,3 +65,180 @@ GROUP BY
   e.rubric_id,
   e.judge_model,
   e.sampling_stratum;
+
+-- Paired policy NFR and CPVO gate: joins `${STEP3_CALIBRATION_STATUS_RELATION}` so calibrated
+-- `ZERO_VERIFIED_OUTCOMES` (`0`) regressions stay distinct from `UNCALIBRATED` (`NULL`).
+CREATE OR REPLACE VIEW `agent_eval.v_step3_policy_nfr_gate` AS
+WITH cal_status AS (
+  SELECT
+    source_region,
+    apphub_application_id,
+    rubric_id,
+    calibration_status,
+    (calibration_status = 'CALIBRATED') AS is_calibrated
+  FROM `${STEP3_CALIBRATION_STATUS_RELATION}`
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY source_region, apphub_application_id, rubric_id
+    ORDER BY IF(calibration_status = 'CALIBRATED', 1, 0) ASC, calibration_status ASC
+  ) = 1
+),
+paired_agg AS (
+  SELECT
+    p.source_region,
+    p.apphub_application_id,
+    p.rubric_id,
+    p.baseline_run_id,
+    p.candidate_run_id,
+    COALESCE(MAX(cs.calibration_status), 'UNCALIBRATED') AS calibration_status,
+    COALESCE(LOGICAL_AND(COALESCE(cs.is_calibrated, FALSE)), FALSE) AS is_calibrated,
+    COUNTIF(NOT p.candidate_missing_or_unscored) AS paired_traces,
+    COUNT(*) AS baseline_total_traces,
+    COUNTIF(p.candidate_missing_or_unscored) AS missing_or_unscored_candidates,
+    COUNTIF(p.baseline_pass) AS baseline_passing_traces,
+    COUNTIF(COALESCE(p.baseline_rule0_pass, FALSE) AND p.baseline_pass) AS raw_baseline_verified_outcomes,
+    COUNTIF(
+      NOT p.candidate_missing_or_unscored
+      AND COALESCE(p.candidate_rule0_pass, FALSE)
+      AND COALESCE(p.candidate_pass, FALSE)
+    ) AS raw_candidate_verified_outcomes,
+    COUNTIF(p.is_negative_flip) AS total_negative_flips,
+    COUNTIF(p.is_unamended_negative_flip) AS unamended_negative_flips,
+    COUNTIF(p.is_negative_flip AND p.is_clause_amended) AS amended_clause_flips,
+    COUNTIF(p.is_positive_flip) AS positive_flips,
+    -- Fail closed when zero baseline-passing unamended pairs exist: NULL NFR and FALSE gate (`specs/open-defects.md`).
+    SAFE_DIVIDE(
+      COUNTIF(p.is_unamended_negative_flip),
+      NULLIF(COUNTIF(p.baseline_pass AND NOT p.is_clause_amended AND NOT p.candidate_missing_or_unscored), 0)
+    ) AS unamended_nfr,
+    (
+      COUNTIF(NOT p.candidate_missing_or_unscored) > 0
+      AND COUNTIF(p.baseline_pass) > 0
+      AND COUNTIF(p.baseline_pass AND NOT p.is_clause_amended AND NOT p.candidate_missing_or_unscored) > 0
+      AND COUNTIF(p.is_unamended_negative_flip) = 0
+      AND COUNTIF(p.candidate_missing_or_unscored) = 0
+    ) AS passes_nfr_gate,
+    SUM(p.agent_input_tokens) AS agent_input_tokens,
+    SUM(p.agent_output_tokens) AS agent_output_tokens,
+    SUM(p.agent_thinking_tokens) AS agent_thinking_tokens,
+    SUM(p.agent_total_tokens) AS agent_total_tokens,
+    COUNTIF(p.candidate_has_waterfall) AS candidate_waterfall_traces,
+    IF(
+      COUNTIF(p.candidate_has_waterfall) = 0 OR COUNTIF(p.candidate_has_waterfall AND p.span_cost_usd IS NULL) > 0,
+      CAST(NULL AS FLOAT64),
+      SUM(COALESCE(p.span_cost_usd, 0.0))
+    ) AS span_cost_usd,
+    SUM(p.repeated_tool_call_count) AS repeated_tool_call_count,
+    SUM(p.caller_retry_count) AS caller_retry_count,
+    COUNTIF(p.hit_long_context_cliff) AS long_context_cliff_traces,
+    LOGICAL_OR(p.hit_long_context_cliff) AS hit_long_context_cliff,
+    SUM(p.baseline_agent_total_tokens) AS baseline_agent_total_tokens,
+    COUNTIF(p.baseline_has_waterfall) AS baseline_waterfall_traces,
+    IF(
+      COUNTIF(p.baseline_has_waterfall) = 0 OR COUNTIF(p.baseline_has_waterfall AND p.baseline_span_cost_usd IS NULL) > 0,
+      CAST(NULL AS FLOAT64),
+      SUM(COALESCE(p.baseline_span_cost_usd, 0.0))
+    ) AS baseline_span_cost_usd,
+    SUM(p.baseline_repeated_tool_call_count) AS baseline_repeated_tool_call_count,
+    SUM(p.baseline_caller_retry_count) AS baseline_caller_retry_count,
+    COUNTIF(p.baseline_hit_long_context_cliff) AS baseline_long_context_cliff_traces
+  FROM `agent_eval.v_step3_paired_run_comparison` AS p
+  LEFT JOIN cal_status AS cs
+    ON p.source_region = cs.source_region
+    AND p.apphub_application_id = cs.apphub_application_id
+    AND p.rubric_id = cs.rubric_id
+  GROUP BY
+    p.source_region,
+    p.apphub_application_id,
+    p.rubric_id,
+    p.baseline_run_id,
+    p.candidate_run_id
+),
+with_cpvo AS (
+  SELECT
+    a.*,
+    IF(a.is_calibrated, a.raw_baseline_verified_outcomes, CAST(NULL AS INT64)) AS baseline_verified_outcomes,
+    IF(
+      a.is_calibrated AND a.missing_or_unscored_candidates = 0,
+      a.raw_candidate_verified_outcomes,
+      CAST(NULL AS INT64)
+    ) AS candidate_verified_outcomes,
+    IF(
+      a.is_calibrated
+        AND a.baseline_waterfall_traces = a.baseline_total_traces
+        AND a.baseline_span_cost_usd IS NOT NULL
+        AND a.raw_baseline_verified_outcomes > 0,
+      SAFE_DIVIDE(a.baseline_span_cost_usd, a.raw_baseline_verified_outcomes),
+      CAST(NULL AS FLOAT64)
+    ) AS baseline_cpvo_usd,
+    IF(
+      a.is_calibrated
+        AND a.missing_or_unscored_candidates = 0
+        AND a.candidate_waterfall_traces = a.paired_traces
+        AND a.span_cost_usd IS NOT NULL
+        AND a.raw_candidate_verified_outcomes > 0,
+      SAFE_DIVIDE(a.span_cost_usd, a.raw_candidate_verified_outcomes),
+      CAST(NULL AS FLOAT64)
+    ) AS candidate_cpvo_usd
+  FROM paired_agg AS a
+)
+SELECT
+  source_region,
+  apphub_application_id,
+  rubric_id,
+  baseline_run_id,
+  candidate_run_id,
+  paired_traces,
+  baseline_total_traces,
+  missing_or_unscored_candidates,
+  baseline_passing_traces,
+  total_negative_flips,
+  unamended_negative_flips,
+  amended_clause_flips,
+  positive_flips,
+  unamended_nfr,
+  passes_nfr_gate,
+  agent_input_tokens,
+  agent_output_tokens,
+  agent_thinking_tokens,
+  agent_total_tokens,
+  span_cost_usd,
+  repeated_tool_call_count,
+  caller_retry_count,
+  long_context_cliff_traces,
+  hit_long_context_cliff,
+  baseline_agent_total_tokens,
+  baseline_span_cost_usd,
+  baseline_repeated_tool_call_count,
+  baseline_caller_retry_count,
+  baseline_long_context_cliff_traces,
+  calibration_status,
+  baseline_verified_outcomes,
+  candidate_verified_outcomes,
+  baseline_cpvo_usd,
+  candidate_cpvo_usd,
+  IF(
+    baseline_cpvo_usd IS NOT NULL AND candidate_cpvo_usd IS NOT NULL,
+    candidate_cpvo_usd - baseline_cpvo_usd,
+    CAST(NULL AS FLOAT64)
+  ) AS cpvo_delta_usd,
+  CASE
+    WHEN NOT is_calibrated THEN 'UNCALIBRATED'
+    WHEN baseline_verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN baseline_cpvo_usd IS NOT NULL THEN 'VALID'
+    ELSE 'UNPRICED'
+  END AS baseline_cpvo_status,
+  CASE
+    WHEN NOT is_calibrated OR missing_or_unscored_candidates > 0 THEN 'UNCALIBRATED'
+    WHEN candidate_verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN candidate_cpvo_usd IS NOT NULL THEN 'VALID'
+    ELSE 'UNPRICED'
+  END AS candidate_cpvo_status,
+  CASE
+    WHEN NOT is_calibrated OR missing_or_unscored_candidates > 0 THEN 'UNCALIBRATED'
+    WHEN baseline_verified_outcomes > 0 AND candidate_verified_outcomes = 0 THEN 'REGRESSION_TO_ZERO_VERIFIED_OUTCOMES'
+    WHEN baseline_verified_outcomes = 0 AND candidate_verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
+    WHEN baseline_verified_outcomes = 0 AND candidate_verified_outcomes > 0 THEN 'RECOVERED_FROM_ZERO_VERIFIED_OUTCOMES'
+    WHEN baseline_cpvo_usd IS NOT NULL AND candidate_cpvo_usd IS NOT NULL THEN 'VALID'
+    ELSE 'UNPRICED'
+  END AS paired_cpvo_status
+FROM with_cpvo;

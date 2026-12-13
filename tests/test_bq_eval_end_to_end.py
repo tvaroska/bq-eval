@@ -109,6 +109,7 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_trace_sql_evaluation",
         "agent_eval.v_step1_trace_eval",
         "agent_eval.v_eval_agent_turns",
+        "agent_eval.v_step2_trace_equivalence_clusters",
         "agent_eval.v_gold_worm_snapshot_candidates",
         "agent_eval.v_optimizer_gold_export",
         "agent_eval.v_pass_hat_k",

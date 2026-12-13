@@ -41,3 +41,145 @@ WHERE t.content_missing_call_count = 0
   AND COALESCE(p.turn_context_read_whole, TRUE)
   AND COALESCE(p.turn_output_read_whole, TRUE)
   AND COALESCE(p.step_outputs_read_whole, TRUE);
+
+-- Zero-token deterministic equivalence clustering over ordered first-2-step tool routes and evidence digests.
+-- Runs in `ci_only`, `regional-eval`, and `gold` modes so sweeps and Step-2 judges can pick 1 representative per cluster.
+CREATE OR REPLACE VIEW `agent_eval.v_step2_trace_equivalence_clusters` AS
+WITH ordered_tools AS (
+  SELECT
+    trace_id,
+    ROW_NUMBER() OVER (
+      PARTITION BY trace_id
+      ORDER BY start_time ASC, span_id ASC
+    ) AS step_idx,
+    CONCAT(
+      COALESCE(NULLIF(TRIM(tool_name), ''), NULLIF(TRIM(operation_name), ''), 'unknown_tool'),
+      ':',
+      COALESCE(NULLIF(TRIM(span_status), ''), 'UNSET')
+    ) AS tool_step_sig,
+    CONCAT(
+      COALESCE(NULLIF(TRIM(tool_name), ''), NULLIF(TRIM(operation_name), ''), 'unknown_tool'),
+      '|',
+      COALESCE(NULLIF(TRIM(data_source_id), ''), ''),
+      '|',
+      COALESCE(NULLIF(TRIM(corpus_digest), ''), ''),
+      '|',
+      COALESCE(NULLIF(TRIM(args_sha256), ''), ''),
+      '|',
+      COALESCE(NULLIF(TRIM(memory_sha256), ''), ''),
+      '|',
+      IF(results IS NOT NULL AND TRIM(results) != '', TO_HEX(SHA256(TRIM(results))), '')
+    ) AS tool_evidence_sig
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.tool_calls`(
+    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
+    CURRENT_TIMESTAMP()
+  )
+),
+tool_route_agg AS (
+  SELECT
+    trace_id,
+    COUNT(*) AS tool_step_count,
+    STRING_AGG(
+      IF(step_idx <= 2, tool_step_sig, NULL),
+      ' -> '
+      ORDER BY step_idx ASC
+    ) AS first_2_tool_route,
+    STRING_AGG(
+      tool_evidence_sig,
+      '\n'
+      ORDER BY step_idx ASC
+    ) AS tool_evidence_concat
+  FROM ordered_tools
+  GROUP BY trace_id
+),
+payload_evidence AS (
+  SELECT
+    trace_id,
+    IF(
+      NULLIF(TRIM(COALESCE(NULLIF(TO_JSON_STRING(media_uris), 'null'), '')), '') IS NOT NULL,
+      TO_HEX(SHA256(TRIM(TO_JSON_STRING(media_uris)))),
+      ''
+    ) AS media_uris_sha256
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.trace_payloads`(
+    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR),
+    CURRENT_TIMESTAMP()
+  )
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY trace_id
+    ORDER BY
+      LENGTH(COALESCE(NULLIF(TO_JSON_STRING(media_uris), 'null'), '')) DESC,
+      COALESCE(NULLIF(TO_JSON_STRING(media_uris), 'null'), '') DESC
+  ) = 1
+),
+trace_digests AS (
+  SELECT
+    t.trace_id,
+    t.outcome_id,
+    t.apphub_application_id,
+    COALESCE(t.eval_run_id, 'default_run') AS eval_run_id,
+    COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id) AS candidate_id,
+    t.case_id,
+    t.business_unit,
+    t.trace_start_time,
+    t.rule0_pass,
+    t.tail_class,
+    COALESCE(tra.tool_step_count, 0) AS tool_step_count,
+    COALESCE(tra.first_2_tool_route, 'NO_TOOLS') AS first_2_tool_route,
+    TO_HEX(SHA256(COALESCE(tra.first_2_tool_route, 'NO_TOOLS'))) AS tool_route_digest,
+    TO_HEX(SHA256(CONCAT(
+      COALESCE(NULLIF(TRIM(t.context_layer_sha256), ''), ''), '|',
+      COALESCE(tra.tool_evidence_concat, ''), '|',
+      COALESCE(pe.media_uris_sha256, '')
+    ))) AS evidence_digest
+  FROM `agent_eval.v_trace_sql_evaluation` AS t
+  LEFT JOIN tool_route_agg AS tra
+    ON t.trace_id = tra.trace_id
+  LEFT JOIN payload_evidence AS pe
+    ON t.trace_id = pe.trace_id
+),
+clustered AS (
+  SELECT
+    d.*,
+    TO_HEX(SHA256(CONCAT(
+      d.apphub_application_id, '|',
+      d.eval_run_id, '|',
+      d.candidate_id, '|',
+      COALESCE(d.case_id, ''), '|',
+      IF(d.rule0_pass, '1', '0'), '|',
+      d.tool_route_digest, '|',
+      d.evidence_digest
+    ))) AS equivalence_cluster_id
+  FROM trace_digests AS d
+)
+SELECT
+  c.trace_id,
+  c.outcome_id,
+  c.apphub_application_id,
+  c.eval_run_id,
+  c.candidate_id,
+  c.case_id,
+  c.business_unit,
+  c.trace_start_time,
+  c.rule0_pass,
+  c.tail_class,
+  c.tool_step_count,
+  c.first_2_tool_route,
+  c.tool_route_digest,
+  c.evidence_digest,
+  c.equivalence_cluster_id,
+  COUNT(*) OVER (PARTITION BY c.equivalence_cluster_id) AS cluster_size,
+  ROW_NUMBER() OVER (
+    PARTITION BY c.equivalence_cluster_id
+    ORDER BY c.trace_start_time ASC, c.trace_id ASC
+  ) AS cluster_rank,
+  (
+    ROW_NUMBER() OVER (
+      PARTITION BY c.equivalence_cluster_id
+      ORDER BY c.trace_start_time ASC, c.trace_id ASC
+    ) = 1
+  ) AS is_cluster_representative,
+  FIRST_VALUE(c.trace_id) OVER (
+    PARTITION BY c.equivalence_cluster_id
+    ORDER BY c.trace_start_time ASC, c.trace_id ASC
+  ) AS representative_trace_id
+FROM clustered AS c;

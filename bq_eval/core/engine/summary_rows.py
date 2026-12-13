@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 
-from bq_eval.core.contract.results import SQLTraceEvalSummary
+from bq_eval.core.contract.results import PairedPolicyGateSummary, SQLTraceEvalSummary
 
 _ALLOWED_CALIBRATION_STATUSES: frozenset[str] = frozenset(
     {
@@ -145,5 +145,40 @@ def mapping_to_summary(row: Mapping[str, object]) -> SQLTraceEvalSummary:
             "outcome_cost_per_verified_usd": _optional_float(
                 row.get("outcome_cost_per_verified_usd")
             ),
+        }
+    )
+
+
+def mapping_to_paired_gate_summary(row: Mapping[str, object]) -> PairedPolicyGateSummary:
+    """Validate and convert a `v_step3_policy_nfr_gate` row into `PairedPolicyGateSummary`."""
+    status_raw = str(row.get("calibration_status") or "UNCALIBRATED")
+    if status_raw not in _ALLOWED_CALIBRATION_STATUSES:
+        raise ValueError(f"Invalid calibration_status {status_raw!r}")
+    passes_gate = _optional_bool(row.get("passes_nfr_gate"))
+    if passes_gate is None:
+        raise ValueError("Required boolean column 'passes_nfr_gate' is NULL or missing.")
+    return PairedPolicyGateSummary.model_validate(
+        {
+            "source_region": str(row.get("source_region") or "local"),
+            "apphub_application_id": str(row["apphub_application_id"]),
+            "rubric_id": str(row["rubric_id"]),
+            "baseline_run_id": str(row["baseline_run_id"]),
+            "candidate_run_id": str(row["candidate_run_id"]),
+            "paired_traces": _strict_int(row, "paired_traces"),
+            "baseline_total_traces": _strict_int(row, "baseline_total_traces"),
+            "missing_or_unscored_candidates": _strict_int(row, "missing_or_unscored_candidates"),
+            "baseline_passing_traces": _strict_int(row, "baseline_passing_traces"),
+            "unamended_negative_flips": _strict_int(row, "unamended_negative_flips"),
+            "unamended_nfr": _optional_float(row.get("unamended_nfr")),
+            "passes_nfr_gate": passes_gate,
+            "calibration_status": status_raw,
+            "baseline_verified_outcomes": _optional_int(row.get("baseline_verified_outcomes")),
+            "candidate_verified_outcomes": _optional_int(row.get("candidate_verified_outcomes")),
+            "baseline_cpvo_usd": _optional_float(row.get("baseline_cpvo_usd")),
+            "candidate_cpvo_usd": _optional_float(row.get("candidate_cpvo_usd")),
+            "cpvo_delta_usd": _optional_float(row.get("cpvo_delta_usd")),
+            "baseline_cpvo_status": str(row.get("baseline_cpvo_status") or "UNCALIBRATED"),
+            "candidate_cpvo_status": str(row.get("candidate_cpvo_status") or "UNCALIBRATED"),
+            "paired_cpvo_status": str(row.get("paired_cpvo_status") or "UNCALIBRATED"),
         }
     )

@@ -48,6 +48,7 @@ WITH normalized_results AS (
     e.experiment_id,
     e.variant_id,
     e.eval_split,
+    e.rule0_pass,
     e.ordinal_score,
     e.binary_pass,
     COALESCE(e.judge_status, 'SCORED') AS judge_status,
@@ -169,6 +170,8 @@ SELECT
   ) AS is_clause_amended,
   base.ordinal_score AS baseline_score,
   IF(COALESCE(cand.is_scored, FALSE), cand.ordinal_score, CAST(NULL AS INT64)) AS candidate_score,
+  base.rule0_pass AS baseline_rule0_pass,
+  cand.rule0_pass AS candidate_rule0_pass,
   base.binary_pass AS baseline_pass,
   IF(COALESCE(cand.is_scored, FALSE), cand.binary_pass, CAST(NULL AS BOOL)) AS candidate_pass,
   cand.judge_status AS candidate_judge_status,
@@ -228,60 +231,3 @@ LEFT JOIN waterfall_trace_agg AS cand_wf
 LEFT JOIN step3_trace_eval_agg AS cand_te
   ON cand_te.source_region = cand.source_region
   AND cand_te.trace_id = cand.trace_id;
-
-CREATE OR REPLACE VIEW `agent_eval.v_step3_policy_nfr_gate` AS
-SELECT
-  source_region,
-  apphub_application_id,
-  rubric_id,
-  baseline_run_id,
-  candidate_run_id,
-  COUNTIF(NOT candidate_missing_or_unscored) AS paired_traces,
-  COUNT(*) AS baseline_total_traces,
-  COUNTIF(candidate_missing_or_unscored) AS missing_or_unscored_candidates,
-  COUNTIF(baseline_pass) AS baseline_passing_traces,
-  COUNTIF(is_negative_flip) AS total_negative_flips,
-  COUNTIF(is_unamended_negative_flip) AS unamended_negative_flips,
-  COUNTIF(is_negative_flip AND is_clause_amended) AS amended_clause_flips,
-  COUNTIF(is_positive_flip) AS positive_flips,
-  -- Fail closed when zero baseline-passing unamended pairs exist: NULL NFR and FALSE gate (`specs/open-defects.md`).
-  SAFE_DIVIDE(
-    COUNTIF(is_unamended_negative_flip),
-    NULLIF(COUNTIF(baseline_pass AND NOT is_clause_amended AND NOT candidate_missing_or_unscored), 0)
-  ) AS unamended_nfr,
-  (
-    COUNTIF(NOT candidate_missing_or_unscored) > 0
-    AND COUNTIF(baseline_pass) > 0
-    AND COUNTIF(baseline_pass AND NOT is_clause_amended AND NOT candidate_missing_or_unscored) > 0
-    AND COUNTIF(is_unamended_negative_flip) = 0
-    AND COUNTIF(candidate_missing_or_unscored) = 0
-  ) AS passes_nfr_gate,
-  SUM(agent_input_tokens) AS agent_input_tokens,
-  SUM(agent_output_tokens) AS agent_output_tokens,
-  SUM(agent_thinking_tokens) AS agent_thinking_tokens,
-  SUM(agent_total_tokens) AS agent_total_tokens,
-  IF(
-    COUNTIF(candidate_has_waterfall) = 0 OR COUNTIF(candidate_has_waterfall AND span_cost_usd IS NULL) > 0,
-    CAST(NULL AS FLOAT64),
-    SUM(COALESCE(span_cost_usd, 0.0))
-  ) AS span_cost_usd,
-  SUM(repeated_tool_call_count) AS repeated_tool_call_count,
-  SUM(caller_retry_count) AS caller_retry_count,
-  COUNTIF(hit_long_context_cliff) AS long_context_cliff_traces,
-  LOGICAL_OR(hit_long_context_cliff) AS hit_long_context_cliff,
-  SUM(baseline_agent_total_tokens) AS baseline_agent_total_tokens,
-  IF(
-    COUNTIF(baseline_has_waterfall) = 0 OR COUNTIF(baseline_has_waterfall AND baseline_span_cost_usd IS NULL) > 0,
-    CAST(NULL AS FLOAT64),
-    SUM(COALESCE(baseline_span_cost_usd, 0.0))
-  ) AS baseline_span_cost_usd,
-  SUM(baseline_repeated_tool_call_count) AS baseline_repeated_tool_call_count,
-  SUM(baseline_caller_retry_count) AS baseline_caller_retry_count,
-  COUNTIF(baseline_hit_long_context_cliff) AS baseline_long_context_cliff_traces
-FROM `agent_eval.v_step3_paired_run_comparison`
-GROUP BY
-  source_region,
-  apphub_application_id,
-  rubric_id,
-  baseline_run_id,
-  candidate_run_id;

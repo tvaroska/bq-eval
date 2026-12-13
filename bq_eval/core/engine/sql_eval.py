@@ -67,6 +67,7 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
     judge_model_snapshot_id: str | None = None,
     rubric_version: str = "1.0",
     include_healthy_slow_in_tail: bool = True,
+    dedup_equivalence_clusters: bool = False,
 ) -> str:
     """Build deterministic Gold `AI.GENERATE_TABLE` SQL query over Silver `trace_payloads`."""
     common = validate_common_judge_args(
@@ -87,6 +88,7 @@ def build_ai_generate_table_judge_sql(  # noqa: PLR0913
             judge_model_snapshot_id=judge_model_snapshot_id,
             rubric_version=rubric_version,
             include_healthy_slow_in_tail=include_healthy_slow_in_tail,
+            dedup_equivalence_clusters=dedup_equivalence_clusters,
         )
     )
     rubric = CANONICAL_RUBRICS[rubric_id]

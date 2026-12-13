@@ -7,7 +7,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from bq_eval.core.contract.results import CalibrationResult, ConfusionMatrix, RoganGladenResult
+from bq_eval.core.contract.results import (
+    CalibrationResult,
+    ConfusionMatrix,
+    CorridorCheckResult,
+    RoganGladenResult,
+)
 
 MIN_CALIBRATED_JUDGED_SAMPLES: int = 10
 MIN_RL1_CALIBRATED_SAMPLES: int = 100
@@ -595,3 +600,88 @@ def build_calibration_result(  # noqa: PLR0913
         confusion_matrix=confusion,
         rogan_gladen=rg,
     )
+
+
+def agreement_at_k(verdicts_across_k_samples: Sequence[int | str | float]) -> float:
+    """Compute empirical modal unanimity `(modal_count / k) ** k` across `k` independent judge samples.
+
+    Returns `1.0` when all `k` sampled verdicts match identically, and shrinks exponentially
+    as the empirical modal class share falls below `1.0`.
+    """
+    n = len(verdicts_across_k_samples)
+    if n < 2:
+        raise ValueError("At least 2 samples are required to compute agreement_at_k.")
+    counts: dict[int | str | float, int] = {}
+    for verdict in verdicts_across_k_samples:
+        counts[verdict] = counts.get(verdict, 0) + 1
+    modal_count = max(counts.values())
+    if modal_count == n:
+        return 1.0
+    return float((modal_count / n) ** n)
+
+
+def _validate_corridor_inputs(
+    scores: Sequence[float],
+    min_mean: float,
+    max_std: float | None,
+    min_p05: float | None,
+) -> list[float]:
+    if not scores:
+        raise ValueError("scores cannot be empty.")
+    sorted_scores = sorted(float(s) for s in scores)
+    if not all(math.isfinite(s) for s in sorted_scores):
+        raise ValueError("scores must contain only finite numbers.")
+    if not math.isfinite(min_mean):
+        raise ValueError("min_mean must be finite.")
+    if max_std is not None and (not math.isfinite(max_std) or max_std < 0.0):
+        raise ValueError("max_std must be finite and non-negative.")
+    if min_p05 is not None and not math.isfinite(min_p05):
+        raise ValueError("min_p05 must be finite.")
+    return sorted_scores
+
+
+def _linear_percentile(sorted_scores: Sequence[float], p: float) -> float:
+    idx = p * (len(sorted_scores) - 1)
+    lo = math.floor(idx)
+    hi = math.ceil(idx)
+    if lo == hi:
+        return sorted_scores[lo]
+    weight = idx - lo
+    return sorted_scores[lo] * (1.0 - weight) + sorted_scores[hi] * weight
+
+
+def threshold_corridor(
+    scores: Sequence[float],
+    min_mean: float,
+    max_std: float | None = None,
+    min_p05: float | None = None,
+) -> CorridorCheckResult:
+    """Evaluate a distribution of stochastic trial scores against mean, std, and p05 corridors."""
+    sorted_scores = _validate_corridor_inputs(scores, min_mean, max_std, min_p05)
+    n = len(sorted_scores)
+    mean_val = sum(sorted_scores) / n
+    variance = sum((s - mean_val) ** 2 for s in sorted_scores) / (n - 1 if n > 1 else 1)
+    std_val = math.sqrt(variance)
+    p05_val = _linear_percentile(sorted_scores, 0.05)
+    p95_val = _linear_percentile(sorted_scores, 0.95)
+
+    failures: list[str] = []
+    if mean_val < min_mean:
+        failures.append(f"sample_mean ({mean_val:.4f}) < min_mean ({min_mean:.4f})")
+    if max_std is not None and std_val > max_std:
+        failures.append(f"sample_std ({std_val:.4f}) > max_std ({max_std:.4f})")
+    if min_p05 is not None and p05_val < min_p05:
+        failures.append(f"p05 ({p05_val:.4f}) < min_p05 ({min_p05:.4f})")
+
+    return CorridorCheckResult(
+        n_trials=n,
+        sample_mean=mean_val,
+        sample_std=std_val,
+        p05=p05_val,
+        p95=p95_val,
+        passes=(len(failures) == 0),
+        failures=failures,
+    )
+
+
+stochastic_threshold_corridor = threshold_corridor
