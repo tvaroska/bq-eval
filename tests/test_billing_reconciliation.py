@@ -562,3 +562,77 @@ def test_focus_billing_reconciliation_fail_closed_on_unpriced_model() -> None:
         assert app_row["effective_reconciliation_delta_pct"] is None
         assert reg_row["reconciliation_status"] == "UNPRICED_MODELED_SPEND"
         assert reg_row["modeled_three_pool_usd"] is None
+
+
+@pytest.mark.unit
+def test_focus_sync_cli_renders_sql_and_supports_dry_run_and_apply(
+    tmp_path: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`bq-eval focus-sync` wires `build_focus_billing_sync_sql` into CLI + --dry-run/--apply."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    from bq_eval.cli.app import build_parser, main
+    from bq_eval.cli.focus_cmd import run_focus_sync_command
+
+    assert isinstance(tmp_path, Path)
+    sql_out = tmp_path / "focus_sync.sql"
+    rc = main(
+        [
+            "focus-sync",
+            "--billing-project-id",
+            "finops-billing-01",
+            "--billing-dataset-id",
+            "gcp_billing_immutable",
+            "--billing-table-id",
+            "gcp_billing_export_focus_012345",
+            "--hub-project-id",
+            "eval-hub-prod",
+            "--lookback-days",
+            "7",
+            "--tags-format",
+            "json",
+            "--all-services",
+            "--sql-out",
+            str(sql_out),
+            "--format",
+            "json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "rendered"
+    assert payload["lookback_days"] == 7
+    assert payload["tags_format"] == "json"
+    assert payload["service_names"] == []
+    rendered_sql = sql_out.read_text(encoding="utf-8")
+    assert "MERGE INTO `eval-hub-prod.agent_eval.cloud_billing_focus_export`" in rendered_sql
+    assert "JSON_VALUE(src.Tags," in rendered_sql
+
+    seen_cmds: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    args = build_parser().parse_args(
+        [
+            "focus-sync",
+            "--billing-project-id",
+            "finops-billing-01",
+            "--billing-dataset-id",
+            "gcp_billing_immutable",
+            "--billing-table-id",
+            "gcp_billing_export_focus_012345",
+            "--hub-project-id",
+            "eval-hub-prod",
+            "--dry-run",
+            "--format",
+            "json",
+        ]
+    )
+    assert run_focus_sync_command(args, which_fn=lambda _: "/usr/bin/bq", run_cmd=_fake_run) == 0
+    dry_payload = json.loads(capsys.readouterr().out)
+    assert dry_payload["status"] == "dry_run_ok"
+    assert "--dry_run" in seen_cmds[-1]

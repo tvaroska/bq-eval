@@ -193,6 +193,8 @@ locals {
   scheduled_judge_disabled            = var.power_policy != "active" || !var.enable_scheduled_judge
   scheduled_staging_disabled          = var.power_policy != "active" || !var.enable_scheduled_gold_staging
   scheduled_handoff_transfer_disabled = var.power_policy != "active" || !var.enable_scheduled_gold_staging || var.hub_project_id == ""
+  enable_focus_billing_sync           = var.focus_billing_project_id != "" && var.focus_billing_dataset_id != "" && var.focus_billing_table_id != ""
+  focus_target_project_id             = var.hub_project_id != "" ? var.hub_project_id : var.project_id
 
   effective_lister_role = (
     var.create_shared_bucket_lister_role
@@ -790,5 +792,132 @@ resource "google_bigquery_data_transfer_config" "hub_handoff_transfer" {
       cols_workload_thresholds    = join(", ", local.handoff_cols["gold_handoff_workload_thresholds"])
       cols_batches                = join(", ", local.handoff_cols["gold_handoff_batches"])
     })
+  }
+}
+
+resource "google_bigquery_data_transfer_config" "focus_billing_sync" {
+  count = local.enable_focus_billing_sync && var.enable_scheduled_gold_staging ? 1 : 0
+
+  project                = local.focus_target_project_id
+  display_name           = "bq-eval-focus-billing-sync"
+  location               = var.dataset_location
+  data_source_id         = "scheduled_query"
+  schedule               = var.focus_billing_sync_schedule
+  disabled               = local.scheduled_staging_disabled
+  destination_dataset_id = local.effective_eval_dataset_id
+  service_account_name   = var.hub_project_id != "" ? local.effective_handoff_transfer_sa_email : local.effective_open_staging_sa_email
+
+  params = {
+    query = <<-SQL
+      MERGE INTO `${local.focus_target_project_id}.${local.effective_eval_dataset_id}.cloud_billing_focus_export` AS target
+      USING (
+        WITH normalized AS (
+          SELECT
+            src.BillingAccountId AS billing_account_id,
+            src.SubAccountId AS sub_account_id,
+            src.ChargePeriodStart AS charge_period_start,
+            src.ChargePeriodEnd AS charge_period_end,
+            src.BillingPeriodStart AS billing_period_start,
+            COALESCE(NULLIF(TRIM(src.RegionId), ''), 'global') AS source_region,
+            src.RegionId AS region_id,
+            src.ServiceName AS service_name,
+            src.SkuId AS sku_id,
+            src.SkuDescription AS sku_description,
+            src.ChargeCategory AS charge_category,
+            src.PricingCategory AS pricing_category,
+            src.CommitmentDiscountId AS commitment_discount_id,
+            src.CommitmentDiscountStatus AS commitment_discount_status,
+            (
+              SELECT NULLIF(TRIM(t.value), '')
+              FROM UNNEST(src.Tags) AS t
+              WHERE t.key IN ('apphub_application_id', 'workload_id')
+                AND NULLIF(TRIM(t.value), '') IS NOT NULL
+              ORDER BY CASE WHEN t.key = 'apphub_application_id' THEN 0 WHEN t.key = 'workload_id' THEN 1 ELSE 999 END
+              LIMIT 1
+            ) AS workload_id,
+            (
+              SELECT NULLIF(TRIM(t.value), '')
+              FROM UNNEST(src.Tags) AS t
+              WHERE t.key IN ('cost_center')
+                AND NULLIF(TRIM(t.value), '') IS NOT NULL
+              LIMIT 1
+            ) AS cost_center,
+            CAST(src.ListCost AS FLOAT64) AS list_cost_usd,
+            CAST(src.ContractedCost AS FLOAT64) AS contracted_cost_usd,
+            CAST(src.EffectiveCost AS FLOAT64) AS effective_cost_usd,
+            CAST(src.BilledCost AS FLOAT64) AS billed_cost_usd,
+            CAST(src.ConsumedQuantity AS FLOAT64) AS consumed_quantity,
+            src.ConsumedUnit AS consumed_unit,
+            TO_JSON_STRING(src.Tags) AS tags_json
+          FROM `${var.focus_billing_project_id}.${var.focus_billing_dataset_id}.${var.focus_billing_table_id}` AS src
+          WHERE DATE(src.ChargePeriodStart) >= DATE_SUB(CURRENT_DATE(), INTERVAL ${var.focus_billing_lookback_days} DAY)
+            AND src.ServiceName IN ('Vertex AI', 'Generative AI on Vertex AI')
+        )
+        SELECT
+          TO_HEX(SHA256(CONCAT(
+            COALESCE(billing_account_id, ''), '|',
+            COALESCE(sub_account_id, ''), '|',
+            COALESCE(FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', charge_period_start), ''), '|',
+            COALESCE(FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', charge_period_end), ''), '|',
+            COALESCE(FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', billing_period_start), ''), '|',
+            COALESCE(source_region, 'global'), '|',
+            COALESCE(region_id, ''), '|',
+            COALESCE(service_name, ''), '|',
+            COALESCE(sku_id, ''), '|',
+            COALESCE(sku_description, ''), '|',
+            COALESCE(charge_category, ''), '|',
+            COALESCE(pricing_category, ''), '|',
+            COALESCE(commitment_discount_id, ''), '|',
+            COALESCE(commitment_discount_status, ''), '|',
+            COALESCE(workload_id, ''), '|',
+            COALESCE(cost_center, ''), '|',
+            COALESCE(consumed_unit, ''), '|',
+            COALESCE(tags_json, '')
+          ))) AS billing_row_id,
+          billing_account_id, sub_account_id, charge_period_start, charge_period_end,
+          billing_period_start, source_region, region_id, service_name, sku_id,
+          sku_description, charge_category, pricing_category, commitment_discount_id,
+          commitment_discount_status, workload_id, cost_center,
+          SUM(COALESCE(list_cost_usd, 0.0)) AS list_cost_usd,
+          SUM(COALESCE(contracted_cost_usd, 0.0)) AS contracted_cost_usd,
+          SUM(COALESCE(effective_cost_usd, 0.0)) AS effective_cost_usd,
+          SUM(COALESCE(billed_cost_usd, 0.0)) AS billed_cost_usd,
+          SUM(COALESCE(consumed_quantity, 0.0)) AS consumed_quantity,
+          consumed_unit, tags_json, CURRENT_TIMESTAMP() AS ingested_at
+        FROM normalized
+        GROUP BY 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 24
+      ) AS incoming
+      ON target.billing_row_id = incoming.billing_row_id
+        AND DATE(target.charge_period_start) >= DATE_SUB(CURRENT_DATE(), INTERVAL ${var.focus_billing_lookback_days} DAY)
+      WHEN MATCHED THEN UPDATE SET
+        billing_account_id = incoming.billing_account_id, sub_account_id = incoming.sub_account_id,
+        charge_period_end = incoming.charge_period_end, billing_period_start = incoming.billing_period_start,
+        source_region = incoming.source_region, region_id = incoming.region_id,
+        service_name = incoming.service_name, sku_id = incoming.sku_id,
+        sku_description = incoming.sku_description, charge_category = incoming.charge_category,
+        pricing_category = incoming.pricing_category, commitment_discount_id = incoming.commitment_discount_id,
+        commitment_discount_status = incoming.commitment_discount_status,
+        workload_id = incoming.workload_id, cost_center = incoming.cost_center,
+        list_cost_usd = incoming.list_cost_usd, contracted_cost_usd = incoming.contracted_cost_usd,
+        effective_cost_usd = incoming.effective_cost_usd, billed_cost_usd = incoming.billed_cost_usd,
+        consumed_quantity = incoming.consumed_quantity, consumed_unit = incoming.consumed_unit,
+        tags_json = incoming.tags_json, ingested_at = incoming.ingested_at
+      WHEN NOT MATCHED THEN INSERT (
+        billing_row_id, billing_account_id, sub_account_id, charge_period_start, charge_period_end,
+        billing_period_start, source_region, region_id, service_name, sku_id, sku_description,
+        charge_category, pricing_category, commitment_discount_id, commitment_discount_status,
+        workload_id, cost_center, list_cost_usd, contracted_cost_usd, effective_cost_usd,
+        billed_cost_usd, consumed_quantity, consumed_unit, tags_json, ingested_at
+      ) VALUES (
+        incoming.billing_row_id, incoming.billing_account_id, incoming.sub_account_id,
+        incoming.charge_period_start, incoming.charge_period_end, incoming.billing_period_start,
+        incoming.source_region, incoming.region_id, incoming.service_name, incoming.sku_id,
+        incoming.sku_description, incoming.charge_category, incoming.pricing_category,
+        incoming.commitment_discount_id, incoming.commitment_discount_status,
+        incoming.workload_id, incoming.cost_center, incoming.list_cost_usd,
+        incoming.contracted_cost_usd, incoming.effective_cost_usd, incoming.billed_cost_usd,
+        incoming.consumed_quantity, incoming.consumed_unit, incoming.tags_json, incoming.ingested_at
+      )
+    SQL
   }
 }

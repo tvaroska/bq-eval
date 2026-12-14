@@ -19,18 +19,18 @@ Copying raw prompts and PII into an external SaaS duplicates sensitive data acro
 ## Built Today vs. Current Limits (`v0.7.0-rc3`)
 
 - **Two-project live BigQuery proof (`benchmarks/results/region_hub_live_receipt.json`, `935aa2e`, `git_dirty: false`, `sql_changed_since_live_capture: true` post-`ADR-076`–`ADR-079`):** Ran `scripts/run_region_hub_live_proof.py` across two US projects (`regional-eval` `187` stmts, empty `gold-hub` `56` stmts, `0` stand-ins), matching Hub vs. regional staged summary bit-exact (`2` rows, `0` diffs), passing impersonated `bq_same_location` and `gcs_bridge` transfers (`AccessDenied` on `agent_eval_internal.eval_results` and `silver_restricted`), `0` free-text leaks across `18` Hub tables, `29/29` Hub views, and auto-teardown (unmaterialized regional live sub-views stay `PlanError`). Historical `3a1f689` receipt (`m20_silver_gold_live_receipt.json`, V8 JS JCS `11` spec vectors + `15` edge guards) stays preserved.
-- **Verified offline (`875` tests):** Rendered 4-mode read/write-set (`507` statements, `0` findings, `19/20` mutations rejected), one SQL renderer for deploy and `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`CI_ONLY`), low-water watermark (`STALLED`/`NEVER_STAGED`), `91` hand-off string checks, fail-closed `is_verified`, as-of-call allow-lists, `FOCUS 1.2` billing reconciliation, native `inference_request` adapter + `DEFERRED`/`OFFPEAK` + `429` split + Gemini 4 pricing (`ADR-079`), Terraform dedicated SAs/IAM/audit logs/VPC-SC (`18` plan tests), and `capacity` `v1.3` reservation splits.
+- **Verified offline (`885` tests):** Rendered 4-mode read/write-set (`507` statements, `0` findings, `19/20` mutations rejected), one SQL renderer for deploy and `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`CI_ONLY`), low-water watermark (`STALLED`/`NEVER_STAGED`), `91` hand-off string checks, fail-closed `is_verified`, as-of-call allow-lists, `FOCUS 1.2` billing reconciliation, native `inference_request` adapter + `DEFERRED`/`OFFPEAK` + `429` split + Gemini 4 pricing (`ADR-079`), Terraform dedicated SAs/IAM/audit logs/VPC-SC (`18` plan tests), and `capacity` `v1.3` reservation splits.
 - **Disclosed limits:** `16` of `18` Silver manifest fixtures remain `SYNTHETIC_UNTIL_RECORDED` (incl. native `_AllLogs`); **`0` blind dual-human SME sheets collected yet** (production fails closed until sheets import); live VPC-SC, live CMEK, live `terraform apply`, non-GCP spokes, and `enterprise` compaction stay open ([open questions](specs/open-questions.md)).
 
 ## Which Tests to Run
 
 - **Python / docs:** `uv run --offline --no-sync pytest -m unit -q`
 - **SQL / runner:** `uv run --offline --no-sync pytest -m "not slow" -q`
-- **Full gate:** `bash scripts/gate.sh` (lint, types, AST, all `875` tests in parallel, 14 CLI smokes)
+- **Full gate:** `bash scripts/gate.sh` (lint, types, AST, all `885` tests in parallel, 14 CLI smokes)
 
 ## Documentation
 
-- **Start here:** [Overview](design/bq-eval.md) · [Roadmap](docs/roadmap.md) · [Operations](design/operations.md) · [Critical rules](CRITICAL.md) · [Decisions (`ADR-001`–`ADR-079`)](DECISIONS.md)
+- **Start here:** [Overview](design/bq-eval.md) · [Roadmap](docs/roadmap.md) · [Operations](design/operations.md) · [Critical rules](CRITICAL.md) · [Decisions (`ADR-001`–`ADR-081`)](DECISIONS.md)
 - **Specs:** [Layers](specs/layers.md) · [Silver](specs/silver.md) · [Gold](specs/gold.md) · [Features](specs/features.md) · [Shapes](specs/shapes.md) · [Attributes](specs/attributes.md) · [Use cases](specs/use-cases.md) · [Clouds](specs/clouds.md) · [Capacity](specs/capacity.md) · [Open questions](specs/open-questions.md)
 - **Design:** [Layers](design/layers.md) · [Silver](design/silver.md) · [Gold](design/gold.md) · [Capacity](design/capacity.md) · [Clouds](design/clouds.md) · [Presets](presets/README.md) · [Examples](examples/README.md)
 

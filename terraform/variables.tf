@@ -673,3 +673,49 @@ variable "vpc_sc_egress_identities" {
   type        = list(string)
   default     = []
 }
+
+variable "focus_billing_project_id" {
+  description = "Optional GCP project ID hosting the Cloud Billing FOCUS 1.2 export table; when set with dataset/table, provisions the scheduled FOCUS sync query."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.focus_billing_project_id == "" || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.focus_billing_project_id))
+    error_message = "focus_billing_project_id must be empty or a valid 6-30 character lowercase GCP project ID."
+  }
+}
+
+variable "focus_billing_dataset_id" {
+  description = "BigQuery dataset ID hosting the Cloud Billing FOCUS 1.2 export table."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.focus_billing_dataset_id == "" || can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.focus_billing_dataset_id))
+    error_message = "focus_billing_dataset_id must be empty or a valid BigQuery dataset identifier."
+  }
+}
+
+variable "focus_billing_table_id" {
+  description = "BigQuery table or view ID hosting the Cloud Billing FOCUS 1.2 export."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.focus_billing_table_id == "" || can(regex("^[a-zA-Z_][a-zA-Z0-9_]{0,127}$", var.focus_billing_table_id))
+    error_message = "focus_billing_table_id must be empty or a valid BigQuery table identifier."
+  }
+}
+
+variable "focus_billing_sync_schedule" {
+  description = "BigQuery Data Transfer schedule expression for Cloud Billing FOCUS 1.2 sync."
+  type        = string
+  default     = "every 24 hours"
+}
+
+variable "focus_billing_lookback_days" {
+  description = "Rolling lookback days synced from the Cloud Billing FOCUS 1.2 export."
+  type        = number
+  default     = 3
+  validation {
+    condition     = var.focus_billing_lookback_days >= 1 && var.focus_billing_lookback_days <= 366 && floor(var.focus_billing_lookback_days) == var.focus_billing_lookback_days
+    error_message = "focus_billing_lookback_days must be an integer between 1 and 366."
+  }
+}

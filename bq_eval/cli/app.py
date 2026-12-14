@@ -14,6 +14,7 @@ from bq_eval.cli.capacity_cmd import (
     register_capacity_export_subparser,
     run_capacity_export_command,
 )
+from bq_eval.cli.focus_cmd import register_focus_sync_subparser, run_focus_sync_command
 from bq_eval.cli.judge_cmd import register_judge_sql_subparser, run_judge_sql_command
 from bq_eval.cli.sme_cmd import register_sme_kit_subparser, run_sme_kit_command
 from bq_eval.cli.transfer_cmd import (
@@ -118,6 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_capacity_export_subparser(sub)
     register_sme_kit_subparser(sub)
     register_transfer_handoff_subparser(sub)
+    register_focus_sync_subparser(sub)
     return parser
 
 
@@ -253,6 +255,7 @@ def _run_command(args: argparse.Namespace) -> int:
         "capacity-export": _run_capacity_export,
         "sme-kit": run_sme_kit_command,
         "transfer-handoff": run_transfer_handoff_command,
+        "focus-sync": run_focus_sync_command,
     }
     handler = handlers.get(args.command)
     return handler(args) if handler is not None else 1

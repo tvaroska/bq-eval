@@ -135,6 +135,8 @@ def _allowed_four_part_lakehouse_refs(settings: DeploySettings) -> frozenset[str
     ):
         if "." in ds_or_path:
             allowed.add(f"{proj}.{ds_or_path}.{tbl}".lower())
+    for tbl_ref in settings.lakehouse_catalog_tables:
+        allowed.add(tbl_ref.lower())
     return frozenset(allowed)
 
 

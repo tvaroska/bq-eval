@@ -18,8 +18,14 @@ _CONNECTION_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,128}$")
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
 _PREFIX_RE = re.compile(r"^[a-zA-Z0-9_./-]*$")
 _ENDPOINT_RE = re.compile(r"^[a-zA-Z0-9_./:-]{2,256}$")
-_GCS_METADATA_URI_RE = re.compile(
-    r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/[a-zA-Z0-9_./-]+\.json$"
+_ICEBERG_METADATA_URI_RE = re.compile(
+    r"^(?:"
+    r"(?:gs|s3)://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/[a-zA-Z0-9_./-]+\.json"
+    r"|abfss://[a-z0-9][a-z0-9-]{1,62}(?:@[a-z0-9]{3,24}\.dfs\.core\.windows\.net)?/[a-zA-Z0-9_./-]+\.json"
+    r")$"
+)
+_FOUR_PART_TABLE_RE = re.compile(
+    r"^[a-zA-Z0-9_-]{2,64}\.[a-zA-Z_][a-zA-Z0-9_]{0,127}\.[a-zA-Z_][a-zA-Z0-9_]{0,127}\.[a-zA-Z_][a-zA-Z0-9_]{0,127}$"
 )
 _RAP_GRANTEE_RE = re.compile(
     r"^(?:allAuthenticatedUsers|(?:user|group|serviceAccount|domain):[a-zA-Z0-9_.@+-]+)$"
@@ -27,6 +33,7 @@ _RAP_GRANTEE_RE = re.compile(
 
 Shape3Format = Literal["JSON", "PARQUET", "NEWLINE_DELIMITED_JSON", "ICEBERG"]
 Shape3CacheMode = Literal["", "MANUAL", "AUTOMATIC"]
+MulticloudAdapterMode = Literal["mode_1_direct", "mode_2_federated_open", "mode_3_staged_hub"]
 
 
 def _require_match(value: str, pattern: re.Pattern[str], name: str) -> str:
@@ -78,6 +85,8 @@ class DeploySettings(BaseModel):
     shape3_metadata_cache_mode: str = ""
     shape3_max_staleness_minutes: int = Field(default=30, gt=0)
     shape3_iceberg_metadata_uri: str = ""
+    multicloud_mode: MulticloudAdapterMode | None = None
+    lakehouse_catalog_tables: tuple[str, ...] = ()
     flash_judge_endpoint: str = "gemini-3.8-flash"
     argon_judge_endpoint: str = "gemini-4-argon"
     rap_grantee: str = "allAuthenticatedUsers"
@@ -135,9 +144,11 @@ class DeploySettings(BaseModel):
         if self.shape3_iceberg_metadata_uri.strip():
             _require_match(
                 self.shape3_iceberg_metadata_uri,
-                _GCS_METADATA_URI_RE,
+                _ICEBERG_METADATA_URI_RE,
                 "shape3_iceberg_metadata_uri",
             )
+        for tbl in self.lakehouse_catalog_tables:
+            _require_match(tbl, _FOUR_PART_TABLE_RE, "lakehouse_catalog_tables")
         if (
             self.outcome_lookback_days is not None
             and self.outcome_lookback_days * 24 < self.gold_lookback_hours
