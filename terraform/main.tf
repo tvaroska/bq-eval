@@ -24,8 +24,9 @@ locals {
     "observability.googleapis.com",
     "telemetry.googleapis.com",
   ]
-  effective_lock_worm_retention = var.lock_worm_retention || var.deployment_profile == "regulated_prod"
-  effective_create_rtbf_kms     = var.create_rtbf_kms_keyring || var.deployment_profile == "regulated_prod"
+  effective_lock_worm_retention       = var.lock_worm_retention || var.deployment_profile == "regulated_prod"
+  effective_create_rtbf_kms           = var.create_rtbf_kms_keyring || var.deployment_profile == "regulated_prod"
+  effective_enable_data_access_audits = var.enable_data_access_audit_logs || var.deployment_profile == "regulated_prod"
   effective_storage_kms_key_name = (
     var.storage_kms_key_name != "" ? var.storage_kms_key_name : var.kms_key_name
   )
@@ -33,9 +34,12 @@ locals {
     var.log_bucket_location != "" ? var.log_bucket_location : var.region
   )
 
-  required_apis = toset(
-    local.effective_create_rtbf_kms ? concat(local.base_apis, ["cloudkms.googleapis.com"]) : local.base_apis
-  )
+  required_apis = toset(compact(concat(
+    local.base_apis,
+    local.effective_create_rtbf_kms ? ["cloudkms.googleapis.com"] : [],
+    var.create_service_accounts ? ["iam.googleapis.com"] : [],
+    var.enable_vpc_sc_perimeter ? ["accesscontextmanager.googleapis.com"] : [],
+  )))
 
   resolved_bucket_name = var.shared_bucket_name != "" ? var.shared_bucket_name : var.project_id
   resolved_worm_bucket_name = (
@@ -194,6 +198,38 @@ locals {
     var.create_shared_bucket_lister_role
     ? google_project_iam_custom_role.biglake_lister[0].name
     : var.shared_bucket_lister_role_name
+  )
+
+  # Dedicated operational service accounts are created by default unless explicit emails are supplied.
+  create_open_staging_sa       = var.create_service_accounts && var.open_staging_service_account_email == ""
+  create_restricted_staging_sa = var.create_service_accounts && var.restricted_staging_service_account_email == ""
+  create_judge_sa              = var.create_service_accounts && var.judge_transfer_service_account_email == ""
+  create_handoff_transfer_sa   = var.create_service_accounts && var.hub_project_id != "" && var.handoff_transfer_service_account_email == ""
+
+  has_open_staging_sa       = local.create_open_staging_sa || var.open_staging_service_account_email != ""
+  has_restricted_staging_sa = local.create_restricted_staging_sa || var.restricted_staging_service_account_email != ""
+  has_judge_sa              = local.create_judge_sa || var.judge_transfer_service_account_email != ""
+  has_handoff_transfer_sa   = local.create_handoff_transfer_sa || var.handoff_transfer_service_account_email != ""
+
+  effective_open_staging_sa_email = (
+    var.open_staging_service_account_email != ""
+    ? var.open_staging_service_account_email
+    : (local.create_open_staging_sa ? google_service_account.open_staging[0].email : null)
+  )
+  effective_restricted_staging_sa_email = (
+    var.restricted_staging_service_account_email != ""
+    ? var.restricted_staging_service_account_email
+    : (local.create_restricted_staging_sa ? google_service_account.restricted_staging[0].email : null)
+  )
+  effective_judge_sa_email = (
+    var.judge_transfer_service_account_email != ""
+    ? var.judge_transfer_service_account_email
+    : (local.create_judge_sa ? google_service_account.judge[0].email : null)
+  )
+  effective_handoff_transfer_sa_email = (
+    var.handoff_transfer_service_account_email != ""
+    ? var.handoff_transfer_service_account_email
+    : (local.create_handoff_transfer_sa ? google_service_account.handoff_transfer[0].email : null)
   )
 }
 
@@ -625,10 +661,17 @@ resource "google_bigquery_data_transfer_config" "daily_quota_guarded_judge" {
   schedule               = var.judge_schedule
   disabled               = local.scheduled_judge_disabled
   destination_dataset_id = local.effective_eval_dataset_id
-  service_account_name   = var.judge_transfer_service_account_email != "" ? var.judge_transfer_service_account_email : null
+  service_account_name   = local.effective_judge_sa_email
 
   params = {
     query = "CALL `${var.project_id}.${local.effective_eval_dataset_id}.run_daily_quota_guarded_judge`('${var.judge_rubric_id}', ${var.judge_canary_sample_pct}, ${var.judge_max_output_tokens}, '${var.judge_thinking_level}', 24, '');"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.has_judge_sa
+      error_message = "deployment_profile = \"regulated_prod\" requires a dedicated judge service account (create_service_accounts = true or explicit judge_transfer_service_account_email)."
+    }
   }
 }
 
@@ -642,10 +685,17 @@ resource "google_bigquery_data_transfer_config" "refresh_gold_open_staging" {
   schedule               = var.gold_staging_schedule
   disabled               = local.scheduled_staging_disabled
   destination_dataset_id = local.effective_eval_dataset_id
-  service_account_name   = var.open_staging_service_account_email != "" ? var.open_staging_service_account_email : null
+  service_account_name   = local.effective_open_staging_sa_email
 
   params = {
     query = "CALL `${var.project_id}.${local.effective_eval_dataset_id}.refresh_gold_open_staging`(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR), CURRENT_TIMESTAMP());"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.has_open_staging_sa
+      error_message = "deployment_profile = \"regulated_prod\" requires a dedicated Open staging service account (create_service_accounts = true or explicit open_staging_service_account_email)."
+    }
   }
 }
 
@@ -659,7 +709,7 @@ resource "google_bigquery_data_transfer_config" "refresh_gold_restricted_staging
   schedule               = var.gold_staging_schedule
   disabled               = local.scheduled_staging_disabled
   destination_dataset_id = local.effective_eval_internal_dataset_id
-  service_account_name   = var.restricted_staging_service_account_email != "" ? var.restricted_staging_service_account_email : null
+  service_account_name   = local.effective_restricted_staging_sa_email
 
   params = {
     query = <<-EOT
@@ -676,6 +726,13 @@ resource "google_bigquery_data_transfer_config" "refresh_gold_restricted_staging
       CALL `${var.project_id}.${local.effective_eval_internal_dataset_id}.refresh_gold_restricted_staging`(v_from, v_to);
     EOT
   }
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.has_restricted_staging_sa
+      error_message = "deployment_profile = \"regulated_prod\" requires a dedicated Restricted staging service account (create_service_accounts = true or explicit restricted_staging_service_account_email)."
+    }
+  }
 }
 
 resource "google_bigquery_data_transfer_config" "hub_handoff_transfer" {
@@ -688,7 +745,14 @@ resource "google_bigquery_data_transfer_config" "hub_handoff_transfer" {
   schedule               = var.handoff_transfer_schedule
   disabled               = local.scheduled_handoff_transfer_disabled
   destination_dataset_id = var.hub_handoff_dataset_id
-  service_account_name   = var.handoff_transfer_service_account_email != "" ? var.handoff_transfer_service_account_email : null
+  service_account_name   = local.effective_handoff_transfer_sa_email
+
+  lifecycle {
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.has_handoff_transfer_sa
+      error_message = "deployment_profile = \"regulated_prod\" requires a dedicated Hub hand-off transfer service account (create_service_accounts = true or explicit handoff_transfer_service_account_email)."
+    }
+  }
 
   params = {
     # The rendered query names one regional dataset, the hand-off dataset: the account above needs

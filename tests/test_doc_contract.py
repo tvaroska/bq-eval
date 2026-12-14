@@ -227,6 +227,9 @@ def _assert_markdown_size_caps(spec_files: list[Path], design_files: list[Path])
     assert (REPO_ROOT / "AGENTS.md").stat().st_size < 18_000
     assert (REPO_ROOT / "CRITICAL.md").stat().st_size <= 5_000
     assert (REPO_ROOT / "DECISIONS.md").stat().st_size <= 25_000
+    roadmap_md = REPO_ROOT / "docs" / "roadmap.md"
+    assert roadmap_md.is_file()
+    assert roadmap_md.stat().st_size <= 35_000, "docs/roadmap.md exceeds 35 KB"
     for md_path in (*spec_files, *design_files):
         assert md_path.stat().st_size <= 35_000, f"{md_path.relative_to(REPO_ROOT)} exceeds 35 KB"
     hero_svg = REPO_ROOT / "docs" / "assets" / "architecture_overview.svg"
@@ -238,8 +241,9 @@ def _assert_markdown_size_caps(spec_files: list[Path], design_files: list[Path])
 def test_spec_and_design_front_matter_and_tree_contract() -> None:
     """`specs/` and `design/` carry valid bidirectional front-matter, stay status-free, and omit retired docs."""
     for retired in (
-        "docs/roadmap.md",
-        "docs/archive/roadmap-history.md",
+        "specs/open-defects.md",
+        "specs/open-defects-review-2026-12-09.md",
+        "specs/open-defects-review-2026-12-09-p2-p4.md",
         "docs/architecture-and-sql.md",
         "docs/bqaa-and-dual-path-architecture.md",
         "docs/finops-and-cost-management.md",

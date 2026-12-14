@@ -399,12 +399,13 @@ def test_python_calibration_enforces_minimum_samples() -> None:
         rogan_gladen_calibrate(0.9, 15, ConfusionMatrix(tp=4, fn=0, tn=10, fp=0), risk_tier="RL-3b")
     with pytest.raises(ValueError, match="positive and 5 negative"):
         rogan_gladen_calibrate(0.9, 15, ConfusionMatrix(tp=10, fn=0, tn=4, fp=0), risk_tier="RL-3b")
-    with pytest.raises(ValueError, match=">= 100"):
-        rogan_gladen_calibrate(0.9, 50, cm_valid, risk_tier="RL-1")
-    with pytest.raises(ValueError, match=">= 100 paired labels"):
-        rogan_gladen_calibrate(
-            0.9, 120, ConfusionMatrix(tp=40, fn=0, tn=40, fp=0), risk_tier="RL-1"
-        )
+    for tier in ("RL-1", "RL-2"):
+        with pytest.raises(ValueError, match=">= 100"):
+            rogan_gladen_calibrate(0.9, 50, cm_valid, risk_tier=tier)
+        with pytest.raises(ValueError, match=">= 100 paired labels"):
+            rogan_gladen_calibrate(
+                0.9, 120, ConfusionMatrix(tp=40, fn=0, tn=40, fp=0), risk_tier=tier
+            )
 
 
 @pytest.mark.slow
@@ -802,7 +803,7 @@ def test_sampling_and_stratum_fail_closed() -> None:
 def test_calibration_stratum_floors() -> None:
     """Unknown/None/case-variant tiers default to `RL-1`, per-stratum floors hold, `eff_n <= n`, delta CI non-zero at 100%."""
     cm_ok = ConfusionMatrix(tp=45, fn=5, tn=45, fp=5)
-    for raw_tier in (None, "", "unknown-tier", "rl-1", "RL1"):
+    for raw_tier in (None, "", "unknown-tier", "rl-1", "RL1", "RL-2", "rl-2", "RL2"):
         with pytest.raises(ValueError, match=">= 100"):
             rogan_gladen_calibrate(0.9, 20, cm_ok, risk_tier=raw_tier)
         gate = evaluate_calibration_agreement_gate(
@@ -847,12 +848,9 @@ def test_calibration_stratum_floors() -> None:
                 irr_threshold=bad_thr,
             )
 
-    # SQL RL-1 floor (100 pairs & 100 judged): 20 pairs on RL-1 stays UNCALIBRATED (kills `calibrated_summary.sql` 100->10 mutant).
+    # SQL RL-1/RL-2 floor (100 pairs & 100 judged): 20 pairs stays UNCALIBRATED (kills 100->10 mutants).
     rl1_spans = _span_batch("rl1f", "rl1-floor-app", 20)
     with open_runner_for_spans(rl1_spans) as runner:
-        runner.conn.execute(
-            "UPDATE silver_ref__app_registry SET risk_tier = 'RL-1' WHERE app_id = 'rl1-floor-app'"
-        )
         runner.load_rows(
             "agent_eval_internal.eval_results",
             [
@@ -862,8 +860,10 @@ def test_calibration_stratum_floors() -> None:
             append=False,
         )
         seed_sme_confusion(runner, "rl1-floor-app", ConfusionMatrix(tp=10, fn=0, tn=10, fp=0))
-        rl1_row = runner.query(
-            "SELECT passes_irr_gate, calibration_status FROM `agent_eval.v_agent_eval_and_finops_summary` WHERE apphub_application_id = 'rl1-floor-app'"
-        ).rows[0]
-    assert int(str(rl1_row["passes_irr_gate"])) == 0
-    assert rl1_row["calibration_status"] == "UNCALIBRATED"
+        upd = "UPDATE silver_ref__app_registry SET risk_tier = ? WHERE app_id = 'rl1-floor-app'"
+        q = "SELECT passes_irr_gate, calibration_status FROM `agent_eval.v_agent_eval_and_finops_summary` WHERE apphub_application_id = 'rl1-floor-app'"
+        for tier in ("RL-1", "RL-2"):
+            runner.conn.execute(upd, (tier,))
+            tier_row = runner.query(q).rows[0]
+            assert int(str(tier_row["passes_irr_gate"])) == 0, tier
+            assert tier_row["calibration_status"] == "UNCALIBRATED", tier

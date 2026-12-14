@@ -277,7 +277,7 @@ class SQLTraceEvalSummary(BaseModel):
             raise ValueError(
                 "CALIBRATED summary requires passes_irr_gate=True (ADR-049 fail-closed agreement gate)."
             )
-        min_samples = 100 if self.risk_tier == "RL-1" else 10
+        min_samples = 100 if self.risk_tier in ("RL-1", "RL-2") else 10
         if self.judged_samples < min_samples:
             raise ValueError(f"CALIBRATED summary requires judged_samples >= {min_samples}.")
         if self.gwet_ac2 is None:

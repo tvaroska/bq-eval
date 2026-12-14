@@ -37,7 +37,7 @@ def build_calibration_provenance_banner(provenance: CalibrationProvenance) -> Ba
             text=(
                 "Calibration provenance: Flash-vs-Argon model-vs-model reference pairs (0 blind "
                 "dual-human SME sheets collected yet). Production deployments keep passes_irr_gate "
-                "fail-closed under ADR-049 until >= 100 RL-1 / >= 10 RL-2..5 human SME sheets are imported."
+                "fail-closed under ADR-049 until >= 100 RL-1/RL-2 / >= 10 RL-3..5 human SME sheets are imported."
             ),
             tone="warn",
         )

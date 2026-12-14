@@ -431,6 +431,14 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         open_only=True,
     ),
     SqlManifestEntry(
+        path="gold/hub/billing_reconciliation.sql",
+        layer="gold",
+        side="hub",
+        stage="gold_summary_and_finops",
+        modes=("gold-hub", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
         path="gold/outward/hub_capacity_and_governance.sql",
         layer="gold",
         side="hub",

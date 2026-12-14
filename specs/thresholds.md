@@ -14,7 +14,7 @@ tags: [bq-eval, calibration, finops, thresholds]
 
 ## 1. Human Calibration Sample Floors (`n = 100` vs. `n = 10`)
 
-Defined in `bq_eval/core/engine/calibration.py` (`MIN_RL1_CALIBRATED_SAMPLES = 100`, `MIN_CALIBRATED_JUDGED_SAMPLES = 10`, `MIN_CALIBRATED_REF_PER_CLASS = 5`) and enforced in [gold.md](gold.md):
+Defined in `bq_eval/core/engine/calibration.py` (`MIN_RL1_CALIBRATED_SAMPLES = 100` for regulated `RL-1`/`RL-2` and unknown apps per `ADR-078`, `MIN_CALIBRATED_JUDGED_SAMPLES = 10` for `RL-3`..`RL-5`, `MIN_CALIBRATED_REF_PER_CLASS = 5`) and enforced in [gold.md](gold.md):
 
 1. **Minority-class floor (`>= 5` positive and `>= 5` negative human labels):** Estimating judge sensitivity ($Se$) and specificity ($Sp$) without degenerate variance requires at least `5` human-labeled positives and `5` human-labeled negatives. At a `95%` pass rate (`5%` failures), `n = 100` is the exact minimum random sample yielding an expected `5` negative cases; smaller random samples (for example `n = 50`, expected `2.5` negatives) fail closed.
 2. **$1/\sqrt{n}$ confidence-interval knee:** Even at `100,000` production traces, Rogan-Gladen + Lang-Reiczigel 95% confidence interval width is bottlenecked by the human calibration sample size rather than production volume. Measured via `rogan_gladen_calibrate` at $Se = Sp = 0.90$, $p_{\text{obs}} = 0.85$:
@@ -29,7 +29,7 @@ Defined in `bq_eval/core/engine/calibration.py` (`MIN_RL1_CALIBRATED_SAMPLES = 1
 | `400` | `10.0 pp` | `8.0 pp` | `7.7 pp` | `7.9 pp` |
 
 3. **Cost vs. precision knee and stratification requirement:** Raising `n` from `10` to `100` cuts uncertainty by roughly `4x` (~1–2 SME person-days per rubric). Doubling from `100` to `200` doubles human review labor for roughly `2 pp` tighter CIs at an 80/20 split. Under `95/5` class imbalance, even `n = 100` widens to `18.8 pp` (and wider if $Sp$ drops), making stratified oversampling of suspected failures essential alongside `n = 100`.
-4. **Tiered application:** `RL-1` (and any unknown or unregistered application, failing closed per `ADR-040`) requires `n >= 100`. Lower tiers (`RL-2..5`) carry a code floor of `n >= 10` so non-regulated workflows can run smoke calibration, but `n = 10` produces `23–100 pp` intervals and fails the minority-class check whenever pass rates exceed `50%`; regulated `RL-2` workloads should raise their sample floor to `100+` before production sign-off.
+4. **Tiered application (`ADR-040`, `ADR-078`):** Regulated `RL-1` and `RL-2` (plus any unknown or unregistered application, failing closed per `ADR-040`) enforce `n >= 100` paired SME cases and judged traces across SQL, Python calibration, and summary contracts. Lower non-regulated tiers (`RL-3`..`RL-5`) keep a code floor of `n >= 10` so non-regulated workflows can run smoke calibration, noting that `n = 10` produces `23–100 pp` intervals and fails the minority-class check whenever pass rates exceed `50%`.
 
 ## 2. Calibration Agreement and Numerical Guards
 

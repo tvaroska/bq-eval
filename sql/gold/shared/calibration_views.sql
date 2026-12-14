@@ -5,7 +5,7 @@
 -- `agent_eval_internal`, Bronze landing tables, restricted tenant identifiers, or judge rationale text.
 
 -- Single authoritative risk-tiered SR 11-7 rater-agreement bar table (0 base scans; `ADR-033`, `ADR-049`, `specs/gold.md`).
--- RL-1/2 require AC2 >= 0.85, RL-3* >= 0.80, RL-4/5 >= 0.75; RL-1 requires >= 100 judged/paired SME samples (default 10).
+-- RL-1/2 require AC2 >= 0.85 and >= 100 judged/paired SME samples; RL-3* >= 0.80 and RL-4/5 >= 0.75 (default 10; ADR-078).
 -- Binary pass/fail cut-point agreement >= 0.85 prevents quadratic AC2 partial credit from masking 2-vs-3 threshold flips.
 CREATE OR REPLACE VIEW `agent_eval.v_risk_tier_agreement_gates` AS
 SELECT
@@ -14,7 +14,7 @@ SELECT
   100 AS min_required_samples,
   0.85 AS required_cutpoint_agreement
 UNION ALL
-SELECT 'RL-2', 0.85, 10, 0.85
+SELECT 'RL-2', 0.85, 100, 0.85
 UNION ALL
 SELECT 'RL-3', 0.80, 10, 0.85
 UNION ALL

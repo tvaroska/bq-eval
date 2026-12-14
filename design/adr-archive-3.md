@@ -4,9 +4,9 @@ up: "bq-eval.md"
 tags: [bq-eval, decisions]
 ---
 
-# Architectural Decisions Archive (`ADR-066`–`ADR-069`)
+# Architectural Decisions Archive (`ADR-066`–`ADR-072`)
 
-> Archived decisions (`ADR-066`–`ADR-069`), moved word for word from `DECISIONS.md`; only link targets and the amendment marks in the titles changed. `ADR-001`–`ADR-057` are in [`adr-archive.md`](adr-archive.md) and `ADR-058`–`ADR-065` are in [`adr-archive-2.md`](adr-archive-2.md). The active decisions (`ADR-070`–`ADR-076`) live in [`DECISIONS.md`](../DECISIONS.md). The figures in a record are those of its day: file counts, statement counts and the open questions have moved since.
+> Archived decisions (`ADR-066`–`ADR-072`), moved word for word from `DECISIONS.md`; only link targets and the amendment marks in the titles changed. `ADR-001`–`ADR-057` are in [`adr-archive.md`](adr-archive.md) and `ADR-058`–`ADR-065` are in [`adr-archive-2.md`](adr-archive-2.md). The active decisions (`ADR-073`–`ADR-077`) live in [`DECISIONS.md`](../DECISIONS.md). The figures in a record are those of its day: file counts, statement counts and the open questions have moved since.
 
 ## ADR-066: "Text-Free" at the Hand-Off: Every String Column Has a Class and an Origin *(Amended by `ADR-073`)*
 - **Context**: `ADR-060` checked 12 strings at the open boundary of Silver and left most application-written strings of the hand-off unchecked: a sentence placed in an event id arrived at the hub. No file said which hand-off strings an application writes.
@@ -51,3 +51,29 @@ tags: [bq-eval, decisions]
   4. *As-of SCD-2 & tie-breaks.* Cost/chargeback/lifecycle views join SCD-2 allocations/pools/registries as of event/hour time, and all `ROW_NUMBER()` / `QUALIFY` picks across Silver and Gold include deterministic tie-break columns.
 - **Alternatives rejected**: A 32nd Gold SQL file for `v_risk_tier_agreement_gates` (unnecessary file churn). Repeating `0.85`/`100` inline on `NULL` tiers (drift risk). Adding validity columns to `workload_thresholds` now (deferred because it changes a pinned hand-off schema).
 - **Consequences**: Rendered statements per mode are now `55` (`silver`), `181` (`regional-eval`), `56` (`gold-hub`), `197` (`gold`); Hub views total `29` (`2` static lookup views `v_default_model_pricing`, `v_risk_tier_agreement_gates` + `27` region-keyed views); demo JSON byte-identical (`25,041 B`). Remaining current-today `workload_thresholds` joins and undocumented numeric constants are tracked in [open questions](../specs/open-questions.md).
+
+## ADR-070: Rendered 4-Mode Read/Write-Set Validator, Unified Comment Stripper & Settings-Aware Cache
+- **Context**: `ADR-058`'s manifest `side` validator matched regex name patterns on unrendered SQL and caught only 5 of 20 deliberate boundary mutations; two separate comment strippers disagreed on `#` comments and quoted strings; and the runner disk cache did not hash all settings/validator modules.
+- **Decision**:
+  1. *Rendered read/write-set checker.* `bq_eval/core/engine/sql_read_set.py` parses rendered SQL across all four deploy modes (`silver`, `regional-eval`, `gold-hub`, `gold`; `489` statements) and checks declared `side`, dataset boundaries, outward-view 1:1 parity, and coverage at both offline runner start and `bq-eval bootstrap` validation.
+  2. *Single stripper.* `strip_sql_comments_and_literals` in `bq_eval/core/engine/sql_text.py` replaces both legacy strippers with one single-pass BigQuery lexical regex.
+  3. *Cache fingerprint.* `compute_runner_engine_fingerprint` hashes `sql_read_set.py`, contract/engine render modules, and `placeholder_values(OFFLINE_DEPLOY_SETTINGS)`.
+- **Alternatives rejected**: Extending regex heuristics over unrendered templates (still blind to rendered dataset switches and comments). Using `sqlglot` inside `core` (breaks `core`'s zero-`sqlglot` package boundary).
+- **Consequences**: Measured offline: `0` findings on repository SQL and `19` of `20` deliberate side, boundary, outward-view, and coverage mutations rejected.
+
+## ADR-071: Optional Install Extras, Pure-Core Ports & Module Splits
+- **Context**: Installing `bq-eval` pulled `sqlglot` and demo dependencies into product CLI environments, `BigQueryEvalBackend` lived in `core/engine/ports.py` while `AGENTS.md` placed it in `deploy`, `sme_kit.py` performed file I/O inside `core`, and `loader.py` approached the 800-line cap.
+- **Decision**:
+  1. *Extras & lazy CLI.* `pyproject.toml` isolates `sqlglot` under `[runner]` and workbench/demo tooling under `[demo]` (with `[dev]` including both); product CLI commands (`bootstrap`, `transfer-handoff`, `capacity-export`, `sme-kit`) work on base install with lazy imports.
+  2. *Ports & Contracts.* `BigQueryEvalBackend` moves to `bq_eval/deploy/engine/bq_client.py`; `HourlyBurndownBackend` joins `ports.py`; summary row parsers move to `bq_eval/core/engine/summary_rows.py`; `(region, app)` keys replace flat app keys; `DeploySettings` is passed whole (removing override wrappers).
+  3. *Pure `core` & runner split.* File/CSV/HTML I/O moves from `bq_eval/core/engine/sme_kit.py` to `bq_eval/cli/sme_io.py` (guarded by `21` rules in `specs/ast.rules.yaml`); stateless fixture/DDL loaders move from `loader.py` to `bq_eval/runner/engine/fixtures.py`.
+- **Alternatives rejected**: Keeping forwarding wrappers at old paths (banned 1:1 wrappers). Splitting stateful session/clock methods off `OfflineSqlRunner` (creates forwarding collaborator classes).
+- **Consequences**: `core` has zero file writes and zero `sqlglot`; unused public names removed/privatized; `agent-evals/CONSUMERS.yaml` audit stays `[PASS]`.
+
+## ADR-072: Two-Project Live-Proof Driver & Restructured Test Suite
+- **Context**: Live two-project BigQuery verification had no repeatable driver for current SQL, both hub tombstone guards and the storage-bridge load lacked mutation-killing tests, and 33 tests exceeded 150 lines with commit-named multi-rule bodies.
+- **Decision**:
+  1. *Live-proof driver.* `scripts/run_region_hub_live_proof.py` (backed by `bq_eval/deploy/engine/region_hub_proof_{port,cli}.py` and `region_hub_proof.py`) automates 2-project region-to-hub bootstrap, transfer-SA impersonation (`gcloud auth print-access-token --impersonate-service-account` + `bq --oauth_access_token`), same-location + GCS bridge parity, receipt writing, and labelled teardown (`bq_eval_proof=region_hub_live`).
+  2. *Test restructuring.* Consolidated shared helpers into `tests/support.py` (removing `tests/support_sql_guards.py`), added mutation-killing tombstone guard tests (`7/7` mutants killed) and full hub-vs-region GCS bridge parity tests, and split commit-named/multi-rule tests to `<= 10` tests over 150 lines.
+- **Alternatives rejected**: Manual `bq` shell scripts without typed receipts (hard to verify freshness). Keeping 150+ line multi-rule tests.
+- **Consequences**: `benchmarks/results/region_hub_live_receipt.json` proves `183` regional + `56` hub statements, `staged_summary_parity` bit-exact across 37 columns, `29/29` Hub views, and `0` free-text leaks live on BigQuery; `tests/test_doc_contract.py` enforces receipt freshness.

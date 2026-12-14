@@ -137,6 +137,8 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_inference_request_reconciliation",
         "agent_eval.v_app_risk_governance",
         "agent_eval.v_focus_three_pool_hourly_chargeback",
+        "agent_eval.v_focus_billing_reconciliation",
+        "agent_eval.v_focus_billing_region_summary",
         "agent_eval.v_interaction_session_lineage",
         "agent_eval.v_nudge_feedback_summary",
         "agent_eval.v_live_slo_and_429_breaches",

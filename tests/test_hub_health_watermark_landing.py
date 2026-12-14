@@ -650,20 +650,24 @@ def test_event_landing_settings_render_across_modes_auth_cli_and_terraform() -> 
     )
     assert run_bootstrap_command(parsed) == 0
 
-    # Terraform exposes variables with writer-authority comments and adds zero IAM grants or service accounts.
+    # Terraform exposes landing dataset variables and additive per-tier writer IAM in iam_and_security.tf (ADR-077).
     tf_vars = (REPO_ROOT / "terraform" / "variables.tf").read_text(encoding="utf-8")
     tf_main = (REPO_ROOT / "terraform" / "main.tf").read_text(encoding="utf-8")
+    tf_sec = (REPO_ROOT / "terraform" / "iam_and_security.tf").read_text(encoding="utf-8")
     for var_name in (
         "handoff_staleness_minutes",
         "hub_expected_regions",
         "workflow_events_sor_dataset_id",
         "workflow_events_platform_dataset_id",
         "workflow_events_app_dataset_id",
+        "workflow_events_sor_writer_members",
+        "workflow_events_platform_writer_members",
+        "workflow_events_app_writer_members",
     ):
         assert f'variable "{var_name}"' in tf_vars
     assert 'resource "google_bigquery_dataset" "workflow_events_landing"' in tf_main
-    assert "google_service_account" not in tf_main
-    assert "google_bigquery_dataset_iam" not in tf_main
+    assert 'resource "google_bigquery_dataset_iam_member" "workflow_events_sor_writers"' in tf_sec
+    assert "google_bigquery_dataset_iam_policy" not in tf_main + tf_sec
 
 
 @pytest.mark.sql_runner

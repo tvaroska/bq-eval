@@ -52,3 +52,35 @@ run "colocated_showcase_adopts_existing_resources" {
     error_message = "Co-located hibernate mode must pause scheduled judge queries, skip optional WORM bucket creation, and wait for BigLake IAM propagation."
   }
 }
+
+run "colocated_external_iam_opt_out_creates_zero_sas_or_perimeters" {
+  command = plan
+
+  variables {
+    project_id                              = "demo-colocated-extiam"
+    region                                  = "us-central1"
+    manage_apis                             = false
+    create_shared_bucket                    = false
+    create_worm_archive_bucket              = false
+    create_eval_dataset                     = false
+    create_vertex_connection                = false
+    create_shared_bucket_lister_role        = false
+    create_logging_link                     = false
+    create_service_accounts                 = false
+    manage_dataset_iam                      = false
+    shared_bucket_lister_role_name          = "projects/demo-colocated-extiam/roles/shared_bucket_lister"
+    vertex_connection_service_account_email = "bqcx-123456-test@gcp-sa-bigquery-condel.iam.gserviceaccount.com"
+  }
+
+  assert {
+    condition = (
+      length(google_service_account.open_staging) == 0
+      && length(google_service_account.restricted_staging) == 0
+      && length(google_service_account.judge) == 0
+      && length(google_bigquery_dataset_iam_member.open_staging_viewer) == 0
+      && length(google_project_iam_audit_config.data_access) == 0
+      && length(google_access_context_manager_service_perimeter.bq_eval) == 0
+    )
+    error_message = "Co-located opt-out mode with create_service_accounts = false and manage_dataset_iam = false must not create SAs, dataset IAM, audit logs, or VPC-SC."
+  }
+}

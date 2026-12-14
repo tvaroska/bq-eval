@@ -326,3 +326,113 @@ run "reject_regulated_prod_without_kms" {
     google_bigquery_dataset.silver,
   ]
 }
+
+run "standalone_provisions_dedicated_least_privilege_sas_by_default" {
+  command = plan
+
+  variables {
+    project_id     = "demo-bq-eval-iam"
+    region         = "us-central1"
+    hub_project_id = "demo-bq-eval-hub"
+  }
+
+  assert {
+    condition = (
+      length(google_service_account.open_staging) == 1
+      && length(google_service_account.restricted_staging) == 1
+      && length(google_service_account.judge) == 1
+      && length(google_service_account.handoff_transfer) == 1
+      && google_service_account.handoff_transfer[0].project == "demo-bq-eval-hub"
+    )
+    error_message = "Standalone mode with hub_project_id must provision 4 dedicated service accounts (Open, Restricted, Judge, Hub Transfer)."
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_dataset_iam_member.open_staging_viewer) == 2
+      && !contains(keys(google_bigquery_dataset_iam_member.open_staging_viewer), "silver_restricted")
+      && !contains(keys(google_bigquery_dataset_iam_member.open_staging_viewer), "silver_internal")
+      && length(google_bigquery_dataset_iam_member.open_staging_editor) == 2
+      && !contains(keys(google_bigquery_dataset_iam_member.open_staging_editor), "eval_internal")
+      && length(google_bigquery_dataset_iam_member.handoff_transfer_regional_viewer) == 1
+      && google_bigquery_dataset_iam_member.handoff_transfer_regional_viewer[0].dataset_id == "agent_eval_handoff"
+      && length(google_bigquery_connection_iam_member.judge_connection_user) == 1
+    )
+    error_message = "Open SA must have zero restricted grants, Hub transfer SA must read agent_eval_handoff only, and Judge SA must bind connectionUser."
+  }
+}
+
+run "regulated_prod_enables_audit_logs_authorized_views_and_vpc_sc_perimeter" {
+  command = plan
+
+  variables {
+    project_id                           = "demo-bq-eval-sec"
+    project_number                       = "123456789012"
+    deployment_profile                   = "regulated_prod"
+    power_policy                         = "active"
+    kms_key_name                         = "projects/demo-bq-eval-sec/locations/us/keyRings/bq/cryptoKeys/bq"
+    storage_kms_key_name                 = "projects/demo-bq-eval-sec/locations/us-central1/keyRings/gcs/cryptoKeys/gcs"
+    hub_project_id                       = "demo-bq-eval-hub"
+    manage_authorized_views              = true
+    enable_vpc_sc_perimeter              = true
+    vpc_sc_access_policy_id              = "987654321098"
+    vpc_sc_dry_run                       = false
+    vpc_sc_egress_target_project_numbers = ["210987654321"]
+    workflow_events_sor_writer_members   = ["serviceAccount:sor-writer@demo-bq-eval-sec.iam.gserviceaccount.com"]
+    eval_reader_members                  = ["group:finops@example.com"]
+  }
+
+  assert {
+    condition = (
+      length(google_project_iam_audit_config.data_access) == 3
+      && length(output.data_access_audit_log_services) == 3
+      && length(google_bigquery_dataset_access.gold_internal_authorized_views) == 5
+      && length(google_bigquery_dataset_access.silver_internal_authorized_views) == 3
+      && length(google_bigquery_dataset_iam_member.workflow_events_sor_writers) == 1
+      && length(google_bigquery_dataset_iam_member.eval_readers) == 1
+    )
+    error_message = "regulated_prod must enable Data Access audit logs across 3 services and wire opt-in authorized views and reader/writer bindings."
+  }
+
+  assert {
+    condition = (
+      length(google_access_context_manager_service_perimeter.bq_eval) == 1
+      && google_access_context_manager_service_perimeter.bq_eval[0].use_explicit_dry_run_spec == false
+      && output.vpc_sc_perimeter_name == "accessPolicies/987654321098/servicePerimeters/bq_eval_perimeter"
+    )
+    error_message = "Opt-in enforced VPC-SC perimeter must target projects/project_number under vpc_sc_access_policy_id."
+  }
+}
+
+run "reject_regulated_prod_without_service_accounts" {
+  command = plan
+
+  variables {
+    project_id              = "demo-bq-eval-nosa"
+    deployment_profile      = "regulated_prod"
+    kms_key_name            = "projects/demo-bq-eval-nosa/locations/us/keyRings/bq/cryptoKeys/bq"
+    storage_kms_key_name    = "projects/demo-bq-eval-nosa/locations/us-central1/keyRings/gcs/cryptoKeys/gcs"
+    hub_project_id          = "demo-bq-eval-hub"
+    create_service_accounts = false
+  }
+
+  expect_failures = [
+    google_bigquery_data_transfer_config.daily_quota_guarded_judge,
+    google_bigquery_data_transfer_config.refresh_gold_open_staging,
+    google_bigquery_data_transfer_config.refresh_gold_restricted_staging,
+    google_bigquery_data_transfer_config.hub_handoff_transfer,
+  ]
+}
+
+run "reject_vpc_sc_without_policy_or_project_number" {
+  command = plan
+
+  variables {
+    project_id              = "demo-bq-eval-novpc"
+    enable_vpc_sc_perimeter = true
+  }
+
+  expect_failures = [
+    google_access_context_manager_service_perimeter.bq_eval,
+  ]
+}

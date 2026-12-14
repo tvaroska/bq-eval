@@ -456,14 +456,15 @@ def test_null_count_raises() -> None:
     }
     with pytest.raises(ValidationError, match="gwet_ac2"):
         mapping_to_summary({**cal_row, "gwet_ac2": None})
-    with pytest.raises(ValidationError, match="judged_samples >= 100"):
-        mapping_to_summary({**cal_row, "risk_tier": "RL-1", "gwet_ac2": 0.9})
-    assert (
-        mapping_to_summary(
-            {**cal_row, "risk_tier": "RL-1", "judged_samples": 100, "gwet_ac2": 0.88}
-        ).risk_tier
-        == "RL-1"
-    )
+    for regulated_tier in ("RL-1", "RL-2"):
+        with pytest.raises(ValidationError, match="judged_samples >= 100"):
+            mapping_to_summary({**cal_row, "risk_tier": regulated_tier, "gwet_ac2": 0.9})
+        assert (
+            mapping_to_summary(
+                {**cal_row, "risk_tier": regulated_tier, "judged_samples": 100, "gwet_ac2": 0.88}
+            ).risk_tier
+            == regulated_tier
+        )
 
     scored = mapping_to_summary({**cal_row, "gwet_ac2": 0.86})
     unjudged = mapping_to_summary({**valid_unjudged_row, "apphub_application_id": "idle-app"})

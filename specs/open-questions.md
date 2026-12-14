@@ -1,7 +1,7 @@
 ---
 type: atom
 related:
-  - "open-defects.md"
+  - "../docs/roadmap.md"
   - "layers.md"
   - "silver.md"
   - "shapes.md"
@@ -12,7 +12,7 @@ tags: [bq-eval]
 
 # Open Questions
 
-> What is undecided or still requires live-environment verification. Settled decisions live in [silver.md](silver.md), [gold.md](gold.md), [clouds.md](clouds.md), [capacity.md](capacity.md), and the design notes; verified open code, security, calibration, FinOps, and doc defects live in [open-defects.md](open-defects.md).
+> What is undecided or still requires live-environment verification. Settled decisions live in [silver.md](silver.md), [gold.md](gold.md), [clouds.md](clouds.md), [capacity.md](capacity.md), and the design notes; scheduled execution items and open defects live in [docs/roadmap.md](../docs/roadmap.md).
 
 ## Tests on the trace store (live probes & remaining perimeter checks)
 
@@ -55,7 +55,7 @@ Tested live in BigQuery (2026-11-26 & 2026-11-27): `TO_JSON_STRING(PARSE_JSON(..
 
 The Silver parity run (2026-11-26) is in [design/silver.md](../design/silver.md); the two-project region-to-hub live runs — 2026-12-01 (`3a1f689`) and 2026-12-13 (`935aa2e`, `git_dirty: false`, `sql_changed_since_live_capture: false`, `region_hub_live_receipt.json`, superseding 2026-12-05 `19bcec3`) — are in [design/operations.md](../design/operations.md).
 
-- **Still unprobed live:** org-level **VPC-SC**, live **Cloud KMS `US`/`EU` CMEK**, live `terraform apply`, multi-project isolated `workflow_events`, `INFORMATION_SCHEMA.TABLE_STORAGE` time-travel bytes, dual-human SME sheets (`0` collected), and non-GCP Iceberg spokes.
+- **Still unprobed live:** org-level **VPC-SC** (opt-in Terraform perimeter added in `ADR-077`), live **Cloud KMS `US`/`EU` CMEK**, live `terraform apply` (incl. `ADR-077` SAs, IAM, audit logs, and authorized views), live Cloud Billing `FOCUS 1.2` export sync (`ADR-077`), multi-project isolated `workflow_events`, `INFORMATION_SCHEMA.TABLE_STORAGE` time-travel bytes, dual-human SME sheets (`0` collected), and non-GCP Iceberg spokes.
 
 ## Open after capacity export `1.3` and the single hand-off dataset (`ADR-059`, `ADR-061`)
 

@@ -1,5 +1,5 @@
 {
-  "checked": 175,
+  "checked": 178,
   "generated_statements": [
     "build_ai_generate_table_judge_sql",
     "build_ai_evaluate_agent_sql"
@@ -11,6 +11,11 @@
       "checked": 3,
       "skipped": 1,
       "total": 4
+    },
+    "gold/hub/billing_reconciliation.sql": {
+      "checked": 3,
+      "skipped": 0,
+      "total": 3
     },
     "gold/hub/cpvo_views.sql": {
       "checked": 1,
@@ -280,6 +285,7 @@
   "skipped": 26,
   "sql_file_sha256": {
     "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
+    "gold/hub/billing_reconciliation.sql": "423f6dff27c4eb801262f85b0622d7ae2cbc24fead8f0970773c277d8dd0395e",
     "gold/hub/cpvo_views.sql": "8c0f07ecbd2ef29c2cdc7898fd716099b85835b0af3066439034324ecdc51d26",
     "gold/hub/finops_monitoring.sql": "7926fbf9e52dd26c786041b8f74a89b1b95074b82d4c620d716b7fe0838b87ca",
     "gold/hub/handoff_health.sql": "ce88f42ca945b0b7fb74707bed7750fdad305a7347a1ff1af978e8472ca7927f",
@@ -304,7 +310,7 @@
     "gold/regional/trace_waterfall.sql": "419d10a477d9bb60a64880c86e5e218965fa20b2a5ab0cdc118fd6e962a43466",
     "gold/shared/calibrated_summary.sql": "727e2b85b208e90a4cabe4f4bbbb01785e2616662c06e92f74b741d627f479fc",
     "gold/shared/calibration_status.sql": "3bfade797fd49d89d740445db5e510d456cdb2a7320b11c97dc7050a63c34dad",
-    "gold/shared/calibration_views.sql": "794654275fae1da4dd3d995cdd857ab7cc18a5c240c621337c50e953f29a8509",
+    "gold/shared/calibration_views.sql": "16d5e38d6cb3215e753c08181f3029bf758cfc95aa3e5f28df13ef9342abacb6",
     "gold/shared/cost_views.sql": "f1c32f622596332666a0c45a14e4ccfbb7bb0eb145b2175992d16cd1a84dd90e",
     "gold/shared/ddl.sql": "ba5d5d1fbd8083f4120a3469f4c87b6997a9e89b61ef41adcac3fc6bd804821a",
     "gold/shared/handoff_ddl.sql": "36f2e515ea52d4dca1a2c88b85ab32b04c9056cd95faa6027a892b567bffc740",

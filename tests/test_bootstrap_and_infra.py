@@ -28,7 +28,10 @@ from bq_eval.deploy.engine.bq_client import (
     CliProcessHooks,
     bq_cli_query_runner,
 )
-from bq_eval.deploy.engine.silver_deploy import _validate_view_columns_ordered
+from bq_eval.deploy.engine.silver_deploy import (
+    _validate_view_columns_ordered,
+    build_gold_view_authorizations,
+)
 from scripts.empirical_proof import (
     BlindHumanLabelRow,
     analyze_unconfounded_context_cliff_arms,
@@ -237,6 +240,7 @@ def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
         "versions.tf",
         "variables.tf",
         "main.tf",
+        "iam_and_security.tf",
         "outputs.tf",
         "tests/standalone.tftest.hcl",
         "tests/colocated.tftest.hcl",
@@ -666,3 +670,134 @@ def test_bq_cli_query_runner_max_bytes_billed_and_lakehouse_params() -> None:
     assert "`cold-proj-01.aws_glue_catalog.otel_bronze._AllSpans`" in joined
     assert "format = 'ICEBERG'" in joined
     assert "gs://cold-proj-01/iceberg/metadata/v1.metadata.json" in joined
+
+
+def _scan_hcl_line(
+    raw_line: str,
+    *,
+    stack: list[str],
+    path_name: str,
+) -> str | None:
+    pairs = {"{": "}", "[": "]", "(": ")"}
+    closing = set(pairs.values())
+    in_str = False
+    escaped = False
+    for idx, ch in enumerate(raw_line):
+        if not in_str and (ch == "#" or raw_line[idx : idx + 2] == "//"):
+            break
+        if not in_str and raw_line[idx : idx + 2] == "<<":
+            match = re.match(r"<<-?([A-Za-z0-9_]+)\s*$", raw_line[idx:])
+            if match is not None:
+                return match.group(1)
+        if ch == '"' and not escaped:
+            in_str = not in_str
+        elif not in_str and ch in pairs:
+            stack.append(pairs[ch])
+        elif not in_str and ch in closing:
+            assert stack and stack[-1] == ch, f"Unbalanced {ch!r} in {path_name}"
+            stack.pop()
+        escaped = ch == "\\" and not escaped and in_str
+    assert not in_str, f"Unclosed string literal in {path_name}"
+    return None
+
+
+def _assert_hcl_delimiters_balanced(path: Path) -> None:
+    heredoc: str | None = None
+    stack: list[str] = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        if heredoc is not None:
+            if raw_line.strip() == heredoc:
+                heredoc = None
+            continue
+        heredoc = _scan_hcl_line(raw_line, stack=stack, path_name=path.name)
+    assert heredoc is None and not stack, (
+        f"Unclosed HCL construct in {path.name}: heredoc={heredoc} stack={stack}"
+    )
+
+
+@pytest.mark.unit
+def test_terraform_iam_audit_authorized_views_and_vpc_sc_contracts() -> None:
+    """Verify G-01 Terraform SAs, least-privilege dataset IAM, audit logs, authorized views, and VPC-SC."""
+    tf_dir = REPO_ROOT / "terraform"
+    for hcl_path in (
+        *sorted(tf_dir.glob("*.tf")),
+        *sorted((tf_dir / "tests").glob("*.tftest.hcl")),
+    ):
+        _assert_hcl_delimiters_balanced(hcl_path)
+
+    tf_main = (tf_dir / "main.tf").read_text(encoding="utf-8")
+    tf_sec = (tf_dir / "iam_and_security.tf").read_text(encoding="utf-8")
+    tf_vars = (tf_dir / "variables.tf").read_text(encoding="utf-8")
+    tf_out = (tf_dir / "outputs.tf").read_text(encoding="utf-8")
+    all_tf = "\n".join((tf_main, tf_sec, tf_vars, tf_out))
+
+    # Never use authoritative dataset IAM policies/bindings that wipe external ACLs.
+    assert "google_bigquery_dataset_iam_policy" not in all_tf
+    assert "google_bigquery_dataset_iam_binding" not in all_tf
+    assert not re.search(r'location\s*=\s*"global"', all_tf)
+
+    # All four dedicated SAs exist and are wired into scheduled queries with regulated_prod preconditions.
+    for sa_res in ("open_staging", "restricted_staging", "judge", "handoff_transfer"):
+        assert f'resource "google_service_account" "{sa_res}"' in tf_sec
+    for eff_local in (
+        "local.effective_open_staging_sa_email",
+        "local.effective_restricted_staging_sa_email",
+        "local.effective_judge_sa_email",
+        "local.effective_handoff_transfer_sa_email",
+    ):
+        assert eff_local in tf_main
+
+    # Open Staging SA must NEVER hold grants on silver_restricted, silver_internal, or agent_eval_internal.
+    open_viewer_block = re.search(
+        r"open_staging_viewer_datasets\s*=\s*\{([^}]+)\}", tf_sec, re.DOTALL
+    )
+    open_editor_block = re.search(
+        r"open_staging_editor_datasets\s*=\s*\{([^}]+)\}", tf_sec, re.DOTALL
+    )
+    assert open_viewer_block is not None and open_editor_block is not None
+    open_combined = open_viewer_block.group(1) + "\n" + open_editor_block.group(1)
+    for forbidden in ("silver_restricted", "silver_internal", "eval_internal"):
+        assert forbidden not in open_combined, f"Open Staging SA must not reference {forbidden}"
+
+    # Hub transfer SA reads regional agent_eval_handoff ONLY.
+    assert (
+        'resource "google_bigquery_dataset_iam_member" "handoff_transfer_regional_viewer"' in tf_sec
+    )
+    assert 'resource "google_bigquery_connection_iam_member" "judge_connection_user"' in tf_sec
+
+    # Data Access audit logs cover BigQuery, GCS, and Cloud KMS across all three log types.
+    assert 'resource "google_project_iam_audit_config" "data_access"' in tf_sec
+    for svc in ("bigquery.googleapis.com", "storage.googleapis.com", "cloudkms.googleapis.com"):
+        assert f'"{svc}"' in tf_sec
+    for log_type in ("ADMIN_READ", "DATA_READ", "DATA_WRITE"):
+        assert f'log_type         = "{log_type}"' in tf_sec
+
+    # Opt-in VPC-SC perimeter enforces policy ID + project number precondition and protects core APIs.
+    assert 'resource "google_access_context_manager_service_perimeter" "bq_eval"' in tf_sec
+    assert 'var.vpc_sc_access_policy_id != "" && var.project_number != ""' in tf_sec
+    for api in (
+        "bigquery.googleapis.com",
+        "storage.googleapis.com",
+        "aiplatform.googleapis.com",
+        "cloudkms.googleapis.com",
+        "logging.googleapis.com",
+        "cloudtrace.googleapis.com",
+    ):
+        assert f'"{api}"' in tf_vars
+
+    # Opt-in Terraform authorized views stay in exact 1:1 parity with Python bootstrap view authorizations.
+    py_auth = build_gold_view_authorizations(DeploySettings(project_id="parity-proj"))
+    tf_internal_block = re.search(
+        r"gold_internal_authorized_views\s*=\s*toset\(\[([^\]]+)\]\)", tf_sec, re.DOTALL
+    )
+    tf_silver_block = re.search(
+        r"gold_staged_authorized_views\s*=\s*toset\(\[([^\]]+)\]\)", tf_sec, re.DOTALL
+    )
+    assert tf_internal_block is not None and tf_silver_block is not None
+    tf_internal_views = set(re.findall(r'"([^"]+)"', tf_internal_block.group(1)))
+    tf_silver_views = set(re.findall(r'"([^"]+)"', tf_silver_block.group(1)))
+    assert tf_internal_views == {v for _, _, v in py_auth["agent_eval_internal"]}
+    assert tf_silver_views == {v for _, _, v in py_auth["silver_internal"]}
+    assert 'output "service_account_emails"' in tf_out
+    assert 'output "data_access_audit_log_services"' in tf_out
+    assert 'output "vpc_sc_perimeter_name"' in tf_out

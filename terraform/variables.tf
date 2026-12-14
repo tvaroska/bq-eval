@@ -504,3 +504,172 @@ variable "labels" {
     workload   = "bq-eval"
   }
 }
+
+variable "create_service_accounts" {
+  description = "Provision dedicated least-privilege service accounts for Open staging, Restricted staging, Judge, and (when hub_project_id is set) Hub hand-off transfer whenever explicit *_service_account_email overrides are empty."
+  type        = bool
+  default     = true
+}
+
+variable "manage_dataset_iam" {
+  description = "Bind additive least-privilege BigQuery dataset, project jobUser, and Vertex AI connectionUser IAM roles for active operational service accounts and optional reader/writer lists (never uses authoritative dataset IAM policies)."
+  type        = bool
+  default     = true
+}
+
+variable "workflow_events_sor_writer_members" {
+  description = "Optional IAM members (e.g. serviceAccount:...) granted roles/bigquery.dataEditor strictly on the workflow_events_sor landing dataset."
+  type        = list(string)
+  default     = []
+}
+
+variable "workflow_events_platform_writer_members" {
+  description = "Optional IAM members granted roles/bigquery.dataEditor strictly on the workflow_events_platform landing dataset."
+  type        = list(string)
+  default     = []
+}
+
+variable "workflow_events_app_writer_members" {
+  description = "Optional IAM members granted roles/bigquery.dataEditor strictly on the workflow_events_app landing dataset."
+  type        = list(string)
+  default     = []
+}
+
+variable "eval_reader_members" {
+  description = "Optional operator or BI IAM members (e.g. group:finops@example.com) granted roles/bigquery.dataViewer on agent_eval (text-free open Gold dataset)."
+  type        = list(string)
+  default     = []
+}
+
+variable "handoff_reader_members" {
+  description = "Optional IAM members granted roles/bigquery.dataViewer on agent_eval_handoff (text-free hand-off dataset)."
+  type        = list(string)
+  default     = []
+}
+
+variable "enable_data_access_audit_logs" {
+  description = "Enable ADMIN_READ, DATA_READ, and DATA_WRITE Cloud Audit Logs on BigQuery, Cloud Storage, and Cloud KMS (auto-enabled under deployment_profile = regulated_prod)."
+  type        = bool
+  default     = false
+}
+
+variable "audit_log_exempted_members" {
+  description = "Optional IAM members exempted from Data Access audit logs (keep empty in regulated_prod unless explicitly approved)."
+  type        = list(string)
+  default     = []
+}
+
+variable "manage_authorized_views" {
+  description = "Opt-in declarative google_bigquery_dataset_access bindings for Gold authorized views on agent_eval_internal and silver_internal (enable on pass 2 after bq-eval bootstrap creates the views)."
+  type        = bool
+  default     = false
+}
+
+variable "enable_vpc_sc_perimeter" {
+  description = "Opt-in org-level VPC Service Controls perimeter protecting BigQuery, GCS, Vertex AI, KMS, Logging, and Trace around project_number."
+  type        = bool
+  default     = false
+}
+
+variable "project_number" {
+  description = "Numeric GCP project number required when enable_vpc_sc_perimeter = true."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.project_number == "" || can(regex("^[0-9]{6,20}$", var.project_number))
+    error_message = "project_number must be empty or a 6-20 digit numeric GCP project number."
+  }
+}
+
+variable "vpc_sc_access_policy_id" {
+  description = "Numeric Access Context Manager access policy ID required when enable_vpc_sc_perimeter = true."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.vpc_sc_access_policy_id == "" || can(regex("^[0-9]{6,20}$", var.vpc_sc_access_policy_id))
+    error_message = "vpc_sc_access_policy_id must be empty or a 6-20 digit numeric Access Policy ID."
+  }
+}
+
+variable "vpc_sc_perimeter_name" {
+  description = "Short resource identifier for the VPC-SC service perimeter under vpc_sc_access_policy_id."
+  type        = string
+  default     = "bq_eval_perimeter"
+  validation {
+    condition     = can(regex("^[a-zA-Z][a-zA-Z0-9_]{2,49}$", var.vpc_sc_perimeter_name))
+    error_message = "vpc_sc_perimeter_name must start with a letter and contain 3-50 letters, digits, or underscores."
+  }
+}
+
+variable "vpc_sc_perimeter_title" {
+  description = "Human-readable title for the VPC-SC service perimeter."
+  type        = string
+  default     = "BQ Eval Data Perimeter"
+}
+
+variable "vpc_sc_dry_run" {
+  description = "Deploy the VPC-SC perimeter in dry-run spec mode when true, or enforced status mode when false."
+  type        = bool
+  default     = true
+}
+
+variable "vpc_sc_additional_project_numbers" {
+  description = "Optional additional numeric GCP project numbers (e.g., Gold Hub project number) included inside the same VPC-SC perimeter."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for n in var.vpc_sc_additional_project_numbers : can(regex("^[0-9]{6,20}$", n))])
+    error_message = "Every entry in vpc_sc_additional_project_numbers must be a 6-20 digit numeric GCP project number."
+  }
+}
+
+variable "vpc_sc_restricted_services" {
+  description = "Google Cloud APIs protected by the VPC-SC perimeter."
+  type        = list(string)
+  default = [
+    "bigquery.googleapis.com",
+    "storage.googleapis.com",
+    "aiplatform.googleapis.com",
+    "cloudkms.googleapis.com",
+    "logging.googleapis.com",
+    "cloudtrace.googleapis.com",
+  ]
+}
+
+variable "vpc_sc_access_levels" {
+  description = "Optional full Access Level resource names permitted to cross the VPC-SC perimeter."
+  type        = list(string)
+  default     = []
+}
+
+variable "vpc_sc_ingress_identities" {
+  description = "Optional IAM principals permitted via VPC-SC ingress rule to reach restricted services in the perimeter (e.g., cross-project Hub transfer SA)."
+  type        = list(string)
+  default     = []
+}
+
+variable "vpc_sc_ingress_source_project_numbers" {
+  description = "Optional external numeric GCP project numbers allowed as sources for vpc_sc_ingress_identities (defaults to access_level = '*' when empty)."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for n in var.vpc_sc_ingress_source_project_numbers : can(regex("^[0-9]{6,20}$", n))])
+    error_message = "Every entry in vpc_sc_ingress_source_project_numbers must be a 6-20 digit numeric GCP project number."
+  }
+}
+
+variable "vpc_sc_egress_target_project_numbers" {
+  description = "Optional external numeric GCP project numbers (e.g., Hub project outside perimeter) permitted as VPC-SC egress destinations for BigQuery/GCS hand-off."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for n in var.vpc_sc_egress_target_project_numbers : can(regex("^[0-9]{6,20}$", n))])
+    error_message = "Every entry in vpc_sc_egress_target_project_numbers must be a 6-20 digit numeric GCP project number."
+  }
+}
+
+variable "vpc_sc_egress_identities" {
+  description = "Optional IAM principals allowed to use vpc_sc_egress_target_project_numbers (defaults to identity_type = ANY_SERVICE_ACCOUNT when empty)."
+  type        = list(string)
+  default     = []
+}

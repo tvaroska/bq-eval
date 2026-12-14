@@ -75,8 +75,8 @@ def _required_ac2_for_risk_tier(risk_tier: str | None) -> float:
 
 
 def _required_min_samples_for_risk_tier(risk_tier: str | None) -> int:
-    """Return minimum judged / paired SME label floor (`100` for `RL-1` or unknown, `10` otherwise)."""
-    if _normalize_risk_tier(risk_tier) == "RL-1":
+    """Return minimum judged / paired SME label floor (`100` for `RL-1`, `RL-2`, or unknown, `10` otherwise)."""
+    if _normalize_risk_tier(risk_tier) in ("RL-1", "RL-2"):
         return MIN_RL1_CALIBRATED_SAMPLES
     return MIN_CALIBRATED_JUDGED_SAMPLES
 

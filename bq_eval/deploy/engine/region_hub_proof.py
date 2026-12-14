@@ -744,13 +744,6 @@ def _validate_view_parity_section(
     payload: Mapping[str, object],
     expected_hub_views: Sequence[str] | None,
 ) -> list[str]:
-    hub_views_expected = (
-        list(expected_hub_views)
-        if expected_hub_views is not None
-        else extract_view_names(
-            render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-check"))
-        )
-    )
     parity = payload.get("view_parity")
     if not isinstance(parity, list):
         return ["view_parity must be a list of per-view records."]
@@ -759,6 +752,17 @@ def _validate_view_parity_section(
         for item in parity
         if isinstance(item, Mapping) and item.get("view_name")
     }
+    if not seen_views:
+        return ["view_parity must record at least one gold-hub view."]
+    if expected_hub_views is None and payload.get("sql_changed_since_live_capture") is True:
+        return []
+    hub_views_expected = (
+        list(expected_hub_views)
+        if expected_hub_views is not None
+        else extract_view_names(
+            render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-check"))
+        )
+    )
     missing_views = sorted(set(hub_views_expected) - seen_views)
     return [f"view_parity missing gold-hub views: {missing_views}"] if missing_views else []
 

@@ -76,3 +76,23 @@ output "workflow_events_dataset_ids" {
     app      = local.effective_workflow_events_app_dataset_id
   }
 }
+
+output "service_account_emails" {
+  description = "Effective operational service account emails (explicit overrides or Terraform-provisioned SAs)."
+  value = {
+    open_staging       = local.effective_open_staging_sa_email
+    restricted_staging = local.effective_restricted_staging_sa_email
+    judge              = local.effective_judge_sa_email
+    handoff_transfer   = local.effective_handoff_transfer_sa_email
+  }
+}
+
+output "data_access_audit_log_services" {
+  description = "GCP services configured with ADMIN_READ, DATA_READ, and DATA_WRITE audit logs."
+  value       = local.effective_enable_data_access_audits ? sort(tolist(local.audit_log_services)) : []
+}
+
+output "vpc_sc_perimeter_name" {
+  description = "Full Access Context Manager VPC-SC service perimeter resource name (null when disabled)."
+  value       = var.enable_vpc_sc_perimeter ? google_access_context_manager_service_perimeter.bq_eval[0].name : null
+}

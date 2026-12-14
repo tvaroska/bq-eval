@@ -282,8 +282,8 @@ def _assert_multiregion_capacity_export_v12(hub: OfflineSqlRunner) -> None:
 
 
 @pytest.mark.sql_runner
-def test_two_region_shared_app_id_isolates_all_27_hub_views_and_capacity_export() -> None:
-    """Two regions sharing identical `apphub_application_id` stay isolated across all 27 non-pricing Hub views."""
+def test_two_region_shared_app_id_isolates_all_29_hub_views_and_capacity_export() -> None:
+    """Two regions sharing identical `apphub_application_id` stay isolated across all 29 non-pricing Hub views."""
     hub_stmts = render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj"))
     hub_views = sorted(
         m.group(1).rsplit(".", 1)[-1]
@@ -293,7 +293,7 @@ def test_two_region_shared_app_id_isolates_all_27_hub_views_and_capacity_export(
     static_lookup_views = {"v_default_model_pricing", "v_risk_tier_agreement_gates"}
     assert static_lookup_views <= set(hub_views)
     non_pricing_views = [v for v in hub_views if v not in static_lookup_views]
-    assert len(non_pricing_views) == 27, (len(non_pricing_views), non_pricing_views)
+    assert len(non_pricing_views) == 29, (len(non_pricing_views), non_pricing_views)
 
     with (
         open_regional_runner(source_region="us-central1") as us_reg,
@@ -344,7 +344,7 @@ def test_two_region_shared_app_id_isolates_all_27_hub_views_and_capacity_export(
             ),
         )
 
-        # Every single one of the 27 non-pricing Hub views MUST expose `source_region`.
+        # Every single one of the 29 non-pricing Hub views MUST expose `source_region`.
         for vname in non_pricing_views:
             res = hub.query(f"SELECT * FROM `agent_eval.{vname}`")  # noqa: S608
             assert "source_region" in res.columns, f"{vname} missing source_region: {res.columns}"
@@ -395,6 +395,8 @@ def _assert_two_region_per_view_figures(hub: OfflineSqlRunner) -> None:
         "v_app_risk_governance",
         "v_lob_model_lifecycle_export",
         "v_focus_three_pool_hourly_chargeback",
+        "v_focus_billing_reconciliation",
+        "v_focus_billing_region_summary",
         "v_interaction_session_lineage",
         "v_nudge_feedback_summary",
         "v_live_slo_and_429_breaches",

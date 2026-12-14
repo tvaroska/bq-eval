@@ -131,16 +131,18 @@ def test_gold_summary_and_staged_mutants_killed() -> None:
             ],
             append=False,
         )
-        # RL-1 requires 100 pairs & 100 judged: 20 pairs on RL-1 MUST stay UNCALIBRATED (kills `100, 10 -> 10, 10` mutant).
-        runner.conn.execute(
-            "UPDATE silver_ref__app_registry SET risk_tier = 'RL-1' WHERE app_id = 'g-mut-app'"
-        )
+        # RL-1 and RL-2 require 100 pairs & 100 judged: 20 pairs MUST stay UNCALIBRATED (kills 100->10 mutants).
         seed_sme_confusion(runner, "g-mut-app", cm_ok)
-        rl1_row = runner.query(
-            "SELECT passes_irr_gate, calibration_status FROM `agent_eval.v_agent_eval_and_finops_summary` WHERE apphub_application_id = 'g-mut-app'"
-        ).rows[0]
-        assert int(str(rl1_row["passes_irr_gate"])) == 0
-        assert rl1_row["calibration_status"] == "UNCALIBRATED"
+        for regulated_tier in ("RL-1", "RL-2"):
+            runner.conn.execute(
+                "UPDATE silver_ref__app_registry SET risk_tier = ? WHERE app_id = 'g-mut-app'",
+                (regulated_tier,),
+            )
+            reg_row = runner.query(
+                "SELECT passes_irr_gate, calibration_status FROM `agent_eval.v_agent_eval_and_finops_summary` WHERE apphub_application_id = 'g-mut-app'"
+            ).rows[0]
+            assert int(str(reg_row["passes_irr_gate"])) == 0, regulated_tier
+            assert reg_row["calibration_status"] == "UNCALIBRATED", regulated_tier
 
         # Binary cut-point 0.80 (< 0.85) with high AC2 on RL-5 fails IRR gate in SQL (kills cut-point 0.85 mutant).
         runner.conn.execute(
