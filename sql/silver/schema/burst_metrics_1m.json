@@ -12,6 +12,8 @@
   {"name": "standard_spillover_requests", "type": "INT64", "mode": "REQUIRED", "description": "Upstream attempts served on Standard or Flex PayGo."},
   {"name": "involuntary_spillover_requests", "type": "INT64", "mode": "REQUIRED", "description": "Spillover attempts occurring while caller stayed within funded pool share."},
   {"name": "http_429_count", "type": "INT64", "mode": "REQUIRED", "description": "HTTP 429 responses observed across upstream legs in the minute."},
+  {"name": "rate_limit_429_count", "type": "INT64", "mode": "NULLABLE", "description": "Subset of http_429_count caused by caller quota or rate-limit exhaustion (NULL when gateway does not split 429 causes)."},
+  {"name": "capacity_contention_429_count", "type": "INT64", "mode": "NULLABLE", "description": "Subset of http_429_count caused by shared platform capacity contention (NULL when gateway does not split 429 causes)."},
   {"name": "gateway_failover_count", "type": "INT64", "mode": "REQUIRED", "description": "Healthy single-call upstream failover legs (attempt_index > 1) executed by the gateway."},
   {"name": "caller_retry_count", "type": "INT64", "mode": "REQUIRED", "description": "Caller-side SDK retry storm attempts detected after HTTP 429."}
 ]

@@ -32,6 +32,15 @@ from bq_eval.runner.engine.cache import (
     save_manifest_validation_cached,
     save_warehouse_template_disk,
 )
+from bq_eval.runner.engine.fixtures import (
+    BRONZE_LOG_EXTRA_COLS as BRONZE_LOG_EXTRA_COLS,
+)
+from bq_eval.runner.engine.fixtures import (
+    BRONZE_SPAN_EXTRA_COLS as BRONZE_SPAN_EXTRA_COLS,
+)
+from bq_eval.runner.engine.fixtures import (
+    SHAPE3_EXTRA_COLS as SHAPE3_EXTRA_COLS,
+)
 from bq_eval.runner.engine.loader import OfflineSqlRunner
 from bq_eval.runner.engine.procedures import StoredProcedureDef
 from bq_eval.runner.engine.tvf import TableFunctionDef
@@ -39,39 +48,6 @@ from bq_eval.runner.engine.tvf import TableFunctionDef
 SILVER_BOOT_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold", layer="silver")
 GOLD_BOOT_ORDER: tuple[str, ...] = manifest_paths_for_mode("gold", layer="gold")
 CI_ONLY_GOLD_BOOT_ORDER: tuple[str, ...] = manifest_ci_only_paths("gold")
-
-BRONZE_SPAN_EXTRA_COLS: tuple[str, ...] = (
-    "trace_id",
-    "span_id",
-    "parent_span_id",
-    "name",
-    "kind",
-    "start_time",
-    "end_time",
-    "receive_time",
-    "status",
-    "trace_state",
-    "attributes",
-    "resource",
-    "instrumentation_scope",
-    "events",
-    "links",
-)
-
-BRONZE_LOG_EXTRA_COLS: tuple[str, ...] = (
-    "insert_id",
-    "timestamp",
-    "receive_timestamp",
-    "log_id",
-    "log_name",
-    "trace",
-    "span_id",
-    "labels",
-    "json_payload",
-    "otel",
-)
-
-SHAPE3_EXTRA_COLS: tuple[str, ...] = ("dt", "hr", "ref_uri", "payload")
 
 
 @dataclass(frozen=True)
@@ -155,11 +131,18 @@ def _build_warehouse_template(boot_files: tuple[str, ...]) -> _CachedWarehouseTe
         )
 
     runner = OfflineSqlRunner(RunnerConfig(default_dataset="agent_eval"))
-    runner.load_rows("obs_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-    runner.load_rows("platform_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-    runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
-    runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
-    runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
+    bronze_seeds: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("obs_traces._AllSpans", BRONZE_SPAN_EXTRA_COLS),
+        ("platform_traces._AllSpans", BRONZE_SPAN_EXTRA_COLS),
+        ("obs_logs._AllLogs", BRONZE_LOG_EXTRA_COLS),
+        ("platform_logs._AllLogs", BRONZE_LOG_EXTRA_COLS),
+        ("silver_restricted.shape3_payloads", SHAPE3_EXTRA_COLS),
+    )
+    for bronze_table, extra_cols in bronze_seeds:
+        runner.load_rows(bronze_table, (), extra_columns=extra_cols)
+        sqlite_name = runner._resolve_sqlite_table_name(bronze_table)
+        if sqlite_name in runner._table_columns:
+            runner._ddl_table_columns[sqlite_name] = runner._table_columns[sqlite_name]
     register_bootstrap(runner, OFFLINE_DEPLOY_SETTINGS, files=boot_files)
     runner.clear_temp_stages()
     reg_fp = runner.registry.content_fingerprint
@@ -810,8 +793,9 @@ def populate_runner_from_spans(
         sla_latency_ms=sla_latency_ms,
     )
     runner.load_rows("obs_traces._AllSpans", bronze_spans, extra_columns=BRONZE_SPAN_EXTRA_COLS)
-    obs_logs = [row for row in bronze_logs if row.get("log_id") != "inference_request"]
-    platform_logs = [row for row in bronze_logs if row.get("log_id") == "inference_request"]
+    native_log_ids = {"inference_request", "aiplatform.googleapis.com/inference_request"}
+    obs_logs = [row for row in bronze_logs if row.get("log_id") not in native_log_ids]
+    platform_logs = [row for row in bronze_logs if row.get("log_id") in native_log_ids]
     runner.load_rows("obs_logs._AllLogs", obs_logs, extra_columns=BRONZE_LOG_EXTRA_COLS)
     runner.load_rows("platform_logs._AllLogs", platform_logs, extra_columns=BRONZE_LOG_EXTRA_COLS)
     if app_rows:

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from bq_eval.core.contract.types import NonNegFloat
 
@@ -47,12 +47,47 @@ class FinOpsTrafficType(StrEnum):
 
 
 class ServingTrafficType(StrEnum):
-    """Serving capacity fulfillment tier returned in `usage_metadata.traffic_type`."""
+    """Serving capacity fulfillment tier returned in `usage_metadata.traffic_type` or native `trafficType`."""
 
     PROVISIONED_THROUGHPUT = "PROVISIONED_THROUGHPUT"
     PRIORITY = "PRIORITY"
     STANDARD = "STANDARD"
+    DEFERRED = "DEFERRED"
+    OFFPEAK = "OFFPEAK"
     FLEX = "FLEX"
+
+
+_SERVING_TRAFFIC_TYPE_ALIASES: dict[str, ServingTrafficType] = {
+    "PROVISIONED_THROUGHPUT": ServingTrafficType.PROVISIONED_THROUGHPUT,
+    "PRIORITY": ServingTrafficType.PRIORITY,
+    "ON_DEMAND_PRIORITY": ServingTrafficType.PRIORITY,
+    "STANDARD": ServingTrafficType.STANDARD,
+    "ON_DEMAND": ServingTrafficType.STANDARD,
+    "DEFERRED": ServingTrafficType.DEFERRED,
+    "ON_DEMAND_DEFERRED": ServingTrafficType.DEFERRED,
+    "OFFPEAK": ServingTrafficType.OFFPEAK,
+    "ON_DEMAND_OFFPEAK": ServingTrafficType.OFFPEAK,
+    "FLEX": ServingTrafficType.FLEX,
+    "ON_DEMAND_FLEX": ServingTrafficType.FLEX,
+}
+
+
+def normalize_serving_traffic_type(
+    value: ServingTrafficType | str | None,
+) -> ServingTrafficType:
+    """Normalize provider serving-tier aliases (`ON_DEMAND*`, `DEFERRED`, `OFFPEAK`, legacy `FLEX`)."""
+    if isinstance(value, ServingTrafficType):
+        return value
+    if value is None:
+        return ServingTrafficType.STANDARD
+    cleaned = value.strip().upper()
+    resolved = _SERVING_TRAFFIC_TYPE_ALIASES.get(cleaned)
+    if resolved is None:
+        raise ValueError(
+            f"Unsupported serving_traffic_type {value!r}: expected one of "
+            f"{sorted(_SERVING_TRAFFIC_TYPE_ALIASES)}."
+        )
+    return resolved
 
 
 def _resolve_application_id(
@@ -186,6 +221,13 @@ class OTelGenAISpanRecord(BaseModel):
     session_id: str | None = None
     turn_index: int | None = Field(default=None, ge=0)
     attributes: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("serving_traffic_type", mode="before")
+    @classmethod
+    def _normalize_serving_tier(cls, value: object) -> object:
+        if isinstance(value, (ServingTrafficType, str)):
+            return normalize_serving_traffic_type(value)
+        return value
 
     @model_validator(mode="after")
     def _validate_tokens_and_times(self) -> OTelGenAISpanRecord:

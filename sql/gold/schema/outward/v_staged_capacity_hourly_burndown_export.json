@@ -7,7 +7,7 @@
   {"name": "model_name", "type": "STRING", "mode": "REQUIRED", "description": "Executed LLM or embedding model name billed in this hour."},
   {"name": "model", "type": "STRING", "mode": "REQUIRED", "description": "Capacity-export model alias matching model_name."},
   {"name": "finops_traffic_type", "type": "STRING", "mode": "NULLABLE", "description": "FinOps spend bucket lane: production_inference, conflict_escalation, agent_gym_eval, autorater_judge, optimize, or unclassified."},
-  {"name": "serving_traffic_type", "type": "STRING", "mode": "NULLABLE", "description": "Gateway or provider serving tier: PROVISIONED_THROUGHPUT, PRIORITY, STANDARD, or FLEX."},
+  {"name": "serving_traffic_type", "type": "STRING", "mode": "NULLABLE", "description": "Gateway or provider serving tier: PROVISIONED_THROUGHPUT, PRIORITY, STANDARD, DEFERRED, OFFPEAK, or legacy FLEX."},
   {"name": "distinct_traces", "type": "INT64", "mode": "REQUIRED", "description": "Count of distinct W3C traces contributing spans in this hourly bucket."},
   {"name": "span_count", "type": "INT64", "mode": "REQUIRED", "description": "Total priced model-call spans aggregated in this hourly bucket."},
   {"name": "ok_span_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of model-call spans completing with status_code OK."},

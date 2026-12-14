@@ -21,7 +21,7 @@
   {"name": "status_code", "type": "STRING", "mode": "NULLABLE", "description": "Span status code (OK or ERROR)."},
   {"name": "span_call_ok", "type": "BOOL", "mode": "NULLABLE", "description": "True when span and enclosing root succeeded without failure."},
   {"name": "finops_traffic_type", "type": "STRING", "mode": "NULLABLE", "description": "FinOps traffic lane classification."},
-  {"name": "serving_traffic_type", "type": "STRING", "mode": "NULLABLE", "description": "Serving tier (PROVISIONED_THROUGHPUT, PRIORITY, STANDARD, FLEX)."},
+  {"name": "serving_traffic_type", "type": "STRING", "mode": "NULLABLE", "description": "Serving tier (PROVISIONED_THROUGHPUT, PRIORITY, STANDARD, DEFERRED, OFFPEAK, or legacy FLEX)."},
   {"name": "request_type_header", "type": "STRING", "mode": "NULLABLE", "description": "Gateway request type routing header value."},
   {"name": "http_status_code", "type": "INT64", "mode": "NULLABLE", "description": "Observed HTTP status code for model or tool call."},
   {"name": "outcome_id", "type": "STRING", "mode": "NULLABLE", "description": "Associated business outcome identifier."},

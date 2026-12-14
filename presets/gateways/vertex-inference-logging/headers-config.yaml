@@ -1,0 +1,40 @@
+# Paved-road header propagation template for native Gemini platform
+# `aiplatform.googleapis.com/inference_request` metadata logging (`ADR-079`).
+# Copy into your HTTP client, SDK middleware, or L7 proxy header policy.
+preset: vertex-inference-logging
+log_id: aiplatform.googleapis.com/inference_request
+platform_log_sink_filter: >-
+  logName:"logs/aiplatform.googleapis.com%2Finference_request"
+  AND resource.labels.model_user_id!="count-tokens"
+
+# Required observability headers for caller attribution and 1:N span correlation:
+propagated_headers:
+  x-goog-agent-platform-observability-label-application: "${APP_ID}"
+  x-goog-agent-platform-observability-label-client-request-id: "${CLIENT_REQUEST_ID}"
+  x-goog-agent-platform-observability-label-span-id: "${OTEL_SPAN_ID}"
+  x-goog-agent-platform-observability-label-traffic-type: "${FINOPS_TRAFFIC_TYPE}"
+
+# Routing profiles (override `x-vertex-ai-llm-*` per workload lane):
+routing_profiles:
+  prod_pt_first_priority_spillover:
+    # Leave `x-vertex-ai-llm-request-type` unset so PT serves first and spills to Priority PayGo.
+    x-vertex-ai-llm-shared-request-type: "priority"
+  prod_hard_pt_only:
+    x-vertex-ai-llm-request-type: "dedicated"
+  eval_or_batch_shared_deferred:
+    # Explicitly bypass daytime PT and route to 0.5x Deferred PayGo.
+    x-vertex-ai-llm-request-type: "shared"
+    x-vertex-ai-llm-shared-request-type: "deferred"
+  offpeak_shared_scavenge:
+    x-vertex-ai-llm-request-type: "shared"
+    x-vertex-ai-llm-shared-request-type: "offpeak"
+
+# Documented native log exclusions (route through custom gateway / OTel spans instead):
+excluded_surfaces:
+  - chatCompletions
+  - embedContent
+  - predict
+  - fine_tuned_models
+  - batch_prediction_jobs
+  - custom_serving_containers
+  - client_cancelled_requests

@@ -46,6 +46,8 @@ class BurstMetric1mRow(BaseModel):
     standard_spillover_requests: int = Field(..., ge=0)
     involuntary_spillover_requests: int = Field(..., ge=0)
     http_429_count: int = Field(..., ge=0)
+    rate_limit_429_count: int | None = Field(default=None, ge=0)
+    capacity_contention_429_count: int | None = Field(default=None, ge=0)
     gateway_failover_count: int = Field(..., ge=0)
     caller_retry_count: int = Field(..., ge=0)
 

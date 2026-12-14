@@ -15,6 +15,8 @@
   {"name": "standard_spillover_requests", "type": "INT64", "mode": "REQUIRED", "description": "Count of Standard PayGo spillover requests in this minute."},
   {"name": "involuntary_spillover_requests", "type": "INT64", "mode": "REQUIRED", "description": "Count of involuntary spillover requests in this minute."},
   {"name": "http_429_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of HTTP 429 throttle responses in this minute."},
+  {"name": "rate_limit_429_count", "type": "INT64", "mode": "NULLABLE", "description": "Subset of http_429_count caused by caller rate-limit or quota exhaustion."},
+  {"name": "capacity_contention_429_count", "type": "INT64", "mode": "NULLABLE", "description": "Subset of http_429_count caused by shared platform capacity contention."},
   {"name": "gateway_failover_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of gateway failovers in this minute."},
   {"name": "caller_retry_count", "type": "INT64", "mode": "REQUIRED", "description": "Count of client caller retries in this minute."},
   {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this burst metric row."}

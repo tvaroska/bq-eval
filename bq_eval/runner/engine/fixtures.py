@@ -37,6 +37,40 @@ INDEXED_JOIN_COLS: tuple[str, ...] = (
     "app_id",
 )
 
+BRONZE_SPAN_EXTRA_COLS: tuple[str, ...] = (
+    "trace_id",
+    "span_id",
+    "parent_span_id",
+    "name",
+    "kind",
+    "start_time",
+    "end_time",
+    "receive_time",
+    "status",
+    "trace_state",
+    "attributes",
+    "resource",
+    "instrumentation_scope",
+    "events",
+    "links",
+)
+
+BRONZE_LOG_EXTRA_COLS: tuple[str, ...] = (
+    "insert_id",
+    "timestamp",
+    "receive_timestamp",
+    "log_id",
+    "log_name",
+    "trace",
+    "span_id",
+    "resource",
+    "labels",
+    "json_payload",
+    "otel",
+)
+
+SHAPE3_EXTRA_COLS: tuple[str, ...] = ("dt", "hr", "ref_uri", "payload")
+
 
 @dataclass(frozen=True)
 class SqliteLoadTarget:

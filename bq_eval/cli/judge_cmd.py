@@ -109,7 +109,7 @@ def register_judge_sql_subparser(
     sql_p.add_argument(
         "--flex",
         action="store_true",
-        help="Apply 0.5x FLEX PayGo pricing multiplier in --explain output.",
+        help="Apply 0.5x DEFERRED/OFFPEAK/legacy FLEX PayGo pricing multiplier in --explain output.",
     )
 
 

@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from bq_eval.core.contract.otel import GenAISpanKind, OTelGenAISpanRecord
-from bq_eval.core.contract.pricing import DEFAULT_MODEL_SKUS
+from bq_eval.core.contract.pricing import DEFAULT_MODEL_SKUS, MODEL_PRICING_SCHEDULE
 from bq_eval.core.engine.cost import compute_span_cost_usd
 from tests.conftest import REPO_ROOT, SQL_DIR, make_span, open_runner_for_spans
 
@@ -16,13 +16,16 @@ pytestmark = pytest.mark.sql_runner
 
 
 def test_pricing_empty_catalog_fallback_suffix_stripping_and_ddl_seed() -> None:
-    """`v_trace_waterfall` with an empty catalog prices Argon/suffixed Argon at $0.175 and marks unknown NULL."""
+    """Empty catalog falls back to `v_default_model_pricing`; effective-dated Python & SQL match historical vs current rates."""
     seed_text = (SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text(encoding="utf-8")
     assert "MERGE INTO `agent_eval.model_pricing_catalog`" in seed_text
     for sku in (
         "gemini-3.5-flash-lite",
         "gemini-3.8-flash",
         "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
         "text-embedding-005",
         "ai_evaluate_agent_managed",
     ):
@@ -85,12 +88,13 @@ def test_pricing_empty_catalog_fallback_suffix_stripping_and_ddl_seed() -> None:
             "WHERE trace_id = 'tr-unknown'"
         ).rows[0]
 
-    assert float(str(costs["tr-argon"])) == pytest.approx(0.175, abs=1e-12)
-    assert float(str(costs["tr-argon-001"])) == pytest.approx(0.175, abs=1e-12)
+    # Empty catalog falls back to current `v_default_model_pricing`: Argon 100K * $4/1M + 10K * $20/1M = $0.60.
+    assert float(str(costs["tr-argon"])) == pytest.approx(0.60, abs=1e-12)
+    assert float(str(costs["tr-argon-001"])) == pytest.approx(0.60, abs=1e-12)
     assert costs["tr-unknown"] is None
     assert int(str(unpriced["unpriced_spans"])) == 1
 
-    argon_suffixed = OTelGenAISpanRecord(
+    argon_hist = OTelGenAISpanRecord(
         trace_id="trace-arg-001",
         span_id="span-arg-001",
         start_time=base_dt,
@@ -101,14 +105,22 @@ def test_pricing_empty_catalog_fallback_suffix_stripping_and_ddl_seed() -> None:
         cached_input_tokens=0,
         output_tokens=10_000,
     )
-    assert compute_span_cost_usd(argon_suffixed) == pytest.approx(0.175, abs=1e-12)
-    unknown_span = argon_suffixed.model_copy(update={"model_name": "mystery-model-99"})
+    # Effective-dated Python cost matches historical 2026-11 ($0.175) and current 2026-12 ($0.60).
+    assert compute_span_cost_usd(argon_hist) == pytest.approx(0.175, abs=1e-12)
+    argon_curr = argon_hist.model_copy(
+        update={
+            "start_time": datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC),
+            "end_time": datetime(2026, 12, 14, 12, 0, 1, tzinfo=UTC),
+        }
+    )
+    assert compute_span_cost_usd(argon_curr) == pytest.approx(0.60, abs=1e-12)
+    unknown_span = argon_hist.model_copy(update={"model_name": "mystery-model-99"})
     with pytest.raises(ValueError, match="Unknown model_name"):
         compute_span_cost_usd(unknown_span)
 
 
 def test_sql_pricing_constants_match_python_default_model_skus() -> None:
-    """Parse SQL pricing constants in `pricing_seed.sql` and verify exact parity with `DEFAULT_MODEL_SKUS`."""
+    """Parse `v_default_model_pricing` and `MERGE` in `pricing_seed.sql` and verify 1:1 parity with Python."""
     cost_defs = [
         p.relative_to(REPO_ROOT).as_posix()
         for p in sorted((REPO_ROOT / "bq_eval").rglob("*.py"))
@@ -117,13 +129,13 @@ def test_sql_pricing_constants_match_python_default_model_skus() -> None:
     assert cost_defs == ["bq_eval/core/engine/cost.py"]
 
     seed_text = (SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text(encoding="utf-8")
-    merge_section = seed_text.split("MERGE INTO `agent_eval.model_pricing_catalog`", maxsplit=1)[1]
-    select_sku_re = re.compile(
+    view_section, merge_section = seed_text.split(
+        "MERGE INTO `agent_eval.model_pricing_catalog`", maxsplit=1
+    )
+    view_sku_re = re.compile(
         r"SELECT\s+'([^']+)'(?:\s+AS\s+model_name)?,\s*"
         r"'([^']+)'(?:\s+AS\s+provider)?,\s*"
         r"'([^']+)'(?:\s+AS\s+lifecycle_track)?,\s*"
-        r"TIMESTAMP\s+'[^']+'(?:\s+AS\s+effective_start)?,\s*"
-        r"TIMESTAMP\s+'[^']+'(?:\s+AS\s+effective_end)?,\s*"
         r"([0-9.]+)(?:\s+AS\s+input_usd_per_1m)?,\s*"
         r"([0-9.]+)(?:\s+AS\s+cached_input_usd_per_1m)?,\s*"
         r"([0-9.]+)(?:\s+AS\s+cache_write_5m_usd_per_1m)?,\s*"
@@ -135,13 +147,13 @@ def test_sql_pricing_constants_match_python_default_model_skus() -> None:
         r"([0-9.]+)(?:\s+AS\s+long_context_output_usd_per_1m)?",
         re.DOTALL,
     )
-    parsed_ddl: dict[
+    parsed_view: dict[
         str, tuple[str, str, float, float, float, float, float, float | None, float, float, float]
     ] = {}
-    for m in select_sku_re.finditer(merge_section):
+    for m in view_sku_re.finditer(view_section):
         thresh_raw = m.group(9)
         thresh: float | None = None if "NULL" in thresh_raw else float(thresh_raw)
-        parsed_ddl[m.group(1)] = (
+        parsed_view[m.group(1)] = (
             m.group(2),
             m.group(3),
             float(m.group(4)),
@@ -154,10 +166,10 @@ def test_sql_pricing_constants_match_python_default_model_skus() -> None:
             float(m.group(11)),
             float(m.group(12)),
         )
-    assert len(DEFAULT_MODEL_SKUS) == 9
-    assert set(parsed_ddl) == set(DEFAULT_MODEL_SKUS)
+    assert len(DEFAULT_MODEL_SKUS) == 11
+    assert set(parsed_view) == set(DEFAULT_MODEL_SKUS)
     for model_id, sku in DEFAULT_MODEL_SKUS.items():
-        row = parsed_ddl[model_id]
+        row = parsed_view[model_id]
         assert row[0] == sku.provider
         assert row[1] == sku.lifecycle_track
         assert row[7] == (
@@ -179,35 +191,120 @@ def test_sql_pricing_constants_match_python_default_model_skus() -> None:
             abs=1e-12,
         )
 
-    base_dt = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    merge_sku_re = re.compile(
+        r"SELECT\s+'([^']+)'(?:\s+AS\s+model_name)?,\s*"
+        r"'([^']+)'(?:\s+AS\s+provider)?,\s*"
+        r"'([^']+)'(?:\s+AS\s+lifecycle_track)?,\s*"
+        r"TIMESTAMP\s+'([^']+)'(?:\s+AS\s+effective_start)?,\s*"
+        r"TIMESTAMP\s+'([^']+)'(?:\s+AS\s+effective_end)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+input_usd_per_1m)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+cached_input_usd_per_1m)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+cache_write_5m_usd_per_1m)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+cache_write_1h_usd_per_1m)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+output_usd_per_1m)?,\s*"
+        r"(\d+|CAST\(NULL\s+AS\s+INT64\))(?:\s+AS\s+long_context_threshold_tokens)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+long_context_input_usd_per_1m)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+long_context_cached_usd_per_1m)?,\s*"
+        r"([0-9.]+)(?:\s+AS\s+long_context_output_usd_per_1m)?",
+        re.DOTALL,
+    )
+    parsed_schedule: dict[
+        tuple[str, str],
+        tuple[str, str, str, float, float, float, float, float, float | None, float, float, float],
+    ] = {}
+    for m in merge_sku_re.finditer(merge_section):
+        thresh_raw = m.group(11)
+        thresh_s: float | None = None if "NULL" in thresh_raw else float(thresh_raw)
+        parsed_schedule[(m.group(1), m.group(4))] = (
+            m.group(2),
+            m.group(3),
+            m.group(5),
+            float(m.group(6)),
+            float(m.group(7)),
+            float(m.group(8)),
+            float(m.group(9)),
+            float(m.group(10)),
+            thresh_s,
+            float(m.group(12)),
+            float(m.group(13)),
+            float(m.group(14)),
+        )
+    expected_schedule = {
+        (sku.model_name, sku.effective_start.strftime("%Y-%m-%d %H:%M:%S UTC")): sku
+        for sku in MODEL_PRICING_SCHEDULE
+    }
+    assert len(parsed_schedule) == len(MODEL_PRICING_SCHEDULE) == 20
+    assert set(parsed_schedule) == set(expected_schedule)
+    for key, sku in expected_schedule.items():
+        srow = parsed_schedule[key]
+        assert srow[0] == sku.provider
+        assert srow[1] == sku.lifecycle_track
+        assert srow[2] == sku.effective_end.strftime("%Y-%m-%d %H:%M:%S UTC")
+        assert srow[8] == (
+            float(sku.long_context_threshold_tokens)
+            if sku.long_context_threshold_tokens is not None
+            else None
+        )
+        assert (
+            srow[3],
+            srow[4],
+            srow[5],
+            srow[6],
+            srow[7],
+            srow[9],
+            srow[10],
+            srow[11],
+        ) == pytest.approx(
+            (
+                sku.input_usd_per_1m,
+                sku.cached_input_usd_per_1m,
+                sku.effective_cache_write_5m_usd_per_1m,
+                sku.effective_cache_write_1h_usd_per_1m,
+                sku.output_usd_per_1m,
+                sku.long_context_input_usd_per_1m,
+                sku.long_context_cached_usd_per_1m,
+                sku.long_context_output_usd_per_1m,
+            ),
+            abs=1e-12,
+        )
+
+    check_dates = (
+        datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC),
+        datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC),
+        datetime(2027, 1, 15, 12, 0, 0, tzinfo=UTC),
+    )
     test_spans: list[OTelGenAISpanRecord] = []
     expected_by_tid: dict[str, float] = {}
-    for idx, model_id in enumerate(DEFAULT_MODEL_SKUS):
-        for cliff_idx, in_tok in enumerate((100_000, 250_000)):
-            tid = f"tr-p-{idx}-{cliff_idx}"
-            is_emb = model_id == "text-embedding-005"
-            py_span = OTelGenAISpanRecord(
-                trace_id=tid,
-                span_id=f"sp-p-{idx}-{cliff_idx}",
-                start_time=base_dt + timedelta(seconds=idx * 2 + cliff_idx),
-                end_time=base_dt + timedelta(seconds=idx * 2 + cliff_idx + 1),
-                latency_ms=1000.0,
-                span_kind=GenAISpanKind.EMBEDDINGS if is_emb else GenAISpanKind.CHAT,
-                gcp_apphub_application_id="app-p",
-                model_name=model_id,
-                input_tokens=in_tok,
-                cached_input_tokens=0 if is_emb else 20_000,
-                output_tokens=0 if is_emb else 5_000,
-                thinking_tokens=0 if is_emb else 1_000,
-            )
-            test_spans.append(py_span)
-            expected_by_tid[tid] = compute_span_cost_usd(py_span)
+    for d_idx, base_dt in enumerate(check_dates):
+        for idx, model_id in enumerate(DEFAULT_MODEL_SKUS):
+            for cliff_idx, in_tok in enumerate((100_000, 250_000)):
+                tid = f"tr-p-{d_idx}-{idx}-{cliff_idx}"
+                is_emb = model_id == "text-embedding-005"
+                py_span = OTelGenAISpanRecord(
+                    trace_id=tid,
+                    span_id=f"sp-p-{d_idx}-{idx}-{cliff_idx}",
+                    start_time=base_dt + timedelta(seconds=idx * 2 + cliff_idx),
+                    end_time=base_dt + timedelta(seconds=idx * 2 + cliff_idx + 1),
+                    latency_ms=1000.0,
+                    span_kind=GenAISpanKind.EMBEDDINGS if is_emb else GenAISpanKind.CHAT,
+                    gcp_apphub_application_id="app-p",
+                    model_name=model_id,
+                    input_tokens=in_tok,
+                    cached_input_tokens=0 if is_emb else 20_000,
+                    cache_write_5m_tokens=0 if is_emb else 10_000,
+                    output_tokens=0 if is_emb else 5_000,
+                    thinking_tokens=0 if is_emb else 1_000,
+                )
+                test_spans.append(py_span)
+                expected_by_tid[tid] = compute_span_cost_usd(py_span)
 
     with open_runner_for_spans(test_spans) as runner:
         wf_costs = {
             str(r["trace_id"]): float(str(r["span_cost_usd"]))
             for r in runner.query(
-                "SELECT trace_id, span_cost_usd FROM `agent_eval.v_trace_waterfall` "
+                "SELECT trace_id, span_cost_usd "
+                "FROM `agent_eval.gold_trace_waterfall`("
+                "TIMESTAMP '2026-11-01 00:00:00 UTC', TIMESTAMP '2027-02-01 00:00:00 UTC') "
                 "WHERE model_name != 'none'"
             ).rows
         }

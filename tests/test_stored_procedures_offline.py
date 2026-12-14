@@ -601,10 +601,16 @@ def test_pricing_and_rubric_merges_update_matched_rows_and_ship_rap() -> None:
         )
         runner.register_sql((SQL_DIR / "gold" / "shared" / "pricing_seed.sql").read_text("utf-8"))
         runner.register_sql((SQL_DIR / "gold" / "shared" / "rubrics_seed.sql").read_text("utf-8"))
-        price_row = runner.query(
-            "SELECT input_usd_per_1m FROM `agent_eval.model_pricing_catalog` WHERE model_name = 'gemini-3.8-flash'"
-        ).rows[0]
-        assert float(str(price_row["input_usd_per_1m"])) == pytest.approx(0.15)
+        price_rows = {
+            str(r["effective_start"])[:10]: float(str(r["input_usd_per_1m"]))
+            for r in runner.query(
+                "SELECT effective_start, input_usd_per_1m "
+                "FROM `agent_eval.model_pricing_catalog` WHERE model_name = 'gemini-3.8-flash'"
+            ).rows
+        }
+        assert price_rows["2026-01-01"] == pytest.approx(0.15)
+        assert price_rows["2026-12-01"] == pytest.approx(0.75)
+        assert price_rows["2027-01-01"] == pytest.approx(1.50)
         rubric_row = runner.query(
             "SELECT rubric_prompt FROM `agent_eval.rubrics` WHERE rubric_id = 'groundedness_4pt_v1'"
         ).rows[0]

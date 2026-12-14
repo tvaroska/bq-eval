@@ -550,6 +550,8 @@ BEGIN TRANSACTION;
           IF(usage_hour IS NULL, '', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', usage_hour)), '|',
           COALESCE(apphub_application_id, ''), '|', COALESCE(model_name, ''), '|',
           COALESCE(CAST(otel_span_count AS STRING), ''), '|', COALESCE(CAST(server_request_count AS STRING), ''), '|',
+          COALESCE(CAST(server_rate_limit_429_count AS STRING), ''), '|', COALESCE(CAST(server_capacity_contention_429_count AS STRING), ''), '|',
+          COALESCE(CAST(tier_downgrade_count AS STRING), ''), '|', COALESCE(CAST(tier_backup_escalation_count AS STRING), ''), '|',
           COALESCE(CAST(otel_total_tokens AS STRING), ''), '|', COALESCE(CAST(server_total_tokens AS STRING), ''), '|',
           COALESCE(reconciliation_status, '')
         ))) AS rh FROM _xfer_gold_handoff_request_reconciliation
@@ -567,7 +569,9 @@ BEGIN TRANSACTION;
           IF(weighted_burndown_units IS NULL, '', CAST(CAST(ROUND(weighted_burndown_units * 1000000.0) AS INT64) AS STRING)), '|',
           IF(committed_capacity_units IS NULL, '', CAST(CAST(ROUND(committed_capacity_units * 1000000.0) AS INT64) AS STRING)), '|',
           IF(peak_burst_ratio IS NULL, '', CAST(CAST(ROUND(peak_burst_ratio * 1000000.0) AS INT64) AS STRING)), '|',
-          COALESCE(CAST(http_429_count AS STRING), '')
+          COALESCE(CAST(http_429_count AS STRING), ''), '|',
+          COALESCE(CAST(rate_limit_429_count AS STRING), ''), '|',
+          COALESCE(CAST(capacity_contention_429_count AS STRING), '')
         ))) AS rh FROM _xfer_gold_handoff_burst_metrics_1m
       )), 'empty'), '|',
       COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (

@@ -113,9 +113,13 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.platform_lo
   log_name STRING,
   trace STRING,
   span_id STRING,
+  resource STRUCT<type STRING, labels JSON>,
   labels JSON,
   json_payload JSON,
   otel JSON
 )
 PARTITION BY DATE(timestamp)
 CLUSTER BY log_id, trace, span_id;
+
+ALTER TABLE `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.platform_logs`
+  ADD COLUMN IF NOT EXISTS resource STRUCT<type STRING, labels JSON>;

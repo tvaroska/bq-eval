@@ -206,7 +206,12 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_kpi`(
     COUNTIF(w.status_code = 'OK') AS ok_span_count,
     COUNTIF(w.status_code = 'ERROR') AS error_span_count,
     COUNTIF(w.http_status_code = 429) AS http_429_count,
-    COUNTIF(UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN ('PRIORITY', 'STANDARD', 'FLEX')) AS spillover_span_count,
+    COUNTIF(
+      UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN (
+        'PRIORITY', 'STANDARD', 'DEFERRED', 'OFFPEAK', 'FLEX',
+        'ON_DEMAND', 'ON_DEMAND_PRIORITY', 'ON_DEMAND_DEFERRED', 'ON_DEMAND_OFFPEAK', 'ON_DEMAND_FLEX'
+      )
+    ) AS spillover_span_count,
     SUM(w.input_tokens) AS input_tokens,
     SUM(w.cached_input_tokens) AS cached_input_tokens,
     SUM(w.cached_input_tokens) AS cached_tokens,
@@ -240,7 +245,9 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_request_reconci
     IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
     model_name, otel_span_count, server_request_count,
     caller_retry_count, gateway_failover_attempts, inferred_ambiguous_count, otel_429_count,
-    server_429_count, otel_total_tokens, server_total_tokens, token_drift_pct,
+    server_429_count, server_rate_limit_429_count, server_capacity_contention_429_count,
+    tier_downgrade_count, tier_backup_escalation_count,
+    otel_total_tokens, server_total_tokens, token_drift_pct,
     pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count, reconciliation_status,
     IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0) AS sanitized_cnt
   FROM `agent_eval.gold_inference_request_reconciliation`(from_time, to_time)
@@ -351,6 +358,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_burst_metrics_1
     window_sec, weighted_burndown_units,
     committed_capacity_units, peak_burst_ratio, pt_requests, priority_spillover_requests,
     standard_spillover_requests, involuntary_spillover_requests, http_429_count,
+    rate_limit_429_count, capacity_contention_429_count,
     gateway_failover_count, caller_retry_count,
     IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, 1, 0)
       + IF(REGEXP_CONTAINS(trace_owner_app_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_owner_app_id) > 64, 1, 0)

@@ -18,7 +18,12 @@ SELECT
   COUNTIF(w.status_code = 'OK') AS ok_span_count,
   COUNTIF(w.status_code = 'ERROR') AS error_span_count,
   COUNTIF(w.http_status_code = 429) AS http_429_count,
-  COUNTIF(UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN ('PRIORITY', 'STANDARD', 'FLEX')) AS spillover_span_count,
+  COUNTIF(
+    UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN (
+      'PRIORITY', 'STANDARD', 'DEFERRED', 'OFFPEAK', 'FLEX',
+      'ON_DEMAND', 'ON_DEMAND_PRIORITY', 'ON_DEMAND_DEFERRED', 'ON_DEMAND_OFFPEAK', 'ON_DEMAND_FLEX'
+    )
+  ) AS spillover_span_count,
   SUM(w.input_tokens) AS input_tokens,
   SUM(w.cached_input_tokens) AS cached_input_tokens,
   SUM(w.cached_input_tokens) AS cached_tokens,

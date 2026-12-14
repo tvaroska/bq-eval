@@ -12,6 +12,7 @@ from bq_eval.core.contract.pricing import (
     STANDARD_PAYGO_MULTIPLIER,
     ModelPricingSKU,
     normalize_model_name,
+    resolve_model_pricing_sku,
 )
 
 
@@ -32,7 +33,7 @@ def _resolve_span_sku(
             f"Cannot price non-zero tokens on span {span.span_id!r} with model_name={span.model_name!r}."
         )
     normalized = normalize_model_name(span.model_name)
-    resolved = DEFAULT_MODEL_SKUS.get(normalized)
+    resolved = resolve_model_pricing_sku(span.model_name, at_time=span.start_time)
     if resolved is None:
         raise ValueError(
             f"Unknown model_name {span.model_name!r} (normalized {normalized!r}): "
@@ -95,10 +96,14 @@ def _paygo_multiplier_for_span(
     span: OTelGenAISpanRecord,
     sku: ModelPricingSKU,
 ) -> float:
-    """Return PayGo billing multiplier (`1.8x` Priority, `0.5x` Flex, `1.0x` Standard/PT)."""
+    """Return PayGo billing multiplier (`1.8x` Priority, `0.5x` Deferred/Off-Peak/legacy Flex, `1.0x` Standard/PT)."""
     if span.serving_traffic_type == ServingTrafficType.PRIORITY:
         return sku.priority_paygo_multiplier
-    if span.serving_traffic_type == ServingTrafficType.FLEX:
+    if span.serving_traffic_type in (
+        ServingTrafficType.DEFERRED,
+        ServingTrafficType.OFFPEAK,
+        ServingTrafficType.FLEX,
+    ):
         return sku.flex_paygo_multiplier
     return STANDARD_PAYGO_MULTIPLIER
 

@@ -15,6 +15,10 @@ SELECT
   SUM(inferred_ambiguous_count) AS inferred_ambiguous_count,
   SUM(otel_429_count) AS otel_429_count,
   SUM(server_429_count) AS server_429_count,
+  SUM(COALESCE(server_rate_limit_429_count, 0)) AS server_rate_limit_429_count,
+  SUM(COALESCE(server_capacity_contention_429_count, 0)) AS server_capacity_contention_429_count,
+  SUM(COALESCE(tier_downgrade_count, 0)) AS tier_downgrade_count,
+  SUM(COALESCE(tier_backup_escalation_count, 0)) AS tier_backup_escalation_count,
   SUM(otel_total_tokens) AS otel_total_tokens,
   SUM(server_total_tokens) AS server_total_tokens,
   CASE
@@ -424,6 +428,8 @@ burst_5m AS (
     ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
     COALESCE(trace_owner_app_id, 'unregistered_app') AS apphub_application_id,
     MAX(peak_burst_ratio) AS peak_burst_ratio,
+    SUM(COALESCE(rate_limit_429_count, 0)) AS rate_limit_429_count,
+    SUM(COALESCE(capacity_contention_429_count, 0)) AS capacity_contention_429_count,
     SUM(gateway_failover_count) AS gateway_failover_count,
     SUM(caller_retry_count) AS burst_caller_retry_count
   FROM `${BURST_METRICS_RELATION}`
@@ -435,6 +441,8 @@ SELECT
   b.apphub_application_id,
   b.span_count,
   b.http_429_count,
+  COALESCE(bm.rate_limit_429_count, 0) AS rate_limit_429_count,
+  COALESCE(bm.capacity_contention_429_count, 0) AS capacity_contention_429_count,
   100.0 * SAFE_DIVIDE(b.http_429_count, NULLIF(b.span_count, 0)) AS http_429_rate_pct,
   100.0 * SAFE_DIVIDE(b.rule0_fail_count, NULLIF(b.span_count, 0)) AS rule0_fail_rate_pct,
   b.p95_latency_ms,

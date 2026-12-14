@@ -71,8 +71,14 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1
   standard_spillover_requests INT64 NOT NULL,
   involuntary_spillover_requests INT64 NOT NULL,
   http_429_count INT64 NOT NULL,
+  rate_limit_429_count INT64,
+  capacity_contention_429_count INT64,
   gateway_failover_count INT64 NOT NULL,
   caller_retry_count INT64 NOT NULL
 )
 PARTITION BY DATE(minute_utc)
 CLUSTER BY runtime_pool_id, trace_owner_app_id;
+
+ALTER TABLE `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m`
+  ADD COLUMN IF NOT EXISTS rate_limit_429_count INT64,
+  ADD COLUMN IF NOT EXISTS capacity_contention_429_count INT64;

@@ -20,7 +20,7 @@
   {"name": "upstream_endpoint_location", "type": "STRING", "mode": "NULLABLE", "description": "bq_eval.upstream_endpoint_location upstream serving region or multi-region."},
   {"name": "runtime_lane", "type": "STRING", "mode": "NULLABLE", "description": "bq_eval.runtime_lane execution lane (gateway -> root -> call precedence)."},
   {"name": "state_mode", "type": "STRING", "mode": "NULLABLE", "description": "bq_eval.state_mode stateless or stateful session ownership mode."},
-  {"name": "serving_tier", "type": "STRING", "mode": "NULLABLE", "description": "bq_eval.serving_tier (PROVISIONED_THROUGHPUT, PRIORITY, STANDARD, FLEX)."},
+  {"name": "serving_tier", "type": "STRING", "mode": "NULLABLE", "description": "bq_eval.serving_tier (PROVISIONED_THROUGHPUT, PRIORITY, STANDARD, DEFERRED, OFFPEAK, or legacy FLEX)."},
   {"name": "traffic_type", "type": "STRING", "mode": "NULLABLE", "description": "bq_eval.traffic_type attribution class (platform gateway span preferred over application span)."},
   {"name": "traffic_type_attested", "type": "BOOL", "mode": "NULLABLE", "description": "TRUE when traffic_type came from a platform-class span, FALSE when application-emitted, NULL when traffic_type is NULL."},
   {"name": "thought_signature_present", "type": "BOOL", "mode": "NULLABLE", "description": "bq_eval.thought_signature_present multi-turn reasoning signature preservation flag."},

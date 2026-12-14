@@ -111,6 +111,14 @@
       "covers": "Gateway inference_request logs covering 1:N failover attempts, duplicate request_id dedup, 3P inferred_ambiguous vs dedicated inferred pool tiering, and unregistered caller (M19-0)"
     },
     {
+      "file": "synthetic_alllogs_native_inference_requests.jsonl",
+      "provenance": "SYNTHETIC_UNTIL_RECORDED",
+      "target_table": "platform_logs._AllLogs",
+      "row_count": 7,
+      "sha256": "22beb7f169e787a147d71cbd6e64108445a4cfd40423a3dadf29c6d1e96acc4e",
+      "covers": "Native Gemini platform aiplatform.googleapis.com/inference_request logs covering 1P Gemini 4 PT ptCharged* burndown, 3P Claude rawPredictDetails exclusive-to-inclusive conversion + appended standard header guard + server trafficType, DEFERRED/OFFPEAK tier transitions, count-tokens exclusion, and 429 rate-limit vs capacity-contention split (M19-F, ADR-079)"
+    },
+    {
       "file": "synthetic_capacity_pools.jsonl",
       "provenance": "SYNTHETIC_UNTIL_RECORDED",
       "target_table": "capacity_pools",

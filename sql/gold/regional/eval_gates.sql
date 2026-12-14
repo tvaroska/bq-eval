@@ -414,7 +414,10 @@ finops_rollup AS (
       )
     ) AS denied_model_cnt,
     COUNTIF(
-      UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN ('PRIORITY', 'STANDARD', 'FLEX')
+      UPPER(COALESCE(w.serving_traffic_type, 'STANDARD')) IN (
+        'PRIORITY', 'STANDARD', 'DEFERRED', 'OFFPEAK', 'FLEX',
+        'ON_DEMAND', 'ON_DEMAND_PRIORITY', 'ON_DEMAND_DEFERRED', 'ON_DEMAND_OFFPEAK', 'ON_DEMAND_FLEX'
+      )
       AND w.model_name != 'none'
     ) AS spillover_cnt,
     LOGICAL_OR(w.is_long_context_cliff) AS hit_cliff,

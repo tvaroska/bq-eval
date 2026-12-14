@@ -15,6 +15,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
       r.client_request_id, r.span_id, COALESCE(r.attempt_index, 1) AS attempt_index,
       r.request_time, r.response_model, r.request_model,
       r.serving_tier, r.tier_source, r.pool_id, r.runtime_pool_id, r.http_status_code, r.traffic_type,
+      r.weighted_burndown_units AS ra_weighted_burndown_units,
       JSON_VALUE(r.labels, '$.request_type_header') AS request_type_header,
       (r.input_tokens IS NOT NULL OR r.output_tokens IS NOT NULL OR r.cache_read_tokens IS NOT NULL OR r.cache_write_5m_tokens IS NOT NULL OR r.cache_write_1h_tokens IS NOT NULL OR r.reasoning_tokens IS NOT NULL) AS r_has_usage,
       GREATEST(0, COALESCE(r.input_tokens, 0) - COALESCE(r.cache_read_tokens, 0) - COALESCE(r.cache_write_5m_tokens, 0) - COALESCE(r.cache_write_1h_tokens, 0)) AS att_uncached_tokens,
@@ -39,9 +40,23 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
         REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ra.response_model, ra.request_model, mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:\d{3}|ga|rc|qcd|preview)$', '')
       ) AS norm_model_name,
       mc.provider AS span_provider, mc.runtime_lane, mc.state_mode,
-      COALESCE(ra.serving_tier, mc.serving_tier, 'STANDARD') AS att_serving_tier,
+      CASE UPPER(TRIM(COALESCE(ra.serving_tier, mc.serving_tier, 'STANDARD')))
+        WHEN 'PROVISIONED_THROUGHPUT' THEN 'PROVISIONED_THROUGHPUT'
+        WHEN 'ON_DEMAND_PRIORITY' THEN 'PRIORITY'
+        WHEN 'PRIORITY' THEN 'PRIORITY'
+        WHEN 'ON_DEMAND' THEN 'STANDARD'
+        WHEN 'STANDARD' THEN 'STANDARD'
+        WHEN 'ON_DEMAND_DEFERRED' THEN 'DEFERRED'
+        WHEN 'DEFERRED' THEN 'DEFERRED'
+        WHEN 'ON_DEMAND_OFFPEAK' THEN 'OFFPEAK'
+        WHEN 'OFFPEAK' THEN 'OFFPEAK'
+        WHEN 'ON_DEMAND_FLEX' THEN 'FLEX'
+        WHEN 'FLEX' THEN 'FLEX'
+        ELSE UPPER(TRIM(COALESCE(ra.serving_tier, mc.serving_tier, 'STANDARD')))
+      END AS att_serving_tier,
       COALESCE(ra.tier_source, 'span') AS att_tier_source,
       ra.pool_id AS att_pool_id, ra.runtime_pool_id AS att_runtime_pool_id, ra.request_type_header AS att_type_header,
+      ra.ra_weighted_burndown_units,
       COALESCE(ra.attempt_index, 1) AS attempt_index,
       (ra.span_id IS NOT NULL) AS has_req_row,
       COALESCE(mc.traffic_type, ra.traffic_type, 'production_inference') AS finops_traffic_type,
@@ -99,31 +114,42 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
       COALESCE(c.m_mct, d.min_cache_tokens, 0) AS min_cache_tokens,
       IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) AS eff_cliff_threshold,
       (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) AS has_sku_match,
-      (COALESCE(c.m_mct, d.min_cache_tokens, 0) <= 0 OR c.prompt_context_tokens >= COALESCE(c.m_mct, d.min_cache_tokens, 0)) AS att_meets_floor,
+      ((c.has_req_row AND NOT c.has_usage AND COALESCE(c.ra_http_status_code, 200) >= 400) OR COALESCE(c.m_mct, d.min_cache_tokens, 0) <= 0 OR c.prompt_context_tokens >= COALESCE(c.m_mct, d.min_cache_tokens, 0)) AS att_meets_floor,
       (IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens)) AS att_is_cliff,
-      -- Fallback provider burndown multipliers (`specs/capacity.md`): 1x/0.1x/4x at <= 200K total context; 2x/0.2x/7.5x above the cliff.
+      -- Prefer server-attested `ptCharged*` burndown when logged (`ADR-079`), else fall back to provider weights (`specs/capacity.md`).
+      COALESCE(
+        c.ra_weighted_burndown_units,
+        CASE
+          WHEN IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) THEN
+            (COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) * c.uncached_input_tokens)
+            + (COALESCE(c.m_blc, d.burndown_long_cached_weight, 0.2) * c.cached_input_tokens)
+            + ((COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_b5, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
+            + ((COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_b1, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
+            + (COALESCE(c.m_blo, d.burndown_long_output_weight, 7.5) * (c.output_tokens + c.thinking_tokens))
+          ELSE
+            (COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0) * c.uncached_input_tokens)
+            + (COALESCE(c.m_bc, d.burndown_cached_weight, 0.1) * c.cached_input_tokens)
+            + (COALESCE(c.m_b5, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
+            + (COALESCE(c.m_b1, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
+            + (COALESCE(c.m_bo, d.burndown_output_weight, 4.0) * (c.output_tokens + c.thinking_tokens))
+        END
+      ) AS att_burndown,
       CASE
-        WHEN IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) THEN
-          (COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) * c.uncached_input_tokens)
-          + (COALESCE(c.m_blc, d.burndown_long_cached_weight, 0.2) * c.cached_input_tokens)
-          + ((COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_b5, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
-          + ((COALESCE(c.m_blu, d.burndown_long_uncached_weight, 2.0) / COALESCE(NULLIF(COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0), 0.0), 1.0)) * COALESCE(c.m_b1, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
-          + (COALESCE(c.m_blo, d.burndown_long_output_weight, 7.5) * (c.output_tokens + c.thinking_tokens))
-        ELSE
-          (COALESCE(c.m_bu, d.burndown_uncached_weight, 1.0) * c.uncached_input_tokens)
-          + (COALESCE(c.m_bc, d.burndown_cached_weight, 0.1) * c.cached_input_tokens)
-          + (COALESCE(c.m_b5, d.burndown_cache_write_5m_weight, 1.0) * c.cache_write_5m_tokens)
-          + (COALESCE(c.m_b1, d.burndown_cache_write_1h_weight, 1.0) * c.cache_write_1h_tokens)
-          + (COALESCE(c.m_bo, d.burndown_output_weight, 4.0) * (c.output_tokens + c.thinking_tokens))
-      END AS att_burndown,
-      CASE
-        WHEN NOT c.has_usage OR NOT (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) THEN CAST(NULL AS FLOAT64)
+        WHEN NOT (c.m_mn IS NOT NULL OR d.model_name IS NOT NULL) THEN CAST(NULL AS FLOAT64)
+        WHEN c.has_req_row AND NOT c.has_usage AND COALESCE(c.ra_http_status_code, 200) >= 400 THEN 0.0
+        WHEN NOT c.has_usage THEN CAST(NULL AS FLOAT64)
         WHEN c.prompt_context_tokens = 0 AND c.output_tokens = 0 AND c.thinking_tokens = 0 THEN 0.0
         ELSE
-          -- Priority PayGo spillover defaults to 1.8x base rate (`specs/gold.md`).
+          -- Priority PayGo spillover defaults to 1.8x; Deferred/Off-Peak/legacy Flex default to 0.5x (`ADR-079`).
           (CASE UPPER(COALESCE(c.att_serving_tier, 'STANDARD'))
             WHEN 'PRIORITY' THEN COALESCE(c.m_pm, d.priority_paygo_multiplier, 1.8)
+            WHEN 'ON_DEMAND_PRIORITY' THEN COALESCE(c.m_pm, d.priority_paygo_multiplier, 1.8)
+            WHEN 'DEFERRED' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)
+            WHEN 'ON_DEMAND_DEFERRED' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)
+            WHEN 'OFFPEAK' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)
+            WHEN 'ON_DEMAND_OFFPEAK' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)
             WHEN 'FLEX' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)
+            WHEN 'ON_DEMAND_FLEX' THEN COALESCE(c.m_fm, d.flex_paygo_multiplier, 0.5)
             ELSE 1.0 END) * (
             CASE
               WHEN IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) IS NOT NULL AND c.prompt_context_tokens > IF(c.m_mn IS NOT NULL, c.m_lct, d.long_context_threshold_tokens) THEN

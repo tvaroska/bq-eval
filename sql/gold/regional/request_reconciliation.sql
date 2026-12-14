@@ -1,4 +1,4 @@
--- Gold Gateway Request Reconciliation Table Function & Its Look-Back View (`ADR-048`, `ADR-049`).
+-- Gold Gateway Request Reconciliation Table Function & Its Look-Back View (`ADR-048`, `ADR-049`, `ADR-079`).
 -- Strict open-only boundary: reads ONLY `silver_open`, `silver_ref`, and `agent_eval`.
 -- Never touches `silver_restricted`, `silver_internal`, Shape-3 BigLake, or Bronze tables.
 
@@ -15,7 +15,69 @@ WITH req_raw AS (
       REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:ga|rc|qcd|preview)$', ''),
       REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(response_model, request_model, 'none')), r'@.*$', ''), r'^.*/', ''), r'-(?:\d{3}|ga|rc|qcd|preview)$', '')
     ) AS model_name,
-    attempt_index, http_status_code, tier_source, serving_tier,
+    attempt_index, http_status_code, throttle_cause, tier_source, serving_tier, requested_serving_tier,
+    CASE
+      WHEN requested_serving_tier IS NULL OR serving_tier IS NULL THEN CAST(NULL AS STRING)
+      WHEN CASE UPPER(serving_tier)
+          WHEN 'PROVISIONED_THROUGHPUT' THEN 4
+          WHEN 'PRIORITY' THEN 3
+          WHEN 'ON_DEMAND_PRIORITY' THEN 3
+          WHEN 'STANDARD' THEN 2
+          WHEN 'ON_DEMAND' THEN 2
+          WHEN 'DEFERRED' THEN 1
+          WHEN 'ON_DEMAND_DEFERRED' THEN 1
+          WHEN 'OFFPEAK' THEN 1
+          WHEN 'ON_DEMAND_OFFPEAK' THEN 1
+          WHEN 'FLEX' THEN 1
+          WHEN 'ON_DEMAND_FLEX' THEN 1
+          ELSE 0
+        END
+        < CASE UPPER(requested_serving_tier)
+          WHEN 'PROVISIONED_THROUGHPUT' THEN 4
+          WHEN 'PRIORITY' THEN 3
+          WHEN 'ON_DEMAND_PRIORITY' THEN 3
+          WHEN 'STANDARD' THEN 2
+          WHEN 'ON_DEMAND' THEN 2
+          WHEN 'DEFERRED' THEN 1
+          WHEN 'ON_DEMAND_DEFERRED' THEN 1
+          WHEN 'OFFPEAK' THEN 1
+          WHEN 'ON_DEMAND_OFFPEAK' THEN 1
+          WHEN 'FLEX' THEN 1
+          WHEN 'ON_DEMAND_FLEX' THEN 1
+          ELSE 0
+        END
+        THEN 'DOWNGRADE'
+      WHEN CASE UPPER(serving_tier)
+          WHEN 'PROVISIONED_THROUGHPUT' THEN 4
+          WHEN 'PRIORITY' THEN 3
+          WHEN 'ON_DEMAND_PRIORITY' THEN 3
+          WHEN 'STANDARD' THEN 2
+          WHEN 'ON_DEMAND' THEN 2
+          WHEN 'DEFERRED' THEN 1
+          WHEN 'ON_DEMAND_DEFERRED' THEN 1
+          WHEN 'OFFPEAK' THEN 1
+          WHEN 'ON_DEMAND_OFFPEAK' THEN 1
+          WHEN 'FLEX' THEN 1
+          WHEN 'ON_DEMAND_FLEX' THEN 1
+          ELSE 0
+        END
+        > CASE UPPER(requested_serving_tier)
+          WHEN 'PROVISIONED_THROUGHPUT' THEN 4
+          WHEN 'PRIORITY' THEN 3
+          WHEN 'ON_DEMAND_PRIORITY' THEN 3
+          WHEN 'STANDARD' THEN 2
+          WHEN 'ON_DEMAND' THEN 2
+          WHEN 'DEFERRED' THEN 1
+          WHEN 'ON_DEMAND_DEFERRED' THEN 1
+          WHEN 'OFFPEAK' THEN 1
+          WHEN 'ON_DEMAND_OFFPEAK' THEN 1
+          WHEN 'FLEX' THEN 1
+          WHEN 'ON_DEMAND_FLEX' THEN 1
+          ELSE 0
+        END
+        THEN 'BACKUP_ESCALATION'
+      ELSE 'MATCHED'
+    END AS tier_transition,
     JSON_VALUE(labels, '$.request_type_header') AS request_type_header,
     GREATEST(COALESCE(input_tokens, 0), COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_5m_tokens, 0) + COALESCE(cache_write_1h_tokens, 0)) + COALESCE(output_tokens, 0) + COALESCE(reasoning_tokens, 0) AS req_total_tokens
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`(from_time, to_time)
@@ -49,9 +111,14 @@ server_hourly AS (
   SELECT
     TIMESTAMP_TRUNC(request_time, HOUR) AS usage_hour, apphub_application_id, model_name,
     COUNT(*) AS server_request_count, COUNTIF(attempt_index > 1) AS server_failover_attempts,
-    COUNTIF(http_status_code = 429) AS server_429_count, COUNTIF(tier_source = 'inferred_ambiguous') AS inferred_ambiguous_count,
+    COUNTIF(http_status_code = 429) AS server_429_count,
+    COUNTIF(http_status_code = 429 AND throttle_cause = 'rate_limit_exceeded') AS server_rate_limit_429_count,
+    COUNTIF(http_status_code = 429 AND throttle_cause = 'capacity_contention') AS server_capacity_contention_429_count,
+    COUNTIF(tier_transition = 'DOWNGRADE') AS tier_downgrade_count,
+    COUNTIF(tier_transition = 'BACKUP_ESCALATION') AS tier_backup_escalation_count,
+    COUNTIF(tier_source = 'inferred_ambiguous' AND NOT (COALESCE(http_status_code, 200) >= 400 AND serving_tier IS NULL)) AS inferred_ambiguous_count,
     SUM(req_total_tokens) AS server_total_tokens,
-    COUNTIF(UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(request_type_header, '')) != 'shared') AS pt_eligible_involuntary_spillover_count,
+    COUNTIF(NOT (COALESCE(http_status_code, 200) >= 400 AND serving_tier IS NULL) AND UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(request_type_header, '')) != 'shared') AS pt_eligible_involuntary_spillover_count,
     COUNTIF(LOWER(COALESCE(request_type_header, '')) = 'shared') AS intentional_shared_bypass_count
   FROM req_raw GROUP BY 1, 2, 3
 ),
@@ -65,6 +132,10 @@ joined_rec AS (
     COALESCE(s.server_failover_attempts, o.gateway_failover_attempts, 0) AS gateway_failover_attempts,
     COALESCE(s.inferred_ambiguous_count, 0) AS inferred_ambiguous_count,
     COALESCE(o.otel_429_count, 0) AS otel_429_count, COALESCE(s.server_429_count, 0) AS server_429_count,
+    COALESCE(s.server_rate_limit_429_count, 0) AS server_rate_limit_429_count,
+    COALESCE(s.server_capacity_contention_429_count, 0) AS server_capacity_contention_429_count,
+    COALESCE(s.tier_downgrade_count, 0) AS tier_downgrade_count,
+    COALESCE(s.tier_backup_escalation_count, 0) AS tier_backup_escalation_count,
     COALESCE(o.otel_total_tokens, 0) AS otel_total_tokens, COALESCE(s.server_total_tokens, 0) AS server_total_tokens,
     (s.server_request_count IS NOT NULL) AS has_server_rows,
     COALESCE(s.pt_eligible_involuntary_spillover_count, o.otel_pt_eligible_spillover_count, 0) AS pt_eligible_involuntary_spillover_count,
@@ -74,7 +145,9 @@ joined_rec AS (
 )
 SELECT
   usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count, caller_retry_count,
-  gateway_failover_attempts, inferred_ambiguous_count, otel_429_count, server_429_count, otel_total_tokens, server_total_tokens,
+  gateway_failover_attempts, inferred_ambiguous_count, otel_429_count, server_429_count,
+  server_rate_limit_429_count, server_capacity_contention_429_count, tier_downgrade_count, tier_backup_escalation_count,
+  otel_total_tokens, server_total_tokens,
   CASE WHEN NOT has_server_rows THEN 0.0 WHEN otel_total_tokens = 0 AND server_total_tokens = 0 THEN 0.0 WHEN server_total_tokens = 0 THEN 100.0
     ELSE 100.0 * SAFE_DIVIDE(CAST(otel_total_tokens - server_total_tokens AS FLOAT64), CAST(server_total_tokens AS FLOAT64)) END AS token_drift_pct,
   pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count,
@@ -96,6 +169,10 @@ SELECT
   inferred_ambiguous_count,
   otel_429_count,
   server_429_count,
+  server_rate_limit_429_count,
+  server_capacity_contention_429_count,
+  tier_downgrade_count,
+  tier_backup_escalation_count,
   otel_total_tokens,
   server_total_tokens,
   token_drift_pct,

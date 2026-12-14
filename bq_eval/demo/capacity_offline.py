@@ -27,7 +27,8 @@ _BURST_SELECT_COLS = (
     "minute_utc, runtime_pool_id, trace_owner_app_id, risk_tier, window_sec, "
     "weighted_burndown_units, committed_capacity_units, peak_burst_ratio, "
     "pt_requests, priority_spillover_requests, standard_spillover_requests, "
-    "involuntary_spillover_requests, http_429_count, gateway_failover_count, caller_retry_count"
+    "involuntary_spillover_requests, http_429_count, rate_limit_429_count, "
+    "capacity_contention_429_count, gateway_failover_count, caller_retry_count"
 )
 
 _Rows = Sequence[Mapping[str, object]]

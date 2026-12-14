@@ -65,11 +65,17 @@ def open_regional_runner(
     key = ("gold", source_region, session_user)
     if key not in _booted:
         template = OfflineSqlRunner(config)
-        template.load_rows("obs_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-        template.load_rows("platform_traces._AllSpans", (), extra_columns=BRONZE_SPAN_EXTRA_COLS)
-        template.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
-        template.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
-        template.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
+        for bronze_table, extra_cols in (
+            ("obs_traces._AllSpans", BRONZE_SPAN_EXTRA_COLS),
+            ("platform_traces._AllSpans", BRONZE_SPAN_EXTRA_COLS),
+            ("obs_logs._AllLogs", BRONZE_LOG_EXTRA_COLS),
+            ("platform_logs._AllLogs", BRONZE_LOG_EXTRA_COLS),
+            ("silver_restricted.shape3_payloads", SHAPE3_EXTRA_COLS),
+        ):
+            template.load_rows(bronze_table, (), extra_columns=extra_cols)
+            sqlite_name = template._resolve_sqlite_table_name(bronze_table)
+            if sqlite_name in template._table_columns:
+                template._ddl_table_columns[sqlite_name] = template._table_columns[sqlite_name]
         for _, stmt in render_bootstrap_statements(
             DeploySettings(
                 mode="gold",

@@ -156,7 +156,9 @@ BEGIN
       source_region, window_from_time, window_to_time,
       usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count,
       caller_retry_count, gateway_failover_attempts, inferred_ambiguous_count, otel_429_count,
-      server_429_count, otel_total_tokens, server_total_tokens, token_drift_pct,
+      server_429_count, server_rate_limit_429_count, server_capacity_contention_429_count,
+      tier_downgrade_count, tier_backup_escalation_count,
+      otel_total_tokens, server_total_tokens, token_drift_pct,
       pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count,
       reconciliation_status, staged_at
     )
@@ -164,7 +166,9 @@ BEGIN
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       usage_hour, apphub_application_id, model_name, otel_span_count, server_request_count,
       caller_retry_count, gateway_failover_attempts, inferred_ambiguous_count, otel_429_count,
-      server_429_count, otel_total_tokens, server_total_tokens, token_drift_pct,
+      server_429_count, server_rate_limit_429_count, server_capacity_contention_429_count,
+      tier_downgrade_count, tier_backup_escalation_count,
+      otel_total_tokens, server_total_tokens, token_drift_pct,
       pt_eligible_involuntary_spillover_count, intentional_shared_bypass_count,
       reconciliation_status, v_now AS staged_at
     FROM _tmp_open_req_rec;
@@ -240,6 +244,7 @@ BEGIN
       minute_utc, runtime_pool_id, trace_owner_app_id, risk_tier, window_sec, weighted_burndown_units,
       committed_capacity_units, peak_burst_ratio, pt_requests, priority_spillover_requests,
       standard_spillover_requests, involuntary_spillover_requests, http_429_count,
+      rate_limit_429_count, capacity_contention_429_count,
       gateway_failover_count, caller_retry_count, staged_at
     )
     SELECT
@@ -247,6 +252,7 @@ BEGIN
       minute_utc, runtime_pool_id, trace_owner_app_id, risk_tier, window_sec, weighted_burndown_units,
       committed_capacity_units, peak_burst_ratio, pt_requests, priority_spillover_requests,
       standard_spillover_requests, involuntary_spillover_requests, http_429_count,
+      rate_limit_429_count, capacity_contention_429_count,
       gateway_failover_count, caller_retry_count, v_now AS staged_at
     FROM _tmp_open_burst;
 
