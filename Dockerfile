@@ -12,6 +12,7 @@ COPY sql/ sql/
 COPY benchmarks/results/m2_live_receipt.json \
      benchmarks/results/m16_live_cloud_proof.json \
      benchmarks/results/m16_anonymized_traces_100.jsonl \
+     benchmarks/results/m19_pass_hat_k_live_receipt.json \
      benchmarks/results/m20_silver_gold_live_receipt.json \
      benchmarks/results/region_hub_live_receipt.json \
      benchmarks/results/bq_dry_run_receipt.json \

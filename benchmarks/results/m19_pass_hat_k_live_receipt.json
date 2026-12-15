@@ -1,0 +1,129 @@
+{
+  "captured_utc": "2026-12-15T10:16:19Z",
+  "cases": 20,
+  "cliff_guard": {
+    "blocked": true,
+    "max_prompt_tokens": 1307,
+    "threshold": 200000
+  },
+  "cost_usd": {
+    "python": 0.375823,
+    "sql": 0.375823,
+    "total_tokens": 348341
+  },
+  "frozen_n2_trials": 40,
+  "frozen_vs_live_n2_delta": {
+    "delta_pass_hat_1": 0.75,
+    "frozen_pass_hat_1": 0.25,
+    "live_n2_pass_hat_1": 1.0,
+    "negative_flips": 0,
+    "positive_flips": 15
+  },
+  "live_n2_trials": 40,
+  "location": "global",
+  "model": "gemini-3.8-flash",
+  "project_sanitized": "showcase-project",
+  "schema_version": "m19-pass-hat-k-live-receipt-v1",
+  "source_corpus": "benchmarks/results/m16_anonymized_traces_100.jsonl",
+  "stratum_breakdown": {
+    "clean": {
+      "cases": 5,
+      "frozen_pass_rate": 1.0,
+      "live_pass_all_10": 1.0,
+      "live_pass_at_1": 1.0
+    },
+    "rule2_stale_date": {
+      "cases": 5,
+      "frozen_pass_rate": 0.0,
+      "live_pass_all_10": 1.0,
+      "live_pass_at_1": 1.0
+    },
+    "rule3_address_mismatch": {
+      "cases": 5,
+      "frozen_pass_rate": 0.0,
+      "live_pass_all_10": 1.0,
+      "live_pass_at_1": 1.0
+    },
+    "rule4_name_mismatch": {
+      "cases": 5,
+      "frozen_pass_rate": 0.0,
+      "live_pass_all_10": 1.0,
+      "live_pass_at_1": 1.0
+    }
+  },
+  "sweep_stats": {
+    "corridor_mean": 1.0,
+    "corridor_p05": 1.0,
+    "corridor_passes": true,
+    "corridor_std": 0.0,
+    "mean_agreement_at_10": 1.0,
+    "pass_all_10_rate": 1.0
+  },
+  "sweep_trials": 200,
+  "temperature": 0.4,
+  "think_budget": 384,
+  "v_pass_hat_k": [
+    {
+      "candidate_id": "frozen-m16-baseline",
+      "combinatorial_pass_hat_3": null,
+      "distinct_tasks": 20,
+      "eval_run_id": "m19-frozen-n2",
+      "pass_hat_1": 0.25,
+      "pass_hat_3": 0.25,
+      "pass_hat_5": 0.25,
+      "pass_hat_8": 0.25,
+      "rule0_pass_rate": 1.0,
+      "total_trials": 40,
+      "verdict_scored_trials": 40
+    },
+    {
+      "candidate_id": "live-gemini-3.8-flash-n2",
+      "combinatorial_pass_hat_3": null,
+      "distinct_tasks": 20,
+      "eval_run_id": "m19-live-n2",
+      "pass_hat_1": 1.0,
+      "pass_hat_3": 1.0,
+      "pass_hat_5": 1.0,
+      "pass_hat_8": 1.0,
+      "rule0_pass_rate": 1.0,
+      "total_trials": 40,
+      "verdict_scored_trials": 40
+    },
+    {
+      "candidate_id": "live-gemini-3.8-flash-n10",
+      "combinatorial_pass_hat_3": 1.0,
+      "distinct_tasks": 20,
+      "eval_run_id": "m19-live-sweep-n10",
+      "pass_hat_1": 1.0,
+      "pass_hat_3": 1.0,
+      "pass_hat_5": 1.0,
+      "pass_hat_8": 1.0,
+      "rule0_pass_rate": 1.0,
+      "total_trials": 200,
+      "verdict_scored_trials": 200
+    }
+  ],
+  "v_step2_trace_equivalence_clusters": [
+    {
+      "candidate_id": "frozen-m16-baseline",
+      "clusters": 20,
+      "dedup_savings_ratio": 0.5,
+      "eval_run_id": "m19-frozen-n2",
+      "trials": 40
+    },
+    {
+      "candidate_id": "live-gemini-3.8-flash-n2",
+      "clusters": 20,
+      "dedup_savings_ratio": 0.5,
+      "eval_run_id": "m19-live-n2",
+      "trials": 40
+    },
+    {
+      "candidate_id": "live-gemini-3.8-flash-n10",
+      "clusters": 20,
+      "dedup_savings_ratio": 0.9,
+      "eval_run_id": "m19-live-sweep-n10",
+      "trials": 200
+    }
+  ]
+}
