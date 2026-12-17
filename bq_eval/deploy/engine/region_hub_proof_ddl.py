@@ -10,7 +10,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
-from bq_eval.core.contract.deploy_settings import DeploySettings
+from bq_eval.core.contract.deploy_settings import (
+    DeploySettings,
+    default_connection_id_for_location,
+)
 from bq_eval.core.engine.sql_eval import validate_sql_identifier
 from bq_eval.deploy.engine.bq_client import format_bq_job_labels
 from bq_eval.deploy.engine.region_hub_proof_port import (
@@ -204,6 +207,7 @@ def deploy_settings_for(
         dataset_id=prefixed_dataset(p, "agent_eval"),
         location=config.location,
         source_region=config.source_region,
+        connection_id=default_connection_id_for_location(config.location),
         traces_dataset_id=prefixed_dataset(p, "obs_traces"),
         logs_dataset_id=prefixed_dataset(p, "obs_logs"),
         platform_traces_dataset_id=silver_internal,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -34,6 +35,12 @@ _RAP_GRANTEE_RE = re.compile(
 Shape3Format = Literal["JSON", "PARQUET", "NEWLINE_DELIMITED_JSON", "ICEBERG"]
 Shape3CacheMode = Literal["", "MANUAL", "AUTOMATIC"]
 MulticloudAdapterMode = Literal["mode_1_direct", "mode_2_federated_open", "mode_3_staged_hub"]
+
+
+def default_connection_id_for_location(location: str) -> str:
+    """Return the location-qualified BigQuery Cloud Resource connection ID."""
+    cleaned = location.strip().lower() or "us"
+    return f"{cleaned}.vertex_ai_connection"
 
 
 def _require_match(value: str, pattern: re.Pattern[str], name: str) -> str:
@@ -158,6 +165,17 @@ class DeploySettings(BaseModel):
                 f"{self.outcome_lookback_days * 24}h) must be >= gold_lookback_hours "
                 f"({self.gold_lookback_hours}h)."
             )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_connection_id_by_location(cls, data: object) -> object:
+        if isinstance(data, Mapping) and (
+            "connection_id" not in data or data.get("connection_id") is None
+        ):
+            raw_loc = data.get("location")
+            loc = raw_loc if isinstance(raw_loc, str) and raw_loc.strip() else "US"
+            return {**data, "connection_id": default_connection_id_for_location(loc)}
+        return data
 
     @model_validator(mode="after")
     def _validate_identifiers(self) -> DeploySettings:

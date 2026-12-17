@@ -11,7 +11,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from bq_eval.core.contract.deploy_settings import DeploySettings
+from bq_eval.core.contract.deploy_settings import (
+    DeploySettings,
+    default_connection_id_for_location,
+)
 from bq_eval.deploy.contract.bootstrap import (
     BootstrapMode,
     BootstrapValidationReport,
@@ -223,8 +226,8 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     )
     boot_p.add_argument(
         "--connection-id",
-        default="us.vertex_ai_connection",
-        help="BigQuery Cloud Resource / Vertex AI connection ID (default: us.vertex_ai_connection).",
+        default=None,
+        help="BigQuery Cloud Resource / Vertex AI connection ID (default: <location>.vertex_ai_connection).",
     )
     boot_p.add_argument(
         "--payload-bucket",
@@ -350,7 +353,7 @@ def _deploy_settings_from_args(args: argparse.Namespace) -> DeploySettings:
         project_id=effective_project,
         dataset_id=args.dataset_id,
         location=args.location,
-        connection_id=args.connection_id,
+        connection_id=args.connection_id or default_connection_id_for_location(args.location),
         payload_bucket=args.payload_bucket,
         payload_prefix=args.payload_prefix,
         traces_dataset_id=args.traces_dataset_id,

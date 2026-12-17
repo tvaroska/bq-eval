@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import TRANSFERRED_HANDOFF_TABLES
 from bq_eval.core.engine.handoff_parity import ViewQueryData, compare_hub_and_region_view
 from bq_eval.core.engine.live_proof_seed import (
@@ -34,6 +35,7 @@ from bq_eval.deploy.engine.region_hub_proof_cli import (
     RegionHubProofConfig,
 )
 from bq_eval.deploy.engine.region_hub_proof_ddl import (
+    deploy_settings_for,
     normalize_bq_seed_row,
     parse_bq_json_output,
 )
@@ -596,6 +598,21 @@ def test_dataset_prefix_prefixes_every_dataset_in_plan_and_keeps_air_gap(
         assert f":{base_ds}" not in out
         assert f"region-project-example.{base_ds}." not in out
         assert f"hub-project-example.{base_ds}." not in out
+
+    assert DeploySettings(project_id="demo-eu", location="EU").connection_id == (
+        "eu.vertex_ai_connection"
+    )
+    eu_cfg = RegionHubProofConfig(
+        region_project="region-eu-example",
+        hub_project="hub-eu-example",
+        location="EU",
+        source_region="europe-west1",
+    )
+    eu_settings = deploy_settings_for(eu_cfg, "regional-eval")
+    assert eu_settings.connection_id == "eu.vertex_ai_connection"
+    assert eu_settings.flash_judge_endpoint.endswith(
+        "/locations/eu/publishers/google/models/gemini-3.8-flash"
+    )
 
 
 @pytest.mark.unit
