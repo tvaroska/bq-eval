@@ -382,3 +382,50 @@ def test_silver_udfs_non_jcs_json_padding_greatest_least_and_render() -> None:
     assert row[8] == 2 and row[9] is None
     assert row[10] == "0007" and row[11] == "ok..."
     assert row[12] == 3 and row[13] == 64
+
+
+def test_wide_struct_and_json_object_chunk_within_sqlite_127_arg_limit() -> None:
+    """Wide STRUCT / JSON_OBJECT (>63 fields) chunk into BQ_JSON_OBJECT_MERGE under SQLite's 127-arg cap."""
+    struct_fields = ", ".join(
+        [
+            "TRUE AS f_bool",
+            "'{\"k\":1}' AS f_raw_json",
+            *[f"{i} AS f_{i}" for i in range(68)],
+        ]
+    )
+    struct_sql = _transpile_bigquery_sql(
+        f"SELECT STRUCT({struct_fields}) AS obj", default_dataset="agent_eval"
+    )
+    assert "BQ_JSON_OBJECT_MERGE(" in struct_sql
+    struct_ast = sqlglot.parse_one(struct_sql, read="sqlite")
+    for fn in struct_ast.find_all(exp.Anonymous):
+        assert len(fn.expressions) <= 127, f"{fn.name} exceeded 127 args ({len(fn.expressions)})"
+
+    json_pairs = ", ".join(
+        [
+            "'f_bool', TRUE",
+            "'f_nested', '{\"k\":1}'",
+            *[f"'f_{i}', {i}" for i in range(68)],
+        ]
+    )
+    json_sql = _transpile_bigquery_sql(
+        f"SELECT JSON_OBJECT({json_pairs}) AS obj", default_dataset="agent_eval"
+    )
+    assert "BQ_JSON_OBJECT_MERGE(" in json_sql
+    json_ast = sqlglot.parse_one(json_sql, read="sqlite")
+    for fn in json_ast.find_all(exp.Anonymous):
+        assert len(fn.expressions) <= 127, f"{fn.name} exceeded 127 args ({len(fn.expressions)})"
+
+    conn = new_sqlite_bq_conn()
+    try:
+        s_row = conn.execute(struct_sql).fetchone()
+        j_row = conn.execute(json_sql).fetchone()
+    finally:
+        conn.close()
+    assert s_row is not None and j_row is not None
+    s_obj = json.loads(str(s_row["obj"]))
+    j_obj = json.loads(str(j_row["obj"]))
+    assert len(s_obj) == 70 and s_obj["f_bool"] is True and s_obj["f_raw_json"] == '{"k":1}'
+    assert s_obj["f_0"] == 0 and s_obj["f_67"] == 67
+    assert len(j_obj) == 70 and j_obj["f_bool"] is True and j_obj["f_nested"] == {"k": 1}
+    assert j_obj["f_0"] == 0 and j_obj["f_67"] == 67

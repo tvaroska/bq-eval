@@ -694,6 +694,7 @@ EXACT_SQLITE_FUNCTIONS: frozenset[str] = frozenset(
         "BQ_JSON_ARRAY",
         "BQ_JSON_ARRAY_CONTAINS",
         "BQ_JSON_ENSURE_ARRAY",
+        "BQ_JSON_OBJECT_MERGE",
         "BQ_JSON_STRIP_NULLS",
         "BQ_JSON_VALUE",
         "BQ_LEAST",

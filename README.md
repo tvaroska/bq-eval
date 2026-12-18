@@ -19,14 +19,14 @@ Copying raw prompts and PII into an external SaaS duplicates sensitive data acro
 ## Built Today vs. Current Limits (`v0.7.0-rc3`)
 
 - **Live BigQuery & Terraform proof (`benchmarks/results/region_hub_live_receipt.json`, `693942c`, `git_dirty: false`, `sql_changed_since_live_capture: false`):** Ran `scripts/run_region_hub_live_proof.py` on US and EU (`europe-west1`) pairs (`regional-eval` `191` stmts, empty `gold-hub` `60` stmts, `0` stand-ins), matching staged summary (`2` rows, `0` diffs), impersonated `bq_same_location` + `gcs_bridge` transfers (`AccessDenied` on `eval_results`/restricted Silver), non-owner routine auth (`events_open`, `gold_trace_rule_gate`), `0` Hub leaks (`18` tables), `32/32` Hub views, and live `terraform apply`/0-drift/`destroy` (`54/54`; regional live sub-views incl. `v_step3_policy_nfr_gate` stay `PlanError`). Historical `3a1f689` receipt (`m20_silver_gold_live_receipt.json`, JCS `11` spec vectors + `15` edge guards) preserved.
-- **Verified offline (`894` tests):** Rendered 4-mode read/write-set (`0` findings, `19/20` mutations rejected), one SQL renderer for deploy and `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`CI_ONLY`), low-water watermark (`STALLED`/`NEVER_STAGED`), `91` hand-off string checks, fail-closed `is_verified`, as-of-call allow-lists, 3-pool parity + CPVO + `>7`-day exports (`ADR-082`), `FOCUS 1.2` billing reconciliation, native `inference_request` + `DEFERRED`/`OFFPEAK` + `429` split + Gemini 4 pricing (`ADR-079`), Terraform SAs/IAM/audit/VPC-SC (`21/21` plan tests), and `capacity` `v1.3` splits.
+- **Verified offline (`895` tests):** Rendered 4-mode read/write-set (`0` findings, `19/20` mutations rejected), one SQL renderer for deploy and `< 5s` CPU warm/disk-cached offline BigQuery-SQL runner (`CI_ONLY`), low-water watermark (`STALLED`/`NEVER_STAGED`), `91` hand-off string checks, fail-closed `is_verified`, as-of-call allow-lists, 3-pool parity + CPVO + `>7`-day exports (`ADR-082`), `FOCUS 1.2` billing reconciliation, native `inference_request` + `DEFERRED`/`OFFPEAK` + `429` split + Gemini 4 pricing (`ADR-079`), Terraform SAs/IAM/audit/VPC-SC (`21/21` plan tests), and `capacity` `v1.3` splits.
 - **Disclosed limits:** `16` of `18` Silver manifest fixtures remain `SYNTHETIC_UNTIL_RECORDED` (incl. native `_AllLogs`); **`0` blind dual-human SME sheets collected yet** (production fails closed until sheets import); live VPC-SC, live CMEK, non-GCP spokes, and `enterprise` compaction open ([open questions](specs/open-questions.md)).
 
 ## Which Tests to Run
 
 - **Python / docs:** `uv run --offline --no-sync pytest -m unit -q`
 - **SQL / runner:** `uv run --offline --no-sync pytest -m "not slow" -q`
-- **Full gate:** `bash scripts/gate.sh` (lint, types, AST, all `894` tests in parallel, 14 CLI smokes)
+- **Full gate:** `bash scripts/gate.sh` (lint, types, AST, all `895` tests in parallel, 14 CLI smokes)
 
 ## Documentation
 

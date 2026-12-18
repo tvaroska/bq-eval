@@ -79,6 +79,7 @@ _JSON_RETURNING_ANONYMOUS: frozenset[str] = frozenset(
         "BQ_PARSE_JSON",
         "JSON_OBJECT",
         "BQ_JSON_OBJECT",
+        "BQ_JSON_OBJECT_MERGE",
         "JSON_ARRAY",
         "BQ_JSON_ARRAY",
         "JSON_STRIP_NULLS",
@@ -235,6 +236,28 @@ def _wrap_json_object_val(expr: exp.Expr) -> exp.Expr:
     )
 
 
+_SQLITE_MAX_KV_ARGS = 120
+
+
+def _chunked_kv_object_call(fn_name: str, kv_exprs: list[exp.Expr]) -> exp.Expr:
+    """Keep variadic JSON/STRUCT UDF calls within upstream SQLite's 127-arg default limit."""
+    if len(kv_exprs) <= _SQLITE_MAX_KV_ARGS:
+        return exp.Anonymous(this=fn_name, expressions=kv_exprs)
+    chunks: list[exp.Expr] = [
+        exp.Anonymous(this=fn_name, expressions=kv_exprs[i : i + _SQLITE_MAX_KV_ARGS])
+        for i in range(0, len(kv_exprs), _SQLITE_MAX_KV_ARGS)
+    ]
+    while len(chunks) > _SQLITE_MAX_KV_ARGS:
+        chunks = [
+            exp.Anonymous(
+                this="BQ_JSON_OBJECT_MERGE",
+                expressions=chunks[i : i + _SQLITE_MAX_KV_ARGS],
+            )
+            for i in range(0, len(chunks), _SQLITE_MAX_KV_ARGS)
+        ]
+    return exp.Anonymous(this="BQ_JSON_OBJECT_MERGE", expressions=chunks)
+
+
 def _rewrite_json_object_pairs(exprs: list[exp.Expr]) -> list[exp.Expr]:
     return [
         _wrap_json_object_val(item) if idx % 2 == 1 else item.copy()
@@ -249,7 +272,7 @@ def _rewrite_json_object_ast(node: exp.JSONObject) -> exp.Expr:
             raw_kv.extend([item.this, item.expression])
         else:
             raw_kv.append(item)
-    return exp.Anonymous(this="BQ_JSON_OBJECT", expressions=_rewrite_json_object_pairs(raw_kv))
+    return _chunked_kv_object_call("BQ_JSON_OBJECT", _rewrite_json_object_pairs(raw_kv))
 
 
 def _rewrite_struct_ast(node: exp.Struct) -> exp.Expr:
@@ -268,7 +291,7 @@ def _rewrite_struct_ast(node: exp.Struct) -> exp.Expr:
             field_name = f"_field_{idx}"
             val_expr = item
         kv_exprs.extend([exp.Literal.string(field_name), _wrap_json_object_val(val_expr)])
-    return exp.Anonymous(this="BQ_STRUCT_OBJECT", expressions=kv_exprs)
+    return _chunked_kv_object_call("BQ_STRUCT_OBJECT", kv_exprs)
 
 
 def _is_standalone_array_agg(node: exp.Expr) -> bool:
@@ -309,9 +332,9 @@ def _rewrite_silver_anonymous(node: exp.Anonymous) -> exp.Expr | None:
     elif upper == "JSON_ARRAY":
         out = exp.Anonymous(this="BQ_JSON_ARRAY", expressions=[e.copy() for e in node.expressions])
     elif upper == "JSON_OBJECT":
-        out = exp.Anonymous(
-            this="BQ_JSON_OBJECT",
-            expressions=_rewrite_json_object_pairs(list(node.expressions)),
+        out = _chunked_kv_object_call(
+            "BQ_JSON_OBJECT",
+            _rewrite_json_object_pairs(list(node.expressions)),
         )
     elif upper == "TO_JSON" and node.expressions:
         agg_rewrite = _rewrite_to_json_array_agg(node.expressions[0])

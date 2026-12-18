@@ -208,6 +208,21 @@ def _sqlite_json_object(*args: object) -> str:
     return _compact_json(out)
 
 
+def _sqlite_json_object_merge(*parts: object) -> str:
+    """Merge JSON-object chunks emitted when a STRUCT or JSON_OBJECT exceeds SQLite's arg cap."""
+    merged: dict[str, object] = {}
+    for part in parts:
+        if not isinstance(part, str):
+            continue
+        try:
+            parsed = json.loads(part)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            merged.update(parsed)
+    return _compact_json(merged)
+
+
 def _strip_nulls_recursive(obj: object) -> object:
     if isinstance(obj, dict):
         return {k: _strip_nulls_recursive(v) for k, v in obj.items() if v is not None}
@@ -320,6 +335,7 @@ def register_silver_sqlite_udfs(
     conn.create_function("BQ_PARSE_JSON", 1, _sqlite_parse_json)
     conn.create_function("BQ_JSON_ARRAY", -1, _sqlite_json_array)
     conn.create_function("BQ_JSON_OBJECT", -1, _sqlite_json_object)
+    conn.create_function("BQ_JSON_OBJECT_MERGE", -1, _sqlite_json_object_merge)
     conn.create_function("BQ_STRUCT_OBJECT", -1, _sqlite_struct_object)
     conn.create_function("BQ_BYTE_LENGTH", 1, _sqlite_byte_length)
     conn.create_function("BYTE_LENGTH", 1, _sqlite_byte_length)
