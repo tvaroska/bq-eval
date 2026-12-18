@@ -65,6 +65,27 @@ def compute_eval_finops_roi(
     )
 
 
+def _cache_dilution_recommendation(
+    *,
+    dilution_detected: bool,
+    distinct_prompt_variants: int,
+    observed_ratio: float,
+    target_cache_hit_ratio: float,
+) -> str:
+    if dilution_detected:
+        return (
+            f"Consolidate {distinct_prompt_variants} prompt variants into 1 canonical static "
+            "system prefix and move dynamic timestamps/turn state below the cache boundary."
+        )
+    if observed_ratio < target_cache_hit_ratio:
+        return (
+            f"Prefix cache hit ratio ({observed_ratio:.1%}) is below the "
+            f"{target_cache_hit_ratio:.0%} target (outside 1/N variant dilution); inspect short "
+            "prefixes, cache TTL expiry, or per-turn prompt churn."
+        )
+    return "Prefix cache hit ratio meets or exceeds target threshold."
+
+
 def diagnose_prefix_cache_dilution(  # noqa: PLR0913
     spans: Sequence[OTelGenAISpanRecord],
     distinct_prompt_variants: int = 1,
@@ -128,11 +149,11 @@ def diagnose_prefix_cache_dilution(  # noqa: PLR0913
         and observed_ratio < target_cache_hit_ratio
         and observed_ratio <= ceiling
     )
-    rec = (
-        f"Consolidate {distinct_prompt_variants} prompt variants into 1 canonical static "
-        "system prefix and move dynamic timestamps/turn state below the cache boundary."
-        if dilution_detected
-        else "Prefix cache hit ratio meets or exceeds target threshold."
+    rec = _cache_dilution_recommendation(
+        dilution_detected=dilution_detected,
+        distinct_prompt_variants=distinct_prompt_variants,
+        observed_ratio=observed_ratio,
+        target_cache_hit_ratio=target_cache_hit_ratio,
     )
 
     return PrefixCacheDilutionReport(

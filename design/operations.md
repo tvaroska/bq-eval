@@ -34,8 +34,8 @@ Product CLI commands (`bootstrap`, `transfer-handoff`, `capacity-export`, `sme-k
    ```
 3. **Dry-run and apply (automatic 2-hop routine and view re-authorization):**
    ```bash
-   uv run bq-eval bootstrap --mode regional-eval --project-id <region-proj> --source-region us-central1 --apply
-   uv run bq-eval bootstrap --mode gold-hub --project-id <hub-proj> --apply
+   uv run bq-eval bootstrap --mode regional-eval --project-id <region-proj> --location US --source-region us-central1 --rap-grantee group:bq-eval-readers@example.com --apply
+   uv run bq-eval bootstrap --mode gold-hub --project-id <hub-proj> --location US --apply
    ```
    - **Critical BigQuery invariant (`ADR-035`):** `CREATE OR REPLACE TABLE FUNCTION` silently drops routine authorization on linked `_AllSpans`/`_AllLogs` datasets while keeping the access entry listed. Always re-apply routine authorizations (`bq-eval bootstrap --apply` does this automatically) after any SQL update.
 4. **Seed SCD-2 reference catalogs & entitlements (`silver_ref`, `silver_internal`):**

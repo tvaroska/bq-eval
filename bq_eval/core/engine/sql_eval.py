@@ -148,7 +148,7 @@ SELECT
   IF(
     COALESCE(status, '') = '' AND ordinal_score BETWEEN 1 AND 4,
     'SCORED',
-    'JUDGE_ERROR'
+    'REJECTED'
   ) AS judge_status,
   COALESCE(
     SAFE_CAST(JSON_VALUE(full_response, '$.usageMetadata.promptTokenCount') AS INT64),
@@ -193,6 +193,8 @@ def build_ai_evaluate_agent_sql(  # noqa: PLR0913
     canary_salt: str | None = None,
     *,
     gold_internal_dataset: str = "agent_eval_internal",
+    rubric_version: str = "1.0",
+    judge_model_snapshot_id: str | None = None,
 ) -> str:
     """Build Preview `AI.EVALUATE_AGENT` SQL query over Silver-backed `v_eval_agent_turns`."""
     valid_project = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
@@ -207,6 +209,10 @@ def build_ai_evaluate_agent_sql(  # noqa: PLR0913
     validate_canary_pct(canary_sample_pct)
     valid_run_id = validate_run_id(run_id)
     valid_persist_run_id = validate_run_id(persist_run_id)
+    valid_rubric_ver = validate_run_id(rubric_version) or "1.0"
+    valid_snapshot_id = (
+        validate_run_id(judge_model_snapshot_id) or f"ai_evaluate_agent_managed_v{valid_rubric_ver}"
+    )
     valid_canary_salt = (
         validate_run_id(canary_salt) or valid_persist_run_id or valid_run_id or "default"
     )
@@ -236,7 +242,8 @@ def build_ai_evaluate_agent_sql(  # noqa: PLR0913
         cand_where = f"WHERE {' AND '.join(cand_preds)} AND " if cand_preds else "WHERE "
         return f"""-- Preview AI.EVALUATE_AGENT Persistence over Silver `v_eval_agent_turns` ({canary_sample_pct}% Sample)
 INSERT INTO `{valid_project}.{valid_internal}.eval_results` (
-  eval_id, eval_run_id, trace_id, outcome_id, apphub_application_id, rubric_id, judge_model,
+  eval_id, eval_run_id, trace_id, outcome_id, apphub_application_id, rubric_id, rubric_version,
+  judge_model, judge_model_snapshot_id, judge_prompt_sha256,
   sampling_stratum, rule0_pass, reasoning_trace, ordinal_score, binary_pass, judge_status,
   judge_input_tokens, judge_output_tokens, judge_thinking_tokens, is_synthetic, evaluated_at
 )
@@ -285,7 +292,10 @@ SELECT
   outcome_id,
   apphub_application_id,
   rubric_id,
+  '{valid_rubric_ver}' AS rubric_version,
   'ai_evaluate_agent_managed' AS judge_model,
+  '{valid_snapshot_id}' AS judge_model_snapshot_id,
+  TO_HEX(SHA256(CONCAT('ai_evaluate_agent_managed:', '{valid_rubric_ver}', ':', rubric_id))) AS judge_prompt_sha256,
   'SAMPLE_{canary_sample_pct}PCT' AS sampling_stratum,
   rule0_pass,
   reasoning_trace,

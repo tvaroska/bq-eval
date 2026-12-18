@@ -595,7 +595,7 @@ def _score_single_vertex(
     out["judge_model"] = cfg.model_endpoint
     out["judge_prompt_sha256"] = prompt_sha
     if last_err:
-        out["judge_status"] = "JUDGE_ERROR"
+        out["judge_status"] = "REJECTED"
         out["reasoning_trace"] = last_err
         out["judge_ordinal_score"] = None
         return out
@@ -620,7 +620,7 @@ def _score_single_vertex(
         out["judge_binary_pass"] = score >= spec.passing_score
         out["reasoning_trace"] = reasoning
     except (ValueError, KeyError, TypeError) as exc:
-        out["judge_status"] = "JUDGE_ERROR"
+        out["judge_status"] = "REJECTED"
         out["judge_ordinal_score"] = None
         out["reasoning_trace"] = f"Parse error: {exc} | raw={text[:240]}"
     return out

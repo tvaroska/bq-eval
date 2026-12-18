@@ -141,6 +141,7 @@ def run_judge_sql_command(args: argparse.Namespace) -> int:
                 managed_metrics=metrics,
                 canary_sample_pct=canary_pct,
                 run_id=args.run_id,
+                judge_model_snapshot_id=args.judge_model_snapshot_id,
             )
         )
         return 0

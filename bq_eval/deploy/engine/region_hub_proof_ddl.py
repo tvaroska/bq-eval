@@ -222,9 +222,7 @@ def deploy_settings_for(
         flash_judge_endpoint=flash_ep,
         argon_judge_endpoint=argon_ep,
         rap_grantee=config.rap_grantee,
-        rap_admin_grantee=(
-            config.rap_grantee if config.rap_grantee != "allAuthenticatedUsers" else ""
-        ),
+        rap_admin_grantee=config.rap_grantee,
     )
 
 

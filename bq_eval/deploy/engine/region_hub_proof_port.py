@@ -51,7 +51,7 @@ class RegionHubProofConfig:
     sql_dir: Path | None = None
     run_id: str = "proof01"
     dataset_prefix: str = ""
-    rap_grantee: str = "allAuthenticatedUsers"
+    rap_grantee: str = "group:bq-eval-readers@example.com"
 
 
 @dataclass(frozen=True)

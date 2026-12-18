@@ -61,10 +61,14 @@ def test_stitch_design_contract_and_gm3_light_tokens() -> None:
     assert "NULL (Fail-Closed)" in html_doc
     assert artifacts.finops_model_source == "illustrative_reference"
     assert "Derived from calibrated corpus traces" in html_doc
+    assert "below the 75% target" in html_doc
+    assert "meets or exceeds target threshold" not in html_doc
     golden_artifacts = run_showcase_pipeline(corpus="golden-4app")
     assert golden_artifacts.finops_model_source == "derived_from_corpus"
     golden_html = render_html_scorecard(golden_artifacts, live_api=True)
     assert "DISQUALIFIED" in golden_html
+    assert "below the 75% target" in golden_html
+    assert "meets or exceeds target threshold" not in golden_html
 
 
 @pytest.mark.sql_runner

@@ -360,8 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--rap-grantee",
-        default="allAuthenticatedUsers",
-        help="Row-access-policy grantee on unit_entitlements (e.g. user:<caller> when org policy blocks allAuthenticatedUsers).",
+        default=None,
+        help="Explicit row-access-policy grantee on unit_entitlements (user:, group:, serviceAccount:, or domain:; required for live runs).",
     )
     parser.add_argument(
         "--verify-receipt",
@@ -400,6 +400,11 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         parser.error(f"the following arguments are required: {', '.join(missing)}")
 
+    if not (args.plan or args.teardown_only) and not args.rap_grantee:
+        parser.error(
+            "live execution requires an explicit --rap-grantee (user:, group:, serviceAccount:, or domain:)"
+        )
+
     config = RegionHubProofConfig(
         region_project=args.region_project,
         hub_project=args.hub_project,
@@ -414,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
         sql_dir=SQL_DIR,
         run_id=args.run_id,
         dataset_prefix=args.dataset_prefix,
-        rap_grantee=args.rap_grantee,
+        rap_grantee=args.rap_grantee or "group:bq-eval-readers@example.com",
     )
     adapter = BigQueryCliProofAdapter(config=config)
     provenance = collect_provenance()

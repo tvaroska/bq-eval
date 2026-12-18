@@ -544,7 +544,7 @@ SELECT
   IF(
     COALESCE(gen.status, '') = '' AND item.raw_ordinal_score BETWEEN 1 AND 4,
     'SCORED',
-    'JUDGE_ERROR'
+    'REJECTED'
   ) AS judge_status,
   DIV({batch_in_expr}, {n_rubrics}) + IF(item.rubric_idx = 0, MOD({batch_in_expr}, {n_rubrics}), 0) AS judge_input_tokens,
   DIV({batch_out_expr}, {n_rubrics}) + IF(item.rubric_idx = 0, MOD({batch_out_expr}, {n_rubrics}), 0) AS judge_output_tokens,

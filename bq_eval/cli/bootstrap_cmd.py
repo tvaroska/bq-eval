@@ -53,8 +53,8 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     )
     boot_p.add_argument(
         "--location",
-        default="US",
-        help="BigQuery / Cloud Observability location (default: US).",
+        default=None,
+        help="BigQuery / Cloud Observability location (required for --dry-run/--apply; defaults to US offline).",
     )
     boot_p.add_argument(
         "--ensure-observability-link",
@@ -122,8 +122,11 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     )
     boot_p.add_argument(
         "--rap-grantee",
-        default="allAuthenticatedUsers",
-        help="IAM principal granted the caller Row Access Policy on unit_entitlements (e.g., allAuthenticatedUsers or domain:example.com).",
+        default=None,
+        help=(
+            "Explicit IAM principal granted the caller Row Access Policy on unit_entitlements "
+            "(user:, group:, serviceAccount:, or domain:; required for --dry-run/--apply in Silver modes)."
+        ),
     )
     boot_p.add_argument(
         "--rap-admin-grantee",
@@ -341,6 +344,10 @@ def _format_bootstrap_markdown(report: BootstrapValidationReport) -> str:
 def _deploy_settings_from_args(args: argparse.Namespace) -> DeploySettings:
     """Build one validated `DeploySettings` value from parsed `bootstrap` CLI arguments."""
     effective_project = args.project_id or "showcase-project"
+    effective_location = args.location or "US"
+    effective_rap_grantee = (
+        getattr(args, "rap_grantee", None) or "group:bq-eval-readers@example.com"
+    )
     mode = cast(BootstrapMode, args.mode)
     raw_expected_regions = getattr(args, "hub_expected_regions", ())
     expected_regions = (
@@ -352,8 +359,8 @@ def _deploy_settings_from_args(args: argparse.Namespace) -> DeploySettings:
         mode=mode,
         project_id=effective_project,
         dataset_id=args.dataset_id,
-        location=args.location,
-        connection_id=args.connection_id or default_connection_id_for_location(args.location),
+        location=effective_location,
+        connection_id=args.connection_id or default_connection_id_for_location(effective_location),
         payload_bucket=args.payload_bucket,
         payload_prefix=args.payload_prefix,
         traces_dataset_id=args.traces_dataset_id,
@@ -385,16 +392,31 @@ def _deploy_settings_from_args(args: argparse.Namespace) -> DeploySettings:
         shape3_iceberg_metadata_uri=getattr(args, "shape3_iceberg_metadata_uri", ""),
         flash_judge_endpoint=getattr(args, "flash_judge_endpoint", "gemini-3.8-flash"),
         argon_judge_endpoint=getattr(args, "argon_judge_endpoint", "gemini-4-argon"),
-        rap_grantee=getattr(args, "rap_grantee", "allAuthenticatedUsers"),
+        rap_grantee=effective_rap_grantee,
         rap_admin_grantee=getattr(args, "rap_admin_grantee", ""),
     )
 
 
+def _validate_live_bootstrap_args(args: argparse.Namespace) -> None:
+    if not (args.dry_run or args.apply):
+        return
+    flag_name = "--apply" if args.apply else "--dry-run"
+    if not args.project_id:
+        raise ValueError(f"{flag_name} requires an explicit --project-id.")
+    if not args.location:
+        raise ValueError(
+            f"{flag_name} requires an explicit --location (e.g., US, EU, or us-central1)."
+        )
+    if args.mode != "gold-hub" and not getattr(args, "rap_grantee", None):
+        raise ValueError(
+            f"{flag_name} requires an explicit --rap-grantee "
+            f"(user:, group:, serviceAccount:, or domain:) for --mode {args.mode}."
+        )
+
+
 def run_bootstrap_command(args: argparse.Namespace) -> int:
     """Execute `bq-eval bootstrap` across offline validation, SQL rendering, `--dry-run`, or `--apply`."""
-    if (args.dry_run or args.apply) and not args.project_id:
-        flag_name = "--apply" if args.apply else "--dry-run"
-        raise ValueError(f"{flag_name} requires an explicit --project-id.")
+    _validate_live_bootstrap_args(args)
     cfg = _deploy_settings_from_args(args)
     report, stmts = validate_bootstrap_offline(cfg)
 

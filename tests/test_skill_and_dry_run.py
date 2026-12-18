@@ -135,7 +135,8 @@ def test_generate_table_judge_sql_rule0_failure_mode() -> None:
         project_id="test-proj", judge_model_snapshot_id="gemini-3.8-flash-001"
     )
     assert "'gemini-3.8-flash-001' AS judge_model_snapshot_id" in pinned_sql
-    assert "'JUDGE_ERROR'" in default_sql
+    assert "'REJECTED'" in default_sql
+    assert "'JUDGE_ERROR'" not in default_sql
     assert "WHERE COALESCE(status" not in default_sql
     assert "AS judge_prompt_sha256" in default_sql
     assert "t.zdr_permitted" in default_sql

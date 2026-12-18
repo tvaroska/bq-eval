@@ -28,9 +28,7 @@ _ICEBERG_METADATA_URI_RE = re.compile(
 _FOUR_PART_TABLE_RE = re.compile(
     r"^[a-zA-Z0-9_-]{2,64}\.[a-zA-Z_][a-zA-Z0-9_]{0,127}\.[a-zA-Z_][a-zA-Z0-9_]{0,127}\.[a-zA-Z_][a-zA-Z0-9_]{0,127}$"
 )
-_RAP_GRANTEE_RE = re.compile(
-    r"^(?:allAuthenticatedUsers|(?:user|group|serviceAccount|domain):[a-zA-Z0-9_.@+-]+)$"
-)
+_RAP_GRANTEE_RE = re.compile(r"^(?:user|group|serviceAccount|domain):[a-zA-Z0-9_.@+-]+$")
 
 Shape3Format = Literal["JSON", "PARQUET", "NEWLINE_DELIMITED_JSON", "ICEBERG"]
 Shape3CacheMode = Literal["", "MANUAL", "AUTOMATIC"]
@@ -96,7 +94,7 @@ class DeploySettings(BaseModel):
     lakehouse_catalog_tables: tuple[str, ...] = ()
     flash_judge_endpoint: str = "gemini-3.8-flash"
     argon_judge_endpoint: str = "gemini-4-argon"
-    rap_grantee: str = "allAuthenticatedUsers"
+    rap_grantee: str = "group:bq-eval-readers@example.com"
     rap_admin_grantee: str = ""
 
     def _validate_dataset_fields(self) -> None:

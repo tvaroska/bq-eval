@@ -311,7 +311,14 @@ def build_showcase_page_view(
             ),
             banner=BannerView(
                 text=dil.recommendation,
-                tone="warn" if dil.dilution_detected else "ok",
+                tone=(
+                    "warn"
+                    if (
+                        dil.dilution_detected
+                        or dil.observed_cache_hit_ratio < dil.target_cache_hit_ratio
+                    )
+                    else "ok"
+                ),
             ),
         ),
         CardView(

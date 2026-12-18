@@ -123,6 +123,27 @@ def test_generated_judge_sql_valid_googlesql_and_contract() -> None:
     assert "v_bqaa_" not in eval_sql
     parse_bigquery_sql(eval_sql, "build_ai_evaluate_agent_sql")
 
+    persist_sql = build_ai_evaluate_agent_sql(
+        project_id="demo-proj",
+        persist_run_id="run-ea-1",
+    )
+    parse_bigquery_sql(persist_sql, "build_ai_evaluate_agent_sql_persist")
+    assert "'1.0' AS rubric_version" in persist_sql
+    assert "'ai_evaluate_agent_managed_v1.0' AS judge_model_snapshot_id" in persist_sql
+    assert (
+        "TO_HEX(SHA256(CONCAT('ai_evaluate_agent_managed:', '1.0', ':', rubric_id)))"
+        " AS judge_prompt_sha256" in persist_sql
+    )
+    pinned_ea_sql = build_ai_evaluate_agent_sql(
+        project_id="demo-proj",
+        persist_run_id="run-ea-2",
+        rubric_version="2.0",
+        judge_model_snapshot_id="ea-snap-2026-12",
+    )
+    parse_bigquery_sql(pinned_ea_sql, "eval_agent_persist_pinned")
+    assert "'2.0' AS rubric_version" in pinned_ea_sql
+    assert "'ea-snap-2026-12' AS judge_model_snapshot_id" in pinned_ea_sql
+
     for bad_ident in ("bad; DROP TABLE x--", "proj`x", ""):
         with pytest.raises(ValueError, match="Invalid"):
             build_ai_generate_table_judge_sql(project_id=bad_ident)

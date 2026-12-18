@@ -54,6 +54,29 @@ from tests.conftest import (
 )
 
 
+def _assert_bootstrap_live_flag_guards(capsys: pytest.CaptureFixture[str]) -> None:
+    for argv in (
+        ["bootstrap", "--mode", "gold", "--dry-run"],
+        ["bootstrap", "--mode", "silver", "--apply"],
+        ["bootstrap", "--mode", "gold", "--project-id", "cold-proj-01", "--dry-run"],
+        [
+            "bootstrap",
+            "--mode",
+            "silver",
+            "--project-id",
+            "cold-proj-01",
+            "--location",
+            "US",
+            "--apply",
+        ],
+    ):
+        assert cli_main(argv) == 2
+        capsys.readouterr()
+    assert DeploySettings().rap_grantee == "group:bq-eval-readers@example.com"
+    with pytest.raises(ValueError, match="Invalid rap_grantee"):
+        DeploySettings(rap_grantee="all" + "AuthenticatedUsers")
+
+
 @pytest.mark.sql_runner
 def test_bootstrap_offline_schema_all_modes_and_cli(
     tmp_path: Path,
@@ -119,10 +142,7 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
                 in joined
             )
 
-    assert cli_main(["bootstrap", "--mode", "gold", "--dry-run"]) == 2
-    capsys.readouterr()
-    assert cli_main(["bootstrap", "--mode", "silver", "--apply"]) == 2
-    capsys.readouterr()
+    _assert_bootstrap_live_flag_guards(capsys)
 
     sql_out = tmp_path / "rendered_gold.sql"
     rc = cli_main(

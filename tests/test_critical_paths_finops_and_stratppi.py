@@ -153,8 +153,41 @@ def test_weighted_burndown_and_cost_200k_cliff_boundary() -> None:
     dil = diagnose_prefix_cache_dilution(
         [long_span], distinct_prompt_variants=5, target_cache_hit_ratio=0.75
     )
+    assert dil.dilution_detected is True
+    assert "Consolidate 5 prompt variants" in dil.recommendation
     assert dil.recoverable_weighted_burndown_tokens == pytest.approx(550_000 * 1.8)
     assert dil.recoverable_window_usd == pytest.approx((550_000 / 1e6) * (0.30 - 0.03))
+
+    below_not_diluted_span = make_span(
+        "trace-dil-002",
+        "span-dil-002",
+        app_id="below-target-app",
+        input_tokens=1_000_000,
+        cached_input_tokens=500_000,
+        output_tokens=0,
+        thinking_tokens=0,
+    )
+    below_rep = diagnose_prefix_cache_dilution(
+        [below_not_diluted_span], distinct_prompt_variants=3, target_cache_hit_ratio=0.75
+    )
+    assert below_rep.dilution_detected is False
+    assert "below the 75% target" in below_rep.recommendation
+    assert "meets or exceeds" not in below_rep.recommendation
+
+    healthy_span = make_span(
+        "trace-dil-003",
+        "span-dil-003",
+        app_id="healthy-cache-app",
+        input_tokens=1_000_000,
+        cached_input_tokens=800_000,
+        output_tokens=0,
+        thinking_tokens=0,
+    )
+    healthy_rep = diagnose_prefix_cache_dilution(
+        [healthy_span], distinct_prompt_variants=2, target_cache_hit_ratio=0.75
+    )
+    assert healthy_rep.dilution_detected is False
+    assert healthy_rep.recommendation == "Prefix cache hit ratio meets or exceeds target threshold."
 
 
 @pytest.mark.unit
