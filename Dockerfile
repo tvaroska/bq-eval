@@ -36,7 +36,7 @@ ENV PORT=8080
 ENV PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD ["/app/.venv/bin/python", "-c", "import os, urllib.request; port = os.environ.get('PORT', '8080'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=3)"]
 
 CMD ["sh", "-c", "exec /app/.venv/bin/bq-eval serve --host 0.0.0.0 --allow-non-loopback --port ${PORT:-8080}"]
