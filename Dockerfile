@@ -1,4 +1,8 @@
-FROM python:3.12.8-slim-bookworm AS base
+FROM python:3.12-slim-trixie AS base
+
+RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
+  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.24 /uv /uvx /bin/
 
