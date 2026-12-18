@@ -58,7 +58,7 @@ Defined in `bq_eval/core/engine/calibration.py` (`MIN_RL1_CALIBRATED_SAMPLES = 1
 | Query read margin | `60m` | `specs/open-questions.md` (`ADR-035`) | Captures multi-turn traces spanning window boundaries without breaking BigQuery partition pruning (`37x` scan reduction vs. unpruned filters). |
 | Gold rolling lookback | `720h` (`30d`) | `specs/gold.md` | Bounds warehouse-cost (`INFORMATION_SCHEMA.JOBS`) joins and SLA rollups to one monthly billing and governance cycle. |
 | Hand-off staleness threshold | `120m` | `specs/gold.md` (`ADR-068`) | Marks regional hand-off `STALLED` after two missed hourly staging/transfer cycles, avoiding false alarms from routine batch jitter. |
-| Capacity export contiguous grid cap | `168h` (`7d`) | `chargeback_three_pool.py` | Bounds `capacity` residual-schedule vectors to one full weekly diurnal cycle and fails loudly rather than silently truncating longer windows. |
+| Capacity export contiguous grid cap | `8,784h` (`720h` / `30d` default) | `chargeback.py` (`ADR-082`) | Supports multi-week and annual capacity residual-schedule exports across `bq-eval` and sibling `capacity` while failing loudly above `8,784h` rather than silently truncating. |
 
 ## 5. FinOps, Capacity, and Pricing Constants
 

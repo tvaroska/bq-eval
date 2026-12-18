@@ -3,7 +3,7 @@
 Break one of these and the numbers this repository reports stop being trustworthy.
 
 1. **Silver holds counts and facts, never prices, defaults, or a pass.**
-   - Silver normalizes telemetry and SCD-2 refs (`app_registry`, `tools`, `skill_registry`) in BigQuery ([specs/silver.md](specs/silver.md)) across separate `silver_open` and `silver_restricted` datasets (split compaction SAs, per-BU caller filters in `silver_restricted` TVFs with RAPs on stored tables, no `outcome.subject` in `outcomes_open`, zero Shape-3 scans from `*_open`). `*_open` carries no argument hashes or file digests. High-volume profile is design only.
+   - Silver normalizes telemetry and SCD-2 refs (`app_registry`, `tools`, `skill_registry`) in BigQuery ([specs/silver.md](specs/silver.md)) across `silver_open` and `silver_restricted` (split SAs, per-BU filters in restricted TVFs, RAPs on stored tables, no `outcome.subject` in `outcomes_open`, zero Shape-3 scans from `*_open`). `*_open` omits arg hashes/digests. High-volume `enterprise` (`ADR-081`) is offline-implemented; multi-PiB soak pending.
    - Missing values stay `NULL` and are counted (`sampling_probability = NULL` never defaults to `1.0`). Silver publishes the `user.id` it saw; "verified" and application identity come only from where a record landed, never from an attribute, and Gold applies the tier rule. Self-reported `bq_eval.app_failed` counts against the turn while structured `guardrail.intervention` (`control_id`/`layer`/`action`) stays separate; self-reported pass or `protected_block_sha256` counts for nothing without `skill_registry`.
 
 2. **Detective SQL runs before judges — Preventive blocking lives in request-path gateways.**
@@ -21,7 +21,7 @@ Break one of these and the numbers this repository reports stop being trustworth
 
 5. **Price per attempt, reconcile to billing, divide by verified outcomes.**
    - Attribute spend across six buckets (`production_inference`, `conflict_escalation`, `agent_gym_eval`, `autorater_judge`, `optimize`, `unclassified`).
-   - Price each LLM, `embeddings`, and `1:N` `requests` attempt individually first (`x-client-request-id`, `>200K` on `input + cache_read`, honest 3P `inferred_ambiguous`, 3-pool `FOCUS 1.2` spillover + pro-rata `order_id` + Cloud Billing reconciliation), add container and `INFORMATION_SCHEMA.JOBS`-reconciled warehouse compute, keep failures/escalations in `CPVO` (M:N via `outcome_links`), enforce `max_bytes_billed` / `INFORMATION_SCHEMA` slot breakers, flag `eval`/`optimize` on daytime PT, enforce `0.0%` negative flips, and scale by `sampling_probability` unless the registry declares `full`.
+   - Price each LLM, `embeddings`, and `1:N` `requests` attempt individually first (`x-client-request-id`, `>200K` on `input + cache_read`, honest 3P `inferred_ambiguous`, 3-pool `FOCUS 1.2` spillover + pro-rata `order_id` + Cloud Billing reconciliation), add container and `INFORMATION_SCHEMA.JOBS`-reconciled warehouse compute, keep failures/escalations in `CPVO` (M:N via `outcome_links`), enforce slot/quota breakers (`max_bytes_billed` on orchestrated jobs), flag `eval`/`optimize` on daytime PT, enforce `0.0%` negative flips, and scale by `sampling_probability` unless `full`.
 
 6. **Layer and package boundaries hold.**
    - Gold reads only published Silver views (never raw `spans`); sibling repos consume versioned export contracts only (`ADR-001`).

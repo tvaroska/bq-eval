@@ -25,10 +25,10 @@
   <rect x="276" y="633" width="42" height="6" fill="#7C3AED"/>
   <polygon points="316,624 338,636 316,648" fill="#7C3AED"/>
 
-  <rect x="362" y="130" width="188" height="516" rx="14" fill="#BFDBFE" stroke="#60A5FA" stroke-width="2.5"/>
-  <text x="456" y="159" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#1E40AF">Azure/On-Prem</text>
-  <rect x="350" y="172" width="212" height="516" rx="14" fill="#DBEAFE" stroke="#3B82F6" stroke-width="2.5"/>
-  <text x="456" y="201" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#1D4ED8">AWS</text>
+  <rect x="362" y="130" width="188" height="516" rx="14" fill="#BFDBFE" stroke="#60A5FA" stroke-width="2.5" stroke-dasharray="8 6"/>
+  <text x="456" y="159" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" fill="#1E40AF">Azure/On-Prem (Planned)</text>
+  <rect x="350" y="172" width="212" height="516" rx="14" fill="#DBEAFE" stroke="#3B82F6" stroke-width="2.5" stroke-dasharray="8 6"/>
+  <text x="456" y="201" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="17" font-weight="700" fill="#1D4ED8">AWS (Planned)</text>
   <rect x="338" y="214" width="236" height="516" rx="14" fill="#EFF6FF" stroke="#2563EB" stroke-width="3"/>
   <rect x="338" y="214" width="236" height="70" rx="12" fill="#DBEAFE"/>
   <rect x="338" y="260" width="236" height="24" fill="#DBEAFE"/>
@@ -64,7 +64,7 @@
   <rect x="928" y="456" width="140" height="100" rx="12" fill="#FDE68A" stroke="#FBBF24" stroke-width="2"/>
   <rect x="920" y="466" width="156" height="100" rx="12" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5"/>
   <rect x="912" y="476" width="172" height="100" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="3"/>
-  <text x="998" y="534" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="800" fill="#92400E">Judges</text>
+  <text x="998" y="534" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="19" font-weight="800" fill="#92400E">Rules &amp; Judges</text>
 
   <rect x="928" y="592" width="140" height="100" rx="12" fill="#FDE68A" stroke="#FBBF24" stroke-width="2"/>
   <rect x="920" y="602" width="156" height="100" rx="12" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5"/>

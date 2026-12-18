@@ -85,6 +85,10 @@ def _build_forbidden_patterns() -> list[tuple[str, re.Pattern[str]]]:
             "Cross-workspace local path",
             re.compile(r"~/" + r"customers|~/notes|~/ideas|~/robotics|~/projects"),
         ),
+        (
+            "Internal agent conversation URI",
+            re.compile(r"\bconversation" + r"://[A-Za-z0-9_-]+", re.IGNORECASE),
+        ),
     ]
     terms_file = Path.home() / ".config" / ("agent-" + "guard") / ("customer_" + "terms.txt")
     if terms_file.is_file():
@@ -193,6 +197,7 @@ def test_forbidden_patterns_catch_adr005_positive_controls() -> None:
         ("Workstation user directory path", " /home/" + "alice/proj"),
         ("Workstation user directory path", " /Users/" + "bob/proj"),
         ("Internal platform codename", "legacy " + "agent" + "space surface"),
+        ("Internal agent conversation URI", "see conversation" + "://1234abcd-5678"),
     )
     for expected_label, sample in samples:
         hits = _find_forbidden_matches(sample)

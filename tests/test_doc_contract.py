@@ -412,6 +412,16 @@ def _derive_repo_counts() -> dict[str, int]:
             encoding="utf-8"
         )
     )
+    sc_data = json.loads(
+        (REPO_ROOT / "sql" / "gold" / "schema" / "string_classes.json").read_text(encoding="utf-8")
+    )
+    sc_entries = [
+        meta
+        for cols in sc_data.values()
+        if isinstance(cols, dict)
+        for meta in cols.values()
+        if isinstance(meta, dict)
+    ]
     return {
         "schemas": len(schema_files),
         "silver_sql": silver_sql_count,
@@ -425,6 +435,11 @@ def _derive_repo_counts() -> dict[str, int]:
         "smokes": len(re.findall(r"(?m)^\s*uv run --no-sync\b", smoke_block)),
         "tf_runs": tf_runs,
         "jcs_vectors": len(jcs_vec_data["vectors"]),
+        "sc_total": len(sc_entries),
+        "sc_app": sum(1 for m in sc_entries if m.get("origin") == "application"),
+        "sc_op": sum(1 for m in sc_entries if m.get("origin") == "operator"),
+        "sc_pipe": sum(1 for m in sc_entries if m.get("origin") == "pipeline"),
+        "sc_name": sum(1 for m in sc_entries if m.get("class") == "name"),
     }
 
 
@@ -513,6 +528,28 @@ def test_published_figures_and_live_receipt_derived_from_repo(tmp_path: Path) ->
     assert f"all {counts['smokes']} CLI / runner / blind-kit / example smoke runs" in agents_md
     assert f"`ADR-001` through `ADR-{counts['max_adr']:03d}`" in agents_md
     assert counts["tf_runs"] >= 12
+
+    # Pin string_classes.json counts across README.md, specs/gold.md, design/gold.md, and specs/open-questions.md.
+    specs_gold_md = (REPO_ROOT / "specs" / "gold.md").read_text(encoding="utf-8")
+    design_gold_md = (REPO_ROOT / "design" / "gold.md").read_text(encoding="utf-8")
+    open_q_md = (REPO_ROOT / "specs" / "open-questions.md").read_text(encoding="utf-8")
+    non_app = counts["sc_op"] + counts["sc_pipe"]
+    assert (
+        f"`{counts['sc_app']}` hand-off string checks (`{counts['sc_total']}` total)" in readme_md
+    )
+    assert f"`{counts['sc_app']}` columns" in specs_gold_md
+    assert f"`{counts['sc_name']}` name columns" in specs_gold_md
+    assert (
+        f"`{non_app}` operator- and pipeline-written strings (`{counts['sc_op']}` operator + `{counts['sc_pipe']}` pipeline)"
+        in specs_gold_md
+    )
+    assert f"`{counts['sc_app']}` application-checked columns" in design_gold_md
+    assert f"`{counts['sc_name']}` name columns" in open_q_md
+    assert (
+        f"`{non_app}` columns (`{counts['sc_op']}` operator + `{counts['sc_pipe']}` pipeline)"
+        in open_q_md
+    )
+    assert f"`{counts['sc_app']}` application-checked columns" in open_q_md
 
     _assert_live_receipt_and_proof(REPO_ROOT / "benchmarks" / "results", tmp_path)
 

@@ -18,7 +18,7 @@ tags: [bq-eval, silver]
 
 ## Published objects
 
-Every Silver object follows **one logical SQL contract** over Bronze sources and reference tables. The `light` default deploys table functions of an explicit time window with no stored data ([Read windows](#read-windows), `ADR-035`; "view" below means these objects, with thin fixed-window wrappers). `enterprise` is design only. Gold reads the six published views plus `outcome_links` built over internal `spans`.
+Every Silver object follows **one logical SQL contract** over Bronze sources and reference tables. The `light` default deploys table functions of an explicit time window with no stored data ([Read windows](#read-windows), `ADR-035`; "view" below means these objects, with thin fixed-window wrappers). The `enterprise` profile (`ADR-081`) is implemented offline (`enterprise_silver.py`; multi-PiB live soak pending). Gold reads the six published views plus `outcome_links` built over internal `spans`.
 
 | Object | One row per | Holds |
 |---|---|---|
@@ -133,10 +133,10 @@ BigQuery does not push outer filters past `GROUP BY` (`37x` scan penalty measure
 - **Whole turns only:** a trace belongs to the window in which its first span starts. Silver reads a margin before and after the window so no member trace is cut; a trace longer than the margin is flagged (`exceeds_read_margin`).
 - **What is repeatable (`ADR-035`):** After window end + read margin + settle time pass, calls return repeatable telemetry columns; registry columns are repeatable only within validity windows (else as-of-read; Gold snapshots used values), and `events`/`outcomes` reflect read time. Fixed-window views wrap these functions.
 - **Measured:** a window passed as function arguments, as literals or as query parameters, limits scanned bytes as plain SQL with the filter inside does; a window read from a table at query time does not ([open-questions.md](open-questions.md)).
-- **High-volume profile (`enterprise`, design only, `ADR-035`):** Undecided between two candidates: (a) append-only typed text-free `spans` by arrival time under the same functions (never rewriting text), or (b) `5–15m` scheduled `MERGE` per object into `DATE(start_time)`-partitioned tables clustered by `(COALESCE(trace_owner_app_id, '__unowned__'), trace_id)`. **Mandatory `MERGE` guards (`ADR-031`):**
-  1. Every `MERGE` statement **must include a static target partition-prune predicate** (`target.partition_date >= DATE_SUB(CURRENT_DATE(), INTERVAL merge_lookback_days DAY)`) in the `ON` clause so late-arriving or midnight-straddling spans never rewrite multi-TiB historical partitions.
+- **High-volume profile (`enterprise`, `ADR-081` amending `ADR-035`):** Settled on append-only `silver_internal.spans_settled` (`DATE(start_time)`-partitioned, `(trace_owner_app_id, trace_id)`-clustered) with late-arrival sidecar, `APPENDS()` + watermark fallback, Open Incremental MVs, and Search Index at `>= 10 GB` (implemented offline in `enterprise_silver.py`; multi-PiB live soak pending). **Mandatory compaction guards (`ADR-031`, `ADR-081`):**
+  1. Settled-window appends avoid historical `MERGE` partition rewrites; any backfill `MERGE` **must include a static target partition-prune predicate** (`target.partition_date >= DATE_SUB(CURRENT_DATE(), INTERVAL merge_lookback_days DAY)`).
   2. `outcomes` and Gold session rollups enforce explicit bounded lookback windows (configurable `outcome_lookback_days` / `session_inactivity_hours`) rather than scanning full history.
-  3. All compaction jobs enforce `max_bytes_billed` and reservation slot circuit-breakers ([gold.md](gold.md#shared-rules)).
+  3. All compaction jobs run in isolated reservations enforcing per-SA daily query quotas (and `max_bytes_billed` on orchestrated jobs) plus `INFORMATION_SCHEMA.JOBS` slot circuit-breakers ([gold.md](gold.md#shared-rules)).
 
 ### Access (multi-project split datasets, split SAs & RAPs)
 
@@ -145,7 +145,7 @@ Silver separates four datasets (`silver_internal`, `silver_ref`, `silver_open`, 
 - `silver_internal` holds `spans`, `trace_aux_agg`, inline V8 JS JCS UDFs (`DETERMINISTIC LANGUAGE js` + SQL `BYTE_LENGTH <= 65,532`, `TO_HEX(SHA256(...))`, CMEK-compatible), `unit_entitlements`, and default `workflow_events_{sor,platform,app}` tables (for separate landing datasets, `bootstrap --apply` grants 2-hop routine auth to `events_landed`, `trace_aux_agg`, `outcome_links`). `silver_open` callers lack access to `silver_internal`. `silver_ref` holds SCD-2 `app_registry`, `tools`, `skill_registry`. Window constants render at deploy time to keep partition pruning.
 - `silver_restricted` holds `trace_payloads`, `traces`, `tool_calls`, `events`, `outcomes`, and `shape3_payloads`, filtering each function by caller `(business_unit, tenant_id)` in `unit_entitlements` (`'*'`, `UC4` tenant, `'__unowned__'`; `ADR-044`, `ADR-047`); RAPs cover stored tables.
 - `silver_open` holds `traces_open`, `tool_calls_open`, `events_open`, `model_calls`, `outcomes_open`, `outcome_links` — no content (12 strings checked), no raw/hashed IDs (`ADR-038`, `ADR-047`; KMS-HMAC in [clouds.md](clouds.md)), business keys, digests, or Shape-3 scans.
-- In `light`, Bronze-reading functions are authorized on `_AllSpans`/`_AllLogs` (re-applied after `CREATE OR REPLACE`), wrappers need none, and Shape 3 uses per-BU BigLake Connections. Design-only `enterprise` uses split open/restricted SAs.
+- In `light`, Bronze-reading functions are authorized on `_AllSpans`/`_AllLogs` (re-applied after `CREATE OR REPLACE`), wrappers need none, and Shape 3 uses per-BU BigLake Connections. The `enterprise` profile (`ADR-081`, offline-implemented) uses split open/restricted SAs.
 
 ## Who may read what
 
