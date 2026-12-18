@@ -226,6 +226,7 @@ MANIFEST_CONTENT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("region", "s"),
         ("committed_units", "f"),
         ("unit_rate", "f"),
+        ("reserved_capacity_tpm", "f"),
         ("renewal_type", "s"),
         ("expiry_date", "d"),
     ),

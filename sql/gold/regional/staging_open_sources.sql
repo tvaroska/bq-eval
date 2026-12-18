@@ -413,7 +413,7 @@ SELECT
   IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(pool_id) > 64, TO_HEX(SHA256(pool_id)), pool_id) AS pool_id,
   IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, TO_HEX(SHA256(runtime_pool_id)), runtime_pool_id) AS runtime_pool_id,
   cloud_provider, scope_key, model, region, committed_units,
-  unit_rate, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
+  unit_rate, reserved_capacity_tpm, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
   emits_traffic_type, effective_from, effective_to,
   IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(pool_id) > 64, 1, 0)
     + IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(runtime_pool_id) > 64, 1, 0)

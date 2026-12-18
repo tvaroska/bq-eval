@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from bq_eval.finops.contract.chargeback import (
+    MAX_EXPORT_WINDOW_HOURS,
     CapacityDeadlineJobPayload,
     CapacityResidualSchedulePayload,
     ThreePoolChargebackSummary,
@@ -329,10 +330,10 @@ def parse_utc_hour(raw_hour: str) -> datetime:
     return utc_dt.replace(minute=0, second=0, microsecond=0)
 
 
-def contiguous_utc_hours(raw_hours: Sequence[str], *, max_hours: int = 168) -> tuple[datetime, ...]:
+def contiguous_utc_hours(raw_hours: Sequence[str], *, max_hours: int = 720) -> tuple[datetime, ...]:
     """Expand observed ISO hour keys into a contiguous UTC hourly grid (failing loudly past `max_hours`)."""
-    if max_hours < 1:
-        raise ValueError("max_hours must be >= 1.")
+    if max_hours < 1 or max_hours > MAX_EXPORT_WINDOW_HOURS:
+        raise ValueError(f"max_hours must be between 1 and {MAX_EXPORT_WINDOW_HOURS}.")
     parsed = sorted({parse_utc_hour(h) for h in raw_hours})
     if not parsed:
         return ()
@@ -357,7 +358,7 @@ def build_capacity_residual_schedule_request(  # noqa: PLR0913
     deadline_jobs: Sequence[CapacityDeadlineJobPayload] = (),
     evergreen_backfill_tokens: float = 0.0,
     paygo_per_1m_burndown_tokens_usd: float = 0.50,
-    max_hours: int = 168,
+    max_hours: int = 720,
 ) -> CapacityResidualSchedulePayload:
     """Export one region's off-peak PT valley scavenging payload (never pools across regions)."""
     if not hourly_rows:

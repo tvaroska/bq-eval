@@ -8,6 +8,7 @@
   {"name": "region", "type": "STRING", "mode": "REQUIRED", "description": "Serving region or multi-region of the capacity pool."},
   {"name": "committed_units", "type": "FLOAT64", "mode": "REQUIRED", "description": "Committed capacity units (GSUs, PTUs, or model units) in this order."},
   {"name": "unit_rate", "type": "FLOAT64", "mode": "REQUIRED", "description": "Hourly USD rate per committed capacity unit."},
+  {"name": "reserved_capacity_tpm", "type": "FLOAT64", "mode": "NULLABLE", "description": "Reserved weighted burndown throughput capacity in tokens per minute (TPM) for this order."},
   {"name": "renewal_type", "type": "STRING", "mode": "REQUIRED", "description": "Commercial renewal policy (AUTO_RENEW or FIXED_TERM)."},
   {"name": "expiry_date", "type": "DATE", "mode": "NULLABLE", "description": "Commitment term expiration date (NULL for open-ended monthly auto-renew)."},
   {"name": "min_cache_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Minimum prefix-cache token floor required by this model/pool."},

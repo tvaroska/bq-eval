@@ -15,6 +15,7 @@ from pydantic import (
 
 from bq_eval.core.contract.types import NonNegFloat, PosFloat, UnitFloat
 from bq_eval.finops.contract.chargeback import (
+    MAX_EXPORT_WINDOW_HOURS,
     CapacityResidualSchedulePayload,
     ThreePoolChargebackSummary,
 )
@@ -136,7 +137,7 @@ class CapacityExportInputs(BaseModel):
     reservation: ReservationInput
     model: str | None = None
     safety_headroom_ratio: float = 0.85
-    max_hours: int = 168
+    max_hours: int = Field(default=720, ge=1, le=MAX_EXPORT_WINDOW_HOURS)
 
 
 class RegionalReservationSlice(BaseModel):

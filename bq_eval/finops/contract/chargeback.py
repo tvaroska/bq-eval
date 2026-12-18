@@ -8,6 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from bq_eval.core.contract.types import NonNegFloat, PosFloat
 
+# Matches sibling `capacity.contract.common.MAX_HOURLY_POINTS` (one leap year of hourly buckets).
+MAX_EXPORT_WINDOW_HOURS: int = 8_784
+
 
 class ThreePoolFocusRow(BaseModel):
     """3-Pool Hourly FOCUS 1.2 + Spillover (`Involuntary` vs. `TenantBurst`) chargeback row."""
@@ -51,7 +54,7 @@ class CapacityDeadlineJobPayload(BaseModel):
     job_id: str = Field(..., min_length=1)
     value_usd: PosFloat
     burndown_tokens: PosFloat
-    deadline_hour: int = Field(..., ge=1, le=168)
+    deadline_hour: int = Field(..., ge=1, le=MAX_EXPORT_WINDOW_HOURS)
 
 
 class CapacityResidualSchedulePayload(BaseModel):
@@ -63,7 +66,9 @@ class CapacityResidualSchedulePayload(BaseModel):
     model: str = Field(..., min_length=1)
     provisioned_gsus: int = Field(..., ge=1, le=100_000)
     safety_headroom_ratio: Annotated[float, Field(gt=0.1, le=1.0, allow_inf_nan=False)] = 0.85
-    revenue_tpm_by_hour: tuple[NonNegFloat, ...] = Field(..., min_length=1, max_length=168)
+    revenue_tpm_by_hour: tuple[NonNegFloat, ...] = Field(
+        ..., min_length=1, max_length=MAX_EXPORT_WINDOW_HOURS
+    )
     deadline_jobs: tuple[CapacityDeadlineJobPayload, ...] = ()
     evergreen_backfill_tokens: NonNegFloat = 0.0
     paygo_per_1m_burndown_tokens_usd: PosFloat = 0.50

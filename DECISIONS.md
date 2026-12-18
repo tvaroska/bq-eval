@@ -1,6 +1,6 @@
 # Architectural Decisions (`DECISIONS.md`)
 
-> Active architecture decisions (`ADR-075`–`ADR-079`, `ADR-081`; `ADR-080` parked). Older decisions are archived in full: `ADR-001`–`ADR-057` in [`design/adr-archive.md`](design/adr-archive.md), `ADR-058`–`ADR-065` in [`design/adr-archive-2.md`](design/adr-archive-2.md), `ADR-066`–`ADR-074` in [`design/adr-archive-3.md`](design/adr-archive-3.md).
+> Active architecture decisions (`ADR-075`–`ADR-079`, `ADR-081`–`ADR-082`; `ADR-080` parked). Older decisions are archived in full: `ADR-001`–`ADR-057` in [`design/adr-archive.md`](design/adr-archive.md), `ADR-058`–`ADR-065` in [`design/adr-archive-2.md`](design/adr-archive-2.md), `ADR-066`–`ADR-074` in [`design/adr-archive-3.md`](design/adr-archive-3.md).
 
 ## Historical Index (`ADR-001`–`ADR-074`)
 - `ADR-001`–`ADR-010`: 3-repo boundary (`bq-eval`, `agent-evals`, `capacity`), fail-closed calibration/`AC2`, hygiene (`ADR-005`), 6-bucket CPVO & 3-pool `FOCUS 1.2`, neutral BigQuery Silver core + Gold add-ons.
@@ -60,3 +60,9 @@
   2. *Search Index, Open Incremental MV & circuit breakers.* Gate `NO_OP_ANALYZER` Search Index creation at `>= 10 GB` (`render_enterprise_search_index_ddl`), enable Open Incremental MVs (`mv_open_model_calls_hourly`), and enforce `max_bytes_billed` / `INFORMATION_SCHEMA.JOBS_BY_PROJECT` slot circuit breakers (`evaluate_enterprise_circuit_breaker`).
 - **Alternatives rejected**: Scheduled `MERGE` per published Silver object (re-scans whole partitions on late-arrival overlap and blocks `APPENDS()` / incremental MV Smart Tuning).
 - **Consequences**: `enterprise` profile DDL, append cycle, MV, and circuit breakers are implemented and GoogleSQL-validated offline; multi-PiB live BigQuery soak remains open under `M20-3`.
+
+## ADR-082: Outcome-Linked Three-Pool FinOps, Reserved Capacity TPM & `>7`-Day Exports (`M0`)
+- **Context**: `v_focus_three_pool_hourly_chargeback` lacked hourly capacity and an hourly grid (omitting partial-use/empty-hour idle), `capacity-export` needed CLI flags instead of `capacity_pools`, no Hub view linked three-pool cost to verified outcomes, and `168h` caps blocked multi-week windows.
+- **Decision**: Add nullable `reserved_capacity_tpm` to `capacity_pools` (Silver, hand-off, transfer digests); allocate Pool 1/2/`platform_idle` against `reserved_capacity_tpm * 60.0` over `GENERATE_TIMESTAMP_ARRAY` in `finops_monitoring.sql`; read `capacity_pools` in `reservation_from_capacity_pools`; add `v_hub_three_pool_cost_per_verified_outcome` (`NULL` until `CALIBRATED`) in `cpvo_views.sql`; raise caps to `8,784h` across `bq-eval` and sibling `capacity`.
+- **Alternatives rejected**: `WITH RECURSIVE` grids (BigQuery 500-iteration cap breaks 30-day windows); keeping `168h` with weekly chunking.
+- **Consequences**: `32` Hub views (`30` region-keyed + `2` static), SQL=Python parity on partial/empty hours and `78+27+15+22=142` USD, and `504h` exports pass offline; live proof stays in `M19-B`.

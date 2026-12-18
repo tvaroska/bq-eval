@@ -164,6 +164,7 @@ def test_zero_duplicate_view_definitions_and_acyclic_silver_gold_dag() -> None:
         "agent_eval.v_inference_request_reconciliation",
         "agent_eval.v_app_risk_governance",
         "agent_eval.v_focus_three_pool_hourly_chargeback",
+        "agent_eval.v_hub_three_pool_cost_per_verified_outcome",
         "agent_eval.v_interaction_session_lineage",
         "agent_eval.v_nudge_feedback_summary",
         "agent_eval.v_live_slo_and_429_breaches",

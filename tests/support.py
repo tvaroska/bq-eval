@@ -351,6 +351,7 @@ def seed_shared_app_region(  # noqa: PLR0913
                 "region": region_name,
                 "committed_units": 100.0,
                 "unit_rate": 1.2 if tag == "us" else 2.4,
+                "reserved_capacity_tpm": 3_000_000.0,
                 "renewal_type": "FIXED_TERM",
                 "expiry_date": "2027-01-01",
                 "min_cache_tokens": 2048,

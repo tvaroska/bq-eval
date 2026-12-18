@@ -339,6 +339,13 @@ def test_focus_billing_reconciliation_views_multiregion_and_sql_python_parity() 
         us_partner_modeled = float(
             str(empty_app_rows[("us-central1", "shared-partner-app")]["modeled_three_pool_usd"])
         )
+        us_idle_modeled = float(
+            str(
+                empty_app_rows[("us-central1", "platform-shared-reservation")][
+                    "modeled_three_pool_usd"
+                ]
+            )
+        )
         us_reg_modeled = float(str(empty_reg_rows["us-central1"]["modeled_three_pool_usd"]))
         eu_shared_modeled = float(
             str(empty_app_rows[("europe-west1", "shared-global-app")]["modeled_three_pool_usd"])
@@ -350,10 +357,10 @@ def test_focus_billing_reconciliation_views_multiregion_and_sql_python_parity() 
         eu_date = str(empty_reg_rows["europe-west1"]["billing_date"])
 
         # Seed FOCUS rows:
-        # - us-central1: split across mapped apps + unmapped PT subscription + Tax so app-level
-        #   flags UNMAPPED_SUBSCRIPTION_SPEND while region-level reconciles within 0.0%!
+        # - us-central1: split across mapped apps + unmapped PT subscription (including platform idle) + Tax so
+        #   app-level flags UNMAPPED_SUBSCRIPTION_SPEND while region-level reconciles within 0.0%!
         # - europe-west1: 10% drift on both mapped apps -> DRIFT_ALERT at app and region grains!
-        us_unmapped_pt = us_shared_modeled * 0.3
+        us_unmapped_pt = us_idle_modeled + us_shared_modeled * 0.3
         focus_seed = [
             FocusBillingExportRow(
                 billing_row_id="us-mapped-shared",

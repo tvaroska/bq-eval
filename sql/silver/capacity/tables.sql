@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools` 
   region STRING NOT NULL,
   committed_units FLOAT64 NOT NULL,
   unit_rate FLOAT64 NOT NULL,
+  reserved_capacity_tpm FLOAT64,
   renewal_type STRING NOT NULL,
   expiry_date DATE,
   min_cache_tokens INT64,
@@ -78,6 +79,9 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1
 )
 PARTITION BY DATE(minute_utc)
 CLUSTER BY runtime_pool_id, trace_owner_app_id;
+
+ALTER TABLE `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools`
+  ADD COLUMN IF NOT EXISTS reserved_capacity_tpm FLOAT64;
 
 ALTER TABLE `${PROJECT_ID}.${SILVER_OPEN_DATASET}.burst_metrics_1m`
   ADD COLUMN IF NOT EXISTS rate_limit_429_count INT64,

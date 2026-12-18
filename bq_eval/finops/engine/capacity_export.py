@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.engine.ports import HourlyBurndownBackend
@@ -11,6 +12,7 @@ from bq_eval.core.engine.summary_rows import (
     parse_required_int,
 )
 from bq_eval.finops.contract.results import HourlyBurndownExportRow
+from bq_eval.finops.engine.chargeback_three_pool import contiguous_utc_hours
 
 
 def mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow:
@@ -50,6 +52,112 @@ def mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow:
             else parse_required_float(row["total_cost_usd"])
         ),
     )
+
+
+def _parse_pool_ts(raw: object) -> datetime | None:
+    if raw is None or not str(raw).strip():
+        return None
+    cleaned = str(raw).strip()
+    if cleaned.upper().endswith(" UTC"):
+        cleaned = f"{cleaned[:-4].strip()}+00:00"
+    elif cleaned.endswith(("Z", "z")):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    dt = datetime.fromisoformat(cleaned)
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _float_or_none(raw: object) -> float | None:
+    if raw is None or str(raw).strip() == "":
+        return None
+    return float(str(raw))
+
+
+def _pool_row_active_for_hour(
+    row: Mapping[str, object],
+    hour_dt: datetime,
+    active_pairs: set[tuple[str, str]],
+    active_models: set[str],
+    allow_single_region_local: bool,
+) -> bool:
+    row_region = str(row.get("source_region") or row.get("region") or "").strip()
+    row_model = str(row.get("model") or "").strip()
+    if row_region and row_model:
+        if (row_region, row_model) not in active_pairs and not (
+            allow_single_region_local and row_model in active_models
+        ):
+            return False
+    elif row_model and active_models and row_model not in active_models:
+        return False
+    elif row_region and not allow_single_region_local:
+        if row_region not in {reg for reg, _ in active_pairs}:
+            return False
+    eff_from = _parse_pool_ts(row.get("effective_from"))
+    eff_to = _parse_pool_ts(row.get("effective_to"))
+    if eff_from is not None and hour_dt < eff_from:
+        return False
+    return eff_to is None or hour_dt < eff_to
+
+
+def reservation_from_capacity_pools(  # noqa: PLR0913
+    hourly_rows: Sequence[HourlyBurndownExportRow],
+    pool_rows: Sequence[Mapping[str, object]],
+    *,
+    model: str | None = None,
+    max_hours: int = 720,
+    fixed_cost_override_usd: float | None = None,
+    capacity_tokens_override: float | None = None,
+) -> tuple[float | None, float | None]:
+    """Derive window fixed cost and reserved token capacity from `capacity_pools.reserved_capacity_tpm`."""
+    if not hourly_rows or not pool_rows:
+        return fixed_cost_override_usd, capacity_tokens_override
+    grid = contiguous_utc_hours(
+        [r.timestamp or r.usage_hour for r in hourly_rows], max_hours=max_hours
+    )
+    active_pairs = {
+        (r.source_region, r.model_name)
+        for r in hourly_rows
+        if r.model_name and r.model_name != "none" and (model is None or r.model_name == model)
+    }
+    active_models = {m for _, m in active_pairs}
+    active_regions = {reg for reg, _ in active_pairs}
+    distinct_pool_regions = {
+        str(r.get("source_region") or r.get("region") or "").strip()
+        for r in pool_rows
+        if str(r.get("source_region") or r.get("region") or "").strip()
+    }
+    allow_single_region_local = active_regions == {"local"} and len(distinct_pool_regions) == 1
+
+    pool_capacity_tokens = 0.0
+    pool_fixed_cost_usd = 0.0
+    has_missing_tpm = False
+    for hour_dt in grid:
+        for row in pool_rows:
+            if not _pool_row_active_for_hour(
+                row, hour_dt, active_pairs, active_models, allow_single_region_local
+            ):
+                continue
+            units = _float_or_none(row.get("committed_units")) or 0.0
+            rate = _float_or_none(row.get("unit_rate")) or 0.0
+            if units > 0.0 and rate > 0.0:
+                pool_fixed_cost_usd += units * rate
+            tpm = _float_or_none(row.get("reserved_capacity_tpm"))
+            if tpm is None or tpm <= 0.0:
+                has_missing_tpm = True
+            else:
+                pool_capacity_tokens += tpm * 60.0
+    resolved_capacity = (
+        capacity_tokens_override
+        if capacity_tokens_override is not None
+        else (
+            pool_capacity_tokens if (not has_missing_tpm and pool_capacity_tokens > 0.0) else None
+        )
+    )
+    resolved_fixed_cost = (
+        fixed_cost_override_usd
+        if fixed_cost_override_usd is not None
+        else (pool_fixed_cost_usd if pool_fixed_cost_usd > 0.0 else None)
+    )
+    return resolved_fixed_cost, resolved_capacity
 
 
 def hourly_burndown_rows(

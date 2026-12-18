@@ -587,6 +587,7 @@ BEGIN TRANSACTION;
           COALESCE(model, ''), '|', COALESCE(region, ''), '|',
           IF(committed_units IS NULL, '', CAST(CAST(ROUND(committed_units * 1000000.0) AS INT64) AS STRING)), '|',
           IF(unit_rate IS NULL, '', CAST(CAST(ROUND(unit_rate * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(reserved_capacity_tpm IS NULL, '', CAST(CAST(ROUND(reserved_capacity_tpm * 1000000.0) AS INT64) AS STRING)), '|',
           COALESCE(renewal_type, ''), '|', COALESCE(CAST(expiry_date AS STRING), '')
         ))) AS rh FROM _xfer_gold_handoff_capacity_pools
       )), 'empty'), '|',

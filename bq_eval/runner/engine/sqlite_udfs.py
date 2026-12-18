@@ -338,6 +338,22 @@ def _sqlite_timestamp_seconds(sec: int | float | None) -> str | None:
     return datetime.fromtimestamp(int(sec), tz=UTC).isoformat()
 
 
+def _sqlite_generate_timestamp_array(
+    start_ts: str | None, end_ts: str | None, step_us: int | float | None
+) -> str | None:
+    if start_ts is None or end_ts is None or step_us is None:
+        return None
+    step_i = int(step_us)
+    if step_i == 0:
+        raise ValueError("GENERATE_TIMESTAMP_ARRAY step must be non-zero")
+    cur, end = _parse_utc_dt(start_ts), _parse_utc_dt(end_ts)
+    delta, out = timedelta(microseconds=step_i), []
+    while cur <= end if step_i > 0 else cur >= end:
+        out.append(cur.isoformat())
+        cur += delta
+    return json.dumps(out)
+
+
 _EXTRACT_PART_HANDLERS: dict[str, object] = {
     "YEAR": lambda dt: dt.year,
     "ISOYEAR": lambda dt: dt.isocalendar().year,
@@ -644,6 +660,7 @@ _STATIC_SCALAR_UDFS: tuple[tuple[str, int, Callable[..., SqliteValue]], ...] = (
     ("BQ_TIMESTAMP_ADD_US", 2, _sqlite_timestamp_add_us),
     ("BQ_UNIX_SECONDS", 1, _sqlite_unix_seconds),
     ("BQ_TIMESTAMP_SECONDS", 1, _sqlite_timestamp_seconds),
+    ("BQ_GENERATE_TIMESTAMP_ARRAY", 3, _sqlite_generate_timestamp_array),
     ("BQ_INT_DIV", 2, _sqlite_int_div),
     ("FORMAT_TIMESTAMP", 2, _sqlite_format_timestamp),
     ("BQ_TIMESTAMP_TRUNC", 2, _sqlite_timestamp_trunc),
@@ -671,6 +688,7 @@ EXACT_SQLITE_FUNCTIONS: frozenset[str] = frozenset(
         "BQ_DATE_ADD_DAYS",
         "BQ_DATE_SUB_DAYS",
         "BQ_EXTRACT",
+        "BQ_GENERATE_TIMESTAMP_ARRAY",
         "BQ_GENERATE_UUID",
         "BQ_GREATEST",
         "BQ_JSON_ARRAY",

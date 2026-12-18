@@ -129,6 +129,7 @@ def test_ddl_and_views_table_parity() -> None:
         "agent_eval.v_hub_outcome_rollup",
         "agent_eval.v_hub_app_outcomes",
         "agent_eval.v_hub_cost_per_verified_outcome",
+        "agent_eval.v_hub_three_pool_cost_per_verified_outcome",
         "agent_eval.v_enterprise_cost_per_verified_outcome",
         "agent_eval.v_live_summary_trace_eval",
         "agent_eval.v_agent_eval_and_finops_summary",

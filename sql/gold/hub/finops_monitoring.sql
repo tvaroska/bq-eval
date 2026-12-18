@@ -70,9 +70,20 @@ WITH lane_raw AS (
   WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
   GROUP BY 1, 2, 3, 4
 ),
-active_hours AS (
-  SELECT DISTINCT source_region, usage_hour
+region_bounds AS (
+  SELECT
+    source_region,
+    MIN(usage_hour) AS min_hour,
+    MAX(usage_hour) AS max_hour
   FROM lane_raw
+  GROUP BY 1
+),
+active_hours AS (
+  SELECT
+    b.source_region,
+    usage_hour
+  FROM region_bounds AS b
+  CROSS JOIN UNNEST(GENERATE_TIMESTAMP_ARRAY(b.min_hour, b.max_hour, INTERVAL 1 HOUR)) AS usage_hour
 ),
 reg_rows AS (
   SELECT
@@ -161,6 +172,7 @@ pool_rows AS (
     renewal_type,
     committed_units,
     unit_rate,
+    reserved_capacity_tpm,
     effective_from,
     effective_to
   FROM `${CAPACITY_POOLS_RELATION}`
@@ -172,6 +184,11 @@ pool_orders AS (
     cp.runtime_pool_id,
     COALESCE(SUM(cp.committed_units), 0.0) AS pool_committed_units,
     COALESCE(SUM(cp.committed_units * COALESCE(cp.unit_rate, 0.0)), 0.0) AS pool_hourly_fixed_cost_usd,
+    IF(
+      COUNTIF(cp.reserved_capacity_tpm IS NULL) = 0 AND SUM(cp.reserved_capacity_tpm) > 0.0,
+      SUM(cp.reserved_capacity_tpm) * 60.0,
+      CAST(NULL AS FLOAT64)
+    ) AS pool_reserved_capacity_tokens,
     SAFE_DIVIDE(
       SUM(IF(cp.renewal_type = 'FIXED_TERM', cp.committed_units, 0.0)),
       NULLIF(SUM(cp.committed_units), 0.0)
@@ -223,14 +240,99 @@ hourly_totals AS (
     SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key, lh.apphub_application_id) AS app_hour_burndown_tokens,
     SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key) AS hour_total_burndown_tokens,
     SUM(lh.pt_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key) AS hour_pt_burndown_tokens,
-    ROW_NUMBER() OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key ORDER BY lh.apphub_application_id, lh.traffic_lane) AS pool_hour_rn,
     COALESCE(pf.pool_total_funded_gsus, 0.0) AS pool_total_funded_gsus,
     COALESCE(po.pool_hourly_fixed_cost_usd, 0.0) AS pool_hourly_fixed_cost_usd,
+    po.pool_reserved_capacity_tokens,
     COALESCE(po.fixed_term_order_share, 0.0) AS fixed_term_order_share,
     COALESCE(po.auto_renew_order_share, 0.0) AS auto_renew_order_share
   FROM lane_hourly AS lh
   LEFT JOIN pool_funding AS pf ON lh.source_region = pf.source_region AND lh.usage_hour = pf.usage_hour AND lh.pool_key = pf.pool_key
   LEFT JOIN pool_orders AS po ON lh.source_region = po.source_region AND lh.usage_hour = po.usage_hour AND lh.runtime_pool_id = po.runtime_pool_id
+),
+pool_hour_usage AS (
+  SELECT
+    source_region,
+    usage_hour,
+    runtime_pool_id,
+    SUM(pt_burndown_tokens) AS hour_pt_burndown_tokens
+  FROM lane_hourly
+  WHERE runtime_pool_id IS NOT NULL
+  GROUP BY 1, 2, 3
+),
+idle_by_pool AS (
+  SELECT
+    po.source_region,
+    po.usage_hour,
+    po.runtime_pool_id,
+    po.pool_committed_units,
+    po.pool_hourly_fixed_cost_usd,
+    po.pool_reserved_capacity_tokens,
+    COALESCE(po.fixed_term_order_share, 0.0) AS fixed_term_order_share,
+    COALESCE(po.auto_renew_order_share, 0.0) AS auto_renew_order_share,
+    IF(
+      po.pool_reserved_capacity_tokens IS NOT NULL
+        AND po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0) > 1e-6,
+      po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0),
+      0.0
+    ) AS idle_tokens,
+    CASE
+      WHEN po.pool_reserved_capacity_tokens IS NOT NULL AND po.pool_reserved_capacity_tokens > 0.0
+        THEN IF(
+          po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0) > 1e-6,
+          po.pool_hourly_fixed_cost_usd * SAFE_DIVIDE(
+            po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0),
+            po.pool_reserved_capacity_tokens
+          ),
+          0.0
+        )
+      WHEN COALESCE(pu.hour_pt_burndown_tokens, 0.0) <= 0.0
+        THEN po.pool_hourly_fixed_cost_usd
+      ELSE 0.0
+    END AS idle_usd
+  FROM pool_orders AS po
+  LEFT JOIN pool_hour_usage AS pu
+    ON po.source_region = pu.source_region
+    AND po.usage_hour = pu.usage_hour
+    AND po.runtime_pool_id = pu.runtime_pool_id
+  WHERE po.pool_hourly_fixed_cost_usd > 0.0
+),
+idle_rows AS (
+  SELECT
+    source_region,
+    usage_hour,
+    'platform-shared-reservation' AS apphub_application_id,
+    'CC-PLATFORM-IDLE' AS cost_center,
+    'platform_idle' AS traffic_lane,
+    0.0 AS funded_gsus,
+    0.0 AS pt_burndown_tokens,
+    0.0 AS paygo_burndown_tokens,
+    SUM(idle_tokens) AS total_weighted_burndown_tokens,
+    COALESCE(
+      SAFE_DIVIDE(SUM(fixed_term_order_share * pool_committed_units), NULLIF(SUM(pool_committed_units), 0.0)),
+      0.0
+    ) AS fixed_term_order_share,
+    COALESCE(
+      SAFE_DIVIDE(SUM(auto_renew_order_share * pool_committed_units), NULLIF(SUM(pool_committed_units), 0.0)),
+      0.0
+    ) AS auto_renew_order_share,
+    FALSE AS daytime_pt_eval_optimize_violation,
+    0.0 AS funded_gsu_share,
+    0.0 AS demand_share,
+    0.0 AS pool3_tenant_burst_spillover_usd,
+    0.0 AS pool3_involuntary_spillover_usd,
+    0.0 AS list_equivalent_cost_usd,
+    SUM(pool_hourly_fixed_cost_usd) AS pool_hourly_fixed_cost_usd,
+    0.0 AS pool1_active_pt_usd,
+    0.0 AS pool2_waterfill_pt_usd,
+    SUM(idle_usd) AS pool2_unutilized_idle_usd,
+    IF(
+      COUNTIF(pool_reserved_capacity_tokens IS NOT NULL) > 0,
+      SUM(pool_reserved_capacity_tokens),
+      CAST(NULL AS FLOAT64)
+    ) AS pool_reserved_capacity_tokens
+  FROM idle_by_pool
+  WHERE idle_usd > 1e-9
+  GROUP BY 1, 2
 )
 SELECT
   source_region,
@@ -262,16 +364,17 @@ SELECT
   ) AS daytime_pt_eval_optimize_violation,
   COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) AS funded_gsu_share,
   COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0) AS demand_share,
-  -- Match `chargeback_three_pool.py` capacity-entitlement rule when PT capacity was observed in-hour; fall back to demand share on PayGo-only telemetry (`SQL-009`).
+  -- Match `chargeback_three_pool.py` capacity-entitlement rule against reserved capacity (or observed PT when capacity is omitted); fall back to demand share on PayGo-only telemetry (`SQL-009`, `M0-1`).
   CASE
     WHEN paygo_spillover_usd IS NULL THEN CAST(NULL AS FLOAT64)
     WHEN paygo_spillover_usd <= 0.0 THEN 0.0
     WHEN funded_gsus <= 0.0 THEN paygo_spillover_usd
-    WHEN hour_pt_burndown_tokens > 0.0
+    WHEN COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NOT NULL
       AND app_hour_burndown_tokens
-        > COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) * hour_pt_burndown_tokens + 1e-9
+        > COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0)
+          * COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) + 1e-9
       THEN paygo_spillover_usd
-    WHEN hour_pt_burndown_tokens <= 0.0
+    WHEN COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NULL
       AND COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0)
         > COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) + 1e-9
       THEN paygo_spillover_usd
@@ -283,12 +386,13 @@ SELECT
     WHEN funded_gsus > 0.0
       AND (
         (
-          hour_pt_burndown_tokens > 0.0
+          COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NOT NULL
           AND app_hour_burndown_tokens
-            <= COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) * hour_pt_burndown_tokens + 1e-9
+            <= COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0)
+              * COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) + 1e-9
         )
         OR (
-          hour_pt_burndown_tokens <= 0.0
+          COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NULL
           AND COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0)
             <= COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) + 1e-9
         )
@@ -299,21 +403,57 @@ SELECT
   list_equivalent_cost_usd,
   pool_hourly_fixed_cost_usd,
   IF(
-    traffic_lane = 'prod' AND hour_pt_burndown_tokens > 0.0,
-    pool_hourly_fixed_cost_usd * SAFE_DIVIDE(pt_burndown_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)),
+    traffic_lane = 'prod' AND pt_burndown_tokens > 0.0,
+    pool_hourly_fixed_cost_usd * SAFE_DIVIDE(
+      pt_burndown_tokens,
+      IF(
+        pool_reserved_capacity_tokens IS NOT NULL,
+        GREATEST(pool_reserved_capacity_tokens, hour_pt_burndown_tokens),
+        NULLIF(hour_pt_burndown_tokens, 0.0)
+      )
+    ),
     0.0
   ) AS pool1_active_pt_usd,
   IF(
-    traffic_lane IN ('eval', 'optimize') AND hour_pt_burndown_tokens > 0.0,
-    pool_hourly_fixed_cost_usd * SAFE_DIVIDE(pt_burndown_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)),
+    traffic_lane IN ('eval', 'optimize') AND pt_burndown_tokens > 0.0,
+    pool_hourly_fixed_cost_usd * SAFE_DIVIDE(
+      pt_burndown_tokens,
+      IF(
+        pool_reserved_capacity_tokens IS NOT NULL,
+        GREATEST(pool_reserved_capacity_tokens, hour_pt_burndown_tokens),
+        NULLIF(hour_pt_burndown_tokens, 0.0)
+      )
+    ),
     0.0
   ) AS pool2_waterfill_pt_usd,
-  IF(
-    pool_hour_rn = 1 AND hour_pt_burndown_tokens <= 0.0,
-    pool_hourly_fixed_cost_usd,
-    0.0
-  ) AS pool2_unutilized_idle_usd
-FROM hourly_totals;
+  0.0 AS pool2_unutilized_idle_usd,
+  pool_reserved_capacity_tokens
+FROM hourly_totals
+UNION ALL
+SELECT
+  source_region,
+  usage_hour,
+  apphub_application_id,
+  cost_center,
+  traffic_lane,
+  funded_gsus,
+  pt_burndown_tokens,
+  paygo_burndown_tokens,
+  total_weighted_burndown_tokens,
+  fixed_term_order_share,
+  auto_renew_order_share,
+  daytime_pt_eval_optimize_violation,
+  funded_gsu_share,
+  demand_share,
+  pool3_tenant_burst_spillover_usd,
+  pool3_involuntary_spillover_usd,
+  list_equivalent_cost_usd,
+  pool_hourly_fixed_cost_usd,
+  pool1_active_pt_usd,
+  pool2_waterfill_pt_usd,
+  pool2_unutilized_idle_usd,
+  pool_reserved_capacity_tokens
+FROM idle_rows;
 
 CREATE OR REPLACE VIEW `agent_eval.v_interaction_session_lineage` AS
 WITH session_traces AS (

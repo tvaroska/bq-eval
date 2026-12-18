@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
+
+from bq_eval.deploy.engine.bq_client import BigQueryEvalBackend
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -124,6 +127,16 @@ def _stub_query_runner(sql):
         }]
     if "workload_thresholds" in sql:
         return [{"apphub_application_id": "wh-app", "cost_center": "CC-WEALTH-01"}]
+    if "capacity_pools" in sql:
+        return [{
+            "source_region": "local",
+            "model": "gemini-3.8-flash",
+            "committed_units": "4.0",
+            "unit_rate": "2.5",
+            "reserved_capacity_tpm": "120000.0",
+            "effective_from": "2026-01-01T00:00:00Z",
+            "effective_to": None,
+        }]
     raise AssertionError(f"Unexpected query: {sql}")
 """
 
@@ -256,3 +269,72 @@ def test_demo_commands_fail_with_single_sentence_naming_extra(argv: list[str]) -
     assert len(lines) == 1, f"Expected one clear error sentence, got {lines!r}"
     assert "demo" in lines[0]
     assert "bq-eval[demo]" in lines[0]
+
+
+@pytest.mark.unit
+def test_bigquery_eval_backend_multi_region_summaries_and_capacity_funded_gsus() -> None:
+    """`BigQueryEvalBackend.read_summaries` avoids planner-unsafe live view & keeps colliding regions separate."""
+    seen_sql: list[str] = []
+
+    def _summary_row(region: str, traces: int, **overrides: object) -> dict[str, object]:
+        row: dict[str, object] = {
+            "source_region": region,
+            "apphub_application_id": "shared-app",
+            "rubric_id": "groundedness_4pt_v1",
+            "risk_tier": "RL-3b",
+            "required_ac2_gate": 0.8,
+            "total_traces": traces,
+            "production_traces": traces,
+            "rule0_pass_rate": 1.0,
+            "tool_success_rate": 1.0,
+            "p95_latency_ms": 500.0,
+            "avg_cache_hit_ratio": 0.2,
+            "total_weighted_burndown_tokens": traces * 100.0,
+            "missing_session_context_count": 0,
+            "judged_samples": traces,
+            "calibration_status": "CALIBRATED",
+            "raw_judge_pass_rate": 0.9,
+            "calibrated_pass_rate": 0.88,
+            "calibrated_ci_95_lower": 0.8,
+            "calibrated_ci_95_upper": 0.95,
+            "gwet_ac2": 0.86,
+            "passes_irr_gate": True,
+            "unpriced_spans": 0,
+            "production_inference_usd": 0.1,
+            "conflict_escalation_usd": 0.0,
+            "agent_gym_eval_usd": 0.0,
+            "autorater_judge_usd": 0.01,
+            "optimize_usd": 0.0,
+            "bq_query_cost_usd": 0.0,
+            "unclassified_usd": 0.0,
+            "total_spend_usd": 0.11,
+        }
+        row.update(overrides)
+        return row
+
+    def _summary_runner(sql: str) -> Sequence[Mapping[str, object]]:
+        seen_sql.append(sql)
+        return (
+            _summary_row("us-central1", 10),
+            _summary_row(
+                "europe-west1",
+                25,
+                p95_latency_ms=600.0,
+                avg_cache_hit_ratio=0.3,
+                raw_judge_pass_rate=0.92,
+                calibrated_pass_rate=0.9,
+                calibrated_ci_95_lower=0.83,
+                calibrated_ci_95_upper=0.96,
+                gwet_ac2=0.88,
+                production_inference_usd=0.25,
+                autorater_judge_usd=0.02,
+                total_spend_usd=0.27,
+            ),
+        )
+
+    backend = BigQueryEvalBackend(project_id="hub-proj", query_runner=_summary_runner)
+    summaries = backend.read_summaries()
+    assert "v_staged_agent_eval_and_finops_summary" in seen_sql[0]
+    assert set(summaries) == {("us-central1", "shared-app"), ("europe-west1", "shared-app")}
+    assert summaries[("us-central1", "shared-app")].total_traces == 10
+    assert summaries[("europe-west1", "shared-app")].total_traces == 25

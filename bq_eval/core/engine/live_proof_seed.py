@@ -285,6 +285,7 @@ def build_region_proof_seed(
                 "region": source_region,
                 "committed_units": 100.0,
                 "unit_rate": 1.2,
+                "reserved_capacity_tpm": 3_000_000.0,
                 "renewal_type": "FIXED_TERM",
                 "expiry_date": "2027-01-01",
                 "min_cache_tokens": 2048,

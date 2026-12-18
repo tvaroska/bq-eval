@@ -316,13 +316,13 @@ BEGIN
     INSERT INTO `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_capacity_pools` (
       source_region, window_from_time, window_to_time,
       order_id, pool_id, runtime_pool_id, cloud_provider, scope_key, model, region, committed_units,
-      unit_rate, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
+      unit_rate, reserved_capacity_tpm, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
       emits_traffic_type, effective_from, effective_to, staged_at
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       order_id, pool_id, runtime_pool_id, cloud_provider, scope_key, model, region, committed_units,
-      unit_rate, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
+      unit_rate, reserved_capacity_tpm, renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo,
       emits_traffic_type, effective_from, effective_to, v_now AS staged_at
     FROM `agent_eval.v_source_handoff_capacity_pools`;
 

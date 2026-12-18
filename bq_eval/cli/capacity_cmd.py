@@ -17,7 +17,11 @@ from bq_eval.finops.contract.capacity_export import (
     CapacityExportEnvelope,
     CapacityExportInputs,
 )
-from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
+from bq_eval.finops.contract.chargeback import MAX_EXPORT_WINDOW_HOURS
+from bq_eval.finops.engine.capacity_export import (
+    hourly_burndown_rows,
+    reservation_from_capacity_pools,
+)
 from bq_eval.finops.engine.regional_capacity_export import build_capacity_export
 
 _BURST_SELECT_COLS = (
@@ -95,6 +99,11 @@ def register_capacity_export_subparser(
         help="Silver open dataset ID for burst_metrics_1m when --project-id is set (default: silver_open).",
     )
     cap_p.add_argument(
+        "--silver-ref-dataset",
+        default="silver_ref",
+        help="Silver reference dataset ID for capacity_pools when --project-id is set (default: silver_ref).",
+    )
+    cap_p.add_argument(
         "--gold-handoff-dataset",
         default=None,
         help="Optional Gold Hub hand-off dataset to read burst metrics from gold_handoff_burst_metrics_1m.",
@@ -136,8 +145,11 @@ def register_capacity_export_subparser(
     cap_p.add_argument(
         "--max-hours",
         type=int,
-        default=168,
-        help="Maximum contiguous UTC hours permitted in one export window (default: 168).",
+        default=720,
+        help=(
+            "Maximum contiguous UTC hours permitted in one export window "
+            f"(default: 720, max: {MAX_EXPORT_WINDOW_HOURS})."
+        ),
     )
 
 
@@ -194,6 +206,7 @@ def _capacity_request_from_args(args: argparse.Namespace) -> _CapacityExportRequ
             dataset_id=str(getattr(args, "dataset_id", "agent_eval")),
             location=str(getattr(args, "location", "US")),
             silver_open_dataset=str(getattr(args, "silver_open_dataset", "silver_open")),
+            silver_ref_dataset=str(getattr(args, "silver_ref_dataset", "silver_ref")),
             gold_handoff_dataset=str(raw_handoff) if raw_handoff else "agent_eval_handoff",
         )
         if raw_project
@@ -289,7 +302,7 @@ def _query_warehouse_sections(
     use_handoff_burst: bool,
     from_time: str | None = None,
     to_time: str | None = None,
-) -> tuple[_Rows, _Rows, _Rows, _Rows]:
+) -> tuple[_Rows, _Rows, _Rows, _Rows, _Rows]:
     p = backend.project_id
     d = backend.dataset_id
     burst_preds: list[str] = []
@@ -310,8 +323,15 @@ def _query_warehouse_sections(
             f"SELECT source_region, apphub_application_id, cost_center "  # noqa: S608
             f"FROM `{p}.{ho}.gold_handoff_workload_thresholds` WHERE cost_center IS NOT NULL"
         )
+        pools_sql = (
+            "SELECT source_region, model, committed_units, unit_rate, "  # noqa: S608
+            "reserved_capacity_tpm, effective_from, effective_to "
+            f"FROM `{p}.{ho}.gold_handoff_capacity_pools` "
+            "ORDER BY source_region, runtime_pool_id, order_id"
+        )
     else:
         so = validate_sql_identifier(settings.silver_open_dataset, "silver_open_dataset")
+        sr = validate_sql_identifier(settings.silver_ref_dataset, "silver_ref_dataset")
         burst_rel = f"`{p}.{so}.burst_metrics_1m`"
         burst_sql = (
             f"SELECT {_BURST_SELECT_COLS} FROM {burst_rel} "  # noqa: S608
@@ -322,6 +342,12 @@ def _query_warehouse_sections(
             f"SELECT apphub_application_id, cost_center FROM `{p}.{d}.workload_thresholds` "  # noqa: S608
             "WHERE cost_center IS NOT NULL"
         )
+        pools_sql = (
+            "SELECT region AS source_region, model, committed_units, unit_rate, "  # noqa: S608
+            "reserved_capacity_tpm, effective_from, effective_to "
+            f"FROM `{p}.{sr}.capacity_pools` "
+            "ORDER BY runtime_pool_id, order_id"
+        )
     burst = backend.run_query(burst_sql)
     gov = backend.run_query(
         f"SELECT * FROM `{p}.{d}.v_app_risk_governance` ORDER BY source_region, apphub_application_id"  # noqa: S608
@@ -330,7 +356,7 @@ def _query_warehouse_sections(
         f"SELECT * FROM `{p}.{d}.v_lob_model_lifecycle_export` "  # noqa: S608
         "ORDER BY source_region, business_unit, apphub_application_id, model_name"
     )
-    return burst, gov, lob, backend.run_query(threshold_sql)
+    return burst, gov, lob, backend.run_query(threshold_sql), backend.run_query(pools_sql)
 
 
 def _cost_center_candidates(rows: _Rows, column: str, origin: str) -> list[dict[str, object]]:
@@ -363,12 +389,20 @@ def _load_warehouse_rows(
         from_time=req.from_time,
         to_time=req.to_time,
     )
-    burst, gov, lob, thresholds = _query_warehouse_sections(
+    burst, gov, lob, thresholds, pools = _query_warehouse_sections(
         backend,
         settings,
         use_handoff_burst=req.use_handoff_burst,
         from_time=req.from_time,
         to_time=req.to_time,
+    )
+    fixed_cost_usd, capacity_tokens = reservation_from_capacity_pools(
+        hourly_rows,
+        pools,
+        model=req.model,
+        max_hours=req.max_hours,
+        fixed_cost_override_usd=req.reserved_fixed_cost_usd,
+        capacity_tokens_override=req.reserved_pt_capacity_tokens,
     )
     return {
         "corpus_id": f"bigquery:{backend.project_id}.{backend.dataset_id}",
@@ -382,8 +416,8 @@ def _load_warehouse_rows(
         ],
         "reservation": {
             "provisioned_gsus": req.provisioned_gsus,
-            "reserved_pt_fixed_cost_usd": req.reserved_fixed_cost_usd,
-            "reserved_pt_capacity_tokens": req.reserved_pt_capacity_tokens,
+            "reserved_pt_fixed_cost_usd": fixed_cost_usd,
+            "reserved_pt_capacity_tokens": capacity_tokens,
         },
     }
 

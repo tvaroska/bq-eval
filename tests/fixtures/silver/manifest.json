@@ -123,7 +123,7 @@
       "provenance": "SYNTHETIC_UNTIL_RECORDED",
       "target_table": "capacity_pools",
       "row_count": 4,
-      "sha256": "aa63f6fcdc200a588a0a82044f7f2afe98a3d85a24a42b25504a0670493a6722",
+      "sha256": "92c2645600d0bd452b018efd74bac970d42c463bedb857216129b3193e5b545d",
       "covers": "SCD-2 capacity pools covering dedicated PT FIXED_TERM/AUTO_RENEW order_id, 3P shared PT, and PayGo spillover"
     },
     {

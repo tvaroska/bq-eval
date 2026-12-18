@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from bq_eval.cli.app import main as cli_main
 from bq_eval.cli.sme_io import export_blind_sme_kit, import_blind_sme_annotations
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS, seed_rubric_prompt_sha256
+from bq_eval.core.contract.sme import SmeExportManifest, SmeImportReceipt
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner, populate_runner_from_spans
 from tests.conftest import REPO_ROOT, make_span
@@ -218,3 +220,95 @@ def test_sme_kit_merge_rows_calibrate_against_quota_guard_stamps_and_clamp_expir
         ).rows[0]
         assert str(after_meta["validation_expiry_date"]) == "2027-01-30"
         assert after_meta["labeled_at"] == orig_meta["labeled_at"]
+
+
+@pytest.mark.unit
+def test_packaged_sme_kit_cli_export_and_import_roundtrip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`bq-eval sme-kit export` & `import` run directly from the packaged CLI with typed contracts."""
+    traces_path = tmp_path / "traces.jsonl"
+    rows = [
+        {
+            "trace_id": f"tr-sme-{i:03d}",
+            "apphub_application_id": "kyc-app",
+            "user_prompt": f"Review document #{i}",
+            "retrieved_context": f"Policy rule #{i}",
+            "final_response": f"Verdict #{i}",
+            "judge_ordinal_score": 4 if i < 12 else 1,
+            "rule0_pass": True,
+            "sampling_stratum": "HEALTHY_POPULATION" if i % 2 == 0 else "ERROR_OR_SLA_TAIL",
+        }
+        for i in range(20)
+    ]
+    traces_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "pack"
+    sealed_key = tmp_path / "sealed" / "key.json"
+    rc_exp = cli_main(
+        [
+            "sme-kit",
+            "export",
+            "--traces-jsonl",
+            str(traces_path),
+            "--out-dir",
+            str(out_dir),
+            "--sealed-key-out",
+            str(sealed_key),
+            "--rubric-id",
+            "groundedness_4pt_v1",
+            "--min-cases",
+            "20",
+        ]
+    )
+    assert rc_exp == 0
+    manifest = SmeExportManifest.model_validate_json(capsys.readouterr().out)
+    assert manifest.case_count == 20
+    assert (out_dir / "rater_a_blind_workbench.html").is_file()
+
+    score_by_tid = {r["trace_id"]: str(r["judge_ordinal_score"]) for r in rows}
+    for slot in ("rater_a", "rater_b"):
+        in_csv = out_dir / f"{slot}_blind_sheet.csv"
+        done_csv = tmp_path / f"{slot}_done.csv"
+        with in_csv.open("r", encoding="utf-8", newline="") as fin:
+            reader = list(csv.DictReader(fin))
+        with done_csv.open("w", encoding="utf-8", newline="") as fout:
+            writer = csv.DictWriter(fout, fieldnames=list(reader[0].keys()))
+            writer.writeheader()
+            for r in reader:
+                r["human_ordinal_score"] = score_by_tid[r["trace_id"]]
+                writer.writerow(r)
+
+    receipt_out = tmp_path / "receipt.json"
+    sql_out = tmp_path / "merge.sql"
+    rc_imp = cli_main(
+        [
+            "sme-kit",
+            "import",
+            "--rater-a-csv",
+            str(tmp_path / "rater_a_done.csv"),
+            "--rater-b-csv",
+            str(tmp_path / "rater_b_done.csv"),
+            "--rater-a-id",
+            "alice_sme",
+            "--rater-b-id",
+            "bob_sme",
+            "--sealed-key",
+            str(sealed_key),
+            "--export-manifest",
+            str(out_dir / "export_manifest.json"),
+            "--receipt-out",
+            str(receipt_out),
+            "--bq-sql-out",
+            str(sql_out),
+            "--min-cases",
+            "20",
+            "--risk-tier",
+            "RL-3b",
+        ]
+    )
+    assert rc_imp == 0
+    receipt = SmeImportReceipt.model_validate_json(capsys.readouterr().out)
+    assert receipt.calibration_status == "CALIBRATED"
+    assert receipt.passes_irr_gate is True
+    assert "MERGE INTO" in sql_out.read_text(encoding="utf-8")

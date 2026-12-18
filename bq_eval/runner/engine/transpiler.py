@@ -445,11 +445,48 @@ def _rewrite_bq_timestamp_unit_fn(node: exp.TimestampTrunc | exp.TimestampDiff) 
     )
 
 
+def _rewrite_bq_generate_timestamp_array(node: exp.GenerateTimestampArray) -> exp.Expr:
+    start, end, step = node.args.get("start"), node.args.get("end"), node.args.get("step")
+    if not (
+        isinstance(start, exp.Expr) and isinstance(end, exp.Expr) and isinstance(step, exp.Interval)
+    ):
+        raise ValueError(f"Unsupported GENERATE_TIMESTAMP_ARRAY: {node.sql('bigquery')}")
+    unit_name = _extract_temporal_unit(step)
+    factor = TIMESTAMP_UNIT_TO_US.get(unit_name)
+    if factor is None:
+        raise ValueError(f"Unsupported GENERATE_TIMESTAMP_ARRAY unit: {unit_name!r}")
+    raw_qty = step.this
+    if isinstance(raw_qty, exp.Literal):
+        delta_expr: exp.Expr = exp.Literal.number(int(str(raw_qty.this)) * factor)
+    elif isinstance(raw_qty, exp.Expr):
+        delta_expr = exp.Mul(
+            this=exp.Paren(this=raw_qty.copy()), expression=exp.Literal.number(factor)
+        )
+    else:
+        raise ValueError(
+            f"Missing step quantity in GENERATE_TIMESTAMP_ARRAY: {node.sql('bigquery')}"
+        )
+    return exp.Anonymous(
+        this="BQ_GENERATE_TIMESTAMP_ARRAY",
+        expressions=[start.copy(), end.copy(), delta_expr],
+    )
+
+
+_TEMPORAL_ZERO_ARG_MAP: dict[type[exp.Expr], str] = {
+    exp.CurrentDate: "BQ_CURRENT_DATE",
+    exp.CurrentTimestamp: "BQ_CURRENT_TIMESTAMP",
+    exp.Uuid: "BQ_GENERATE_UUID",
+}
+
+
 def _rewrite_bq_temporal(node: exp.Expr) -> exp.Expr | None:
     rewritten: exp.Expr | None = None
+    zero = _TEMPORAL_ZERO_ARG_MAP.get(type(node))
     single = dict(_TEMPORAL_SINGLE_ARG_MAP).get(type(node))
     two = dict(_TEMPORAL_TWO_ARG_MAP).get(type(node))
-    if single is not None:
+    if zero is not None:
+        rewritten = exp.Anonymous(this=zero, expressions=[])
+    elif single is not None:
         rewritten = exp.Anonymous(this=single, expressions=[node.this.copy()])
     elif two is not None:
         rewritten = exp.Anonymous(this=two, expressions=[node.this.copy(), node.expression.copy()])
@@ -459,6 +496,8 @@ def _rewrite_bq_temporal(node: exp.Expr) -> exp.Expr | None:
         rewritten = _rewrite_bq_timestamp_delta(node, fn_name="BQ_TIMESTAMP_SUB_US")
     elif isinstance(node, exp.TimestampAdd):
         rewritten = _rewrite_bq_timestamp_delta(node, fn_name="BQ_TIMESTAMP_ADD_US")
+    elif isinstance(node, exp.GenerateTimestampArray):
+        rewritten = _rewrite_bq_generate_timestamp_array(node)
     elif (
         isinstance(node, exp.Extract)
         and isinstance(node.this, exp.Expr)
@@ -469,9 +508,6 @@ def _rewrite_bq_temporal(node: exp.Expr) -> exp.Expr | None:
             this="BQ_EXTRACT",
             expressions=[exp.Literal.string(part_name), node.expression.copy()],
         )
-    elif isinstance(node, (exp.CurrentDate, exp.CurrentTimestamp)):
-        fn = "BQ_CURRENT_DATE" if isinstance(node, exp.CurrentDate) else "BQ_CURRENT_TIMESTAMP"
-        rewritten = exp.Anonymous(this=fn, expressions=[])
     elif isinstance(node, exp.TimeToStr):
         fn_out = (
             "BQ_FORMAT_DATE"
@@ -482,8 +518,6 @@ def _rewrite_bq_temporal(node: exp.Expr) -> exp.Expr | None:
             this=fn_out,
             expressions=[node.args["format"].copy(), node.this.copy()],
         )
-    elif isinstance(node, exp.Uuid):
-        rewritten = exp.Anonymous(this="BQ_GENERATE_UUID", expressions=[])
     return rewritten
 
 

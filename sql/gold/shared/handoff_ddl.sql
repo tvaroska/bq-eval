@@ -434,6 +434,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_c
   region STRING NOT NULL,
   committed_units FLOAT64 NOT NULL,
   unit_rate FLOAT64 NOT NULL,
+  reserved_capacity_tpm FLOAT64,
   renewal_type STRING NOT NULL,
   expiry_date DATE,
   min_cache_tokens INT64,
