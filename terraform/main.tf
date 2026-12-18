@@ -33,6 +33,11 @@ locals {
   effective_log_bucket_location = (
     var.log_bucket_location != "" ? var.log_bucket_location : var.region
   )
+  effective_log_bucket_id = (
+    var.log_bucket_id != ""
+    ? var.log_bucket_id
+    : (local.effective_log_bucket_location == "global" ? "_Default" : "bq_eval_logs")
+  )
 
   required_apis = toset(compact(concat(
     local.base_apis,
@@ -617,6 +622,16 @@ resource "google_bigquery_table" "shape3_payloads" {
     }
   }
 
+  # BigQuery appends Hive partition columns (dt, hr) to table.schema and normalizes connection_id
+  # to dotted project.location.id form on readback; ignore those API-managed drifts to avoid
+  # forcing table replacement on subsequent applies (especially with deletion_protection = true).
+  lifecycle {
+    ignore_changes = [
+      schema,
+      external_data_configuration[0].connection_id,
+    ]
+  }
+
   depends_on = [
     google_storage_bucket_iam_member.biglake_viewer,
     google_storage_bucket_iam_member.biglake_lister,
@@ -629,7 +644,7 @@ resource "google_logging_project_bucket_config" "default_analytics" {
 
   project          = var.project_id
   location         = local.effective_log_bucket_location
-  bucket_id        = "_Default"
+  bucket_id        = local.effective_log_bucket_id
   enable_analytics = true
   retention_days   = var.manage_default_log_retention ? var.default_log_retention_days : null
 
@@ -637,6 +652,10 @@ resource "google_logging_project_bucket_config" "default_analytics" {
     precondition {
       condition     = var.deployment_profile != "regulated_prod" || local.effective_log_bucket_location != "global"
       error_message = "deployment_profile = \"regulated_prod\" forbids a global Cloud Logging bucket; configure a regional log_bucket_location."
+    }
+    precondition {
+      condition     = local.effective_log_bucket_location == "global" || can(regex("^[a-zA-Z0-9]", local.effective_log_bucket_id))
+      error_message = "Regional Cloud Logging buckets cannot use reserved IDs starting with '_' (_Default exists only in global); set an alphanumeric log_bucket_id or leave empty for default \"bq_eval_logs\"."
     }
   }
 
@@ -650,7 +669,7 @@ resource "google_logging_linked_dataset" "obs_logs" {
   location    = local.effective_log_bucket_location
   bucket      = google_logging_project_bucket_config.default_analytics[0].bucket_id
   link_id     = "obs_logs"
-  description = "Cloud Logging _Default analytics linked dataset (_AllLogs) for gateway requests and events."
+  description = "Cloud Logging analytics linked dataset (_AllLogs) for gateway requests and events."
 }
 
 resource "google_bigquery_data_transfer_config" "daily_quota_guarded_judge" {
@@ -760,37 +779,37 @@ resource "google_bigquery_data_transfer_config" "hub_handoff_transfer" {
     # The rendered query names one regional dataset, the hand-off dataset: the account above needs
     # BigQuery read on that dataset and on no other dataset of the regional project.
     query = templatefile("${path.module}/../sql/gold/templates/gold_hub_transfer.sql.tpl", {
-      source_project              = var.project_id
-      source_handoff_dataset      = local.effective_eval_handoff_dataset_id
-      hub_project                 = var.hub_project_id
-      hub_handoff_dataset         = var.hub_handoff_dataset_id
-      source_region               = local.effective_source_region
-      transport_mode              = "bq_same_location"
-      from_expr                   = "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR)"
-      to_expr                     = "CURRENT_TIMESTAMP()"
-      batch_expr                  = "CONCAT('xfer-${local.effective_source_region}-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_from), '-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_to))"
+      source_project                  = var.project_id
+      source_handoff_dataset          = local.effective_eval_handoff_dataset_id
+      hub_project                     = var.hub_project_id
+      hub_handoff_dataset             = var.hub_handoff_dataset_id
+      source_region                   = local.effective_source_region
+      transport_mode                  = "bq_same_location"
+      from_expr                       = "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 2 HOUR)"
+      to_expr                         = "CURRENT_TIMESTAMP()"
+      batch_expr                      = "CONCAT('xfer-${local.effective_source_region}-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_from), '-', FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', v_to))"
       active_window_hours             = tostring(var.handoff_active_window_hours)
       open_writer_watermark_sql       = join("\n            UNION ALL ", [for tbl in local.open_handoff_tables : "SELECT MAX(staged_at) AS ts FROM _xfer_${tbl}"])
       restricted_writer_watermark_sql = join("\n            UNION ALL ", [for tbl in local.restricted_handoff_tables : "SELECT MAX(staged_at) AS ts FROM _xfer_${tbl}"])
       cols_trace_eval                 = join(", ", local.handoff_cols["gold_handoff_trace_eval"])
-      cols_outcomes               = join(", ", local.handoff_cols["gold_handoff_outcomes"])
-      cols_outcome_traces         = join(", ", local.handoff_cols["gold_handoff_outcome_traces"])
-      cols_eval_verdicts          = join(", ", local.handoff_cols["gold_handoff_eval_verdicts"])
-      cols_sme_labels             = join(", ", local.handoff_cols["gold_handoff_sme_labels"])
-      cols_bq_query_jobs          = join(", ", local.handoff_cols["gold_handoff_bq_query_jobs"])
-      cols_tombstones             = join(", ", local.handoff_cols["gold_handoff_tombstones"])
-      cols_staging_runs           = join(", ", local.handoff_cols["gold_handoff_staging_runs"])
-      cols_open_waterfall         = join(", ", local.handoff_cols["gold_handoff_open_waterfall"])
-      cols_open_kpi               = join(", ", local.handoff_cols["gold_handoff_open_kpi"])
-      cols_request_reconciliation = join(", ", local.handoff_cols["gold_handoff_request_reconciliation"])
-      cols_nudge_events           = join(", ", local.handoff_cols["gold_handoff_nudge_events"])
-      cols_burst_metrics_1m       = join(", ", local.handoff_cols["gold_handoff_burst_metrics_1m"])
-      cols_app_registry           = join(", ", local.handoff_cols["gold_handoff_app_registry"])
-      cols_capacity_pools         = join(", ", local.handoff_cols["gold_handoff_capacity_pools"])
-      cols_capacity_allocations   = join(", ", local.handoff_cols["gold_handoff_capacity_allocations"])
-      cols_allowed_models         = join(", ", local.handoff_cols["gold_handoff_allowed_models"])
-      cols_workload_thresholds    = join(", ", local.handoff_cols["gold_handoff_workload_thresholds"])
-      cols_batches                = join(", ", local.handoff_cols["gold_handoff_batches"])
+      cols_outcomes                   = join(", ", local.handoff_cols["gold_handoff_outcomes"])
+      cols_outcome_traces             = join(", ", local.handoff_cols["gold_handoff_outcome_traces"])
+      cols_eval_verdicts              = join(", ", local.handoff_cols["gold_handoff_eval_verdicts"])
+      cols_sme_labels                 = join(", ", local.handoff_cols["gold_handoff_sme_labels"])
+      cols_bq_query_jobs              = join(", ", local.handoff_cols["gold_handoff_bq_query_jobs"])
+      cols_tombstones                 = join(", ", local.handoff_cols["gold_handoff_tombstones"])
+      cols_staging_runs               = join(", ", local.handoff_cols["gold_handoff_staging_runs"])
+      cols_open_waterfall             = join(", ", local.handoff_cols["gold_handoff_open_waterfall"])
+      cols_open_kpi                   = join(", ", local.handoff_cols["gold_handoff_open_kpi"])
+      cols_request_reconciliation     = join(", ", local.handoff_cols["gold_handoff_request_reconciliation"])
+      cols_nudge_events               = join(", ", local.handoff_cols["gold_handoff_nudge_events"])
+      cols_burst_metrics_1m           = join(", ", local.handoff_cols["gold_handoff_burst_metrics_1m"])
+      cols_app_registry               = join(", ", local.handoff_cols["gold_handoff_app_registry"])
+      cols_capacity_pools             = join(", ", local.handoff_cols["gold_handoff_capacity_pools"])
+      cols_capacity_allocations       = join(", ", local.handoff_cols["gold_handoff_capacity_allocations"])
+      cols_allowed_models             = join(", ", local.handoff_cols["gold_handoff_allowed_models"])
+      cols_workload_thresholds        = join(", ", local.handoff_cols["gold_handoff_workload_thresholds"])
+      cols_batches                    = join(", ", local.handoff_cols["gold_handoff_batches"])
     })
   }
 }

@@ -268,10 +268,12 @@ def test_terraform_dockerfile_and_cloudbuild_security_contracts() -> None:
         "create_rtbf_kms_keyring",
         "iam_propagation_wait_duration",
         "log_bucket_location",
+        "log_bucket_id",
     ):
         assert f'variable "{flag}"' in tf_vars
     assert not re.search(r'location\s*=\s*"global"', tf_main)
     assert "precondition" in tf_main
+    assert "ignore_changes" in tf_main
 
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "ghcr.io/astral-sh/uv:0.12.24" in dockerfile

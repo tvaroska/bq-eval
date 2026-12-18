@@ -68,8 +68,8 @@ run "standalone_cold_project_defaults" {
   }
 
   assert {
-    condition     = google_logging_project_bucket_config.default_analytics[0].retention_days == null && google_logging_project_bucket_config.default_analytics[0].location == "us-central1" && google_logging_linked_dataset.obs_logs[0].location == "us-central1"
-    error_message = "_Default log bucket retention_days must stay opt-in and both logging resources must inherit regional residency (var.region) by default."
+    condition     = google_logging_project_bucket_config.default_analytics[0].retention_days == null && google_logging_project_bucket_config.default_analytics[0].location == "us-central1" && google_logging_project_bucket_config.default_analytics[0].bucket_id == "bq_eval_logs" && google_logging_linked_dataset.obs_logs[0].location == "us-central1"
+    error_message = "Regional log analytics bucket must use alphanumeric bucket_id (bq_eval_logs), opt-in retention_days, and inherit var.region."
   }
 }
 
@@ -434,5 +434,19 @@ run "reject_vpc_sc_without_policy_or_project_number" {
 
   expect_failures = [
     google_access_context_manager_service_perimeter.bq_eval,
+  ]
+}
+
+run "reject_underscore_log_bucket_id_in_regional_location" {
+  command = plan
+
+  variables {
+    project_id    = "demo-bq-eval-badlog"
+    region        = "us-central1"
+    log_bucket_id = "_Default"
+  }
+
+  expect_failures = [
+    google_logging_project_bucket_config.default_analytics,
   ]
 }

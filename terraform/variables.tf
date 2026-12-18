@@ -213,6 +213,16 @@ variable "log_bucket_location" {
   }
 }
 
+variable "log_bucket_id" {
+  description = "Cloud Logging analytics bucket ID (defaults to \"_Default\" when log_bucket_location = \"global\", and \"bq_eval_logs\" for regional buckets because Cloud Logging forbids user-created bucket IDs starting with '_')."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.log_bucket_id == "" || var.log_bucket_id == "_Default" || can(regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$", var.log_bucket_id))
+    error_message = "log_bucket_id must be empty, \"_Default\" (with log_bucket_location = \"global\"), or start with an alphanumeric character (1-100 chars)."
+  }
+}
+
 variable "manage_default_log_retention" {
   description = "Opt-in flag to override _Default Cloud Logging bucket retention_days (false preserves existing project retention)."
   type        = bool
