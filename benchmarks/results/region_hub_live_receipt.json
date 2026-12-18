@@ -1,22 +1,22 @@
 {
   "adapter_kind": "live_cli",
-  "captured_at_utc": "2026-12-13T08:14:05.277532+00:00",
+  "captured_at_utc": "2026-12-18T03:59:41.177849+00:00",
   "deploy": {
     "hub": {
       "mode": "gold-hub",
       "standin_table_count": 0,
-      "statements_applied": 56,
+      "statements_applied": 60,
       "statements_failed": 0,
       "statements_skipped": 0,
-      "statements_total": 56
+      "statements_total": 60
     },
     "region": {
       "mode": "regional-eval",
       "standin_table_count": 0,
-      "statements_applied": 187,
+      "statements_applied": 191,
       "statements_failed": 0,
       "statements_skipped": 0,
-      "statements_total": 187
+      "statements_total": 191
     }
   },
   "free_text_audit": {
@@ -44,10 +44,10 @@
     "region_restricted_present": true
   },
   "gcs_bridge_transfer": {
-    "batch_id": "xfer-us-central1-proof07-gcs",
+    "batch_id": "xfer-us-central1-proof08-gcs",
     "bq_query_job_count": 1,
     "eval_verdict_count": 8,
-    "manifest_sha256": "b8f6c5888390784806f4bdf3da2cbd4696ca53dd24debc43e6d3fb864b77f829",
+    "manifest_sha256": "36a0edb934e038d0237ee80e654f5e7dd050ed9e706e678805e5a78198c7692e",
     "open_kpi_count": 2,
     "open_waterfall_count": 9,
     "outcome_count": 2,
@@ -61,7 +61,7 @@
     "window_from_time": "2026-11-25 09:00:00",
     "window_to_time": "2026-11-25 11:00:00"
   },
-  "git_commit_sha": "935aa2e",
+  "git_commit_sha": "693942c",
   "git_dirty": false,
   "negative_checks": {
     "region_gold": {
@@ -117,10 +117,10 @@
     }
   },
   "same_location_transfer": {
-    "batch_id": "xfer-us-central1-proof07-same",
+    "batch_id": "xfer-us-central1-proof08-same",
     "bq_query_job_count": 1,
     "eval_verdict_count": 8,
-    "manifest_sha256": "5979b91697cd5034b07f800d1b43d5781a0e1a7d62d0f0997aa1438f5d3d7357",
+    "manifest_sha256": "31e198455fb556c80bfcc6583091c110ceeb350375645f255538b0b923a2f76e",
     "open_kpi_count": 2,
     "open_waterfall_count": 9,
     "outcome_count": 2,
@@ -153,26 +153,27 @@
     },
     "uncalibrated_app_id": "shared-partner-app"
   },
-  "sql_changed_since_live_capture": true,
+  "sql_changed_since_live_capture": false,
   "sql_file_sha256": {
     "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
-    "gold/hub/cpvo_views.sql": "8c0f07ecbd2ef29c2cdc7898fd716099b85835b0af3066439034324ecdc51d26",
-    "gold/hub/finops_monitoring.sql": "7926fbf9e52dd26c786041b8f74a89b1b95074b82d4c620d716b7fe0838b87ca",
+    "gold/hub/billing_reconciliation.sql": "423f6dff27c4eb801262f85b0622d7ae2cbc24fead8f0970773c277d8dd0395e",
+    "gold/hub/cpvo_views.sql": "3dba3b134509d0e8b1819618910b23fe4f4dc5dad2f3b202ea3ab3b1501f6ad7",
+    "gold/hub/finops_monitoring.sql": "9514ff16dcdaac6c3aa76be6e7a17b85f143c710a69534ea78d4af38687a1ffb",
     "gold/hub/handoff_health.sql": "ce88f42ca945b0b7fb74707bed7750fdad305a7347a1ff1af978e8472ca7927f",
-    "gold/outward/hub_capacity_and_governance.sql": "3e6869d05da2c90bc4b0aa3eca5d46716d07a74ed0fa4f7f5775c56419b5f860",
+    "gold/outward/hub_capacity_and_governance.sql": "78e4f597d1c8f32a0ae7409cb00c1f7599b60f3a9bb2fb5db0e5430a7a9b97ad",
     "gold/outward/regional_audit_and_optimizer.sql": "c469d23cd17c03a0cea11908f3316bed120c62d6c627702e0c5f57749e53e606",
     "gold/outward/regional_nines_and_frontier.sql": "3b17b5eb6a058558c74aef21ffbfb225db72322cdf0865f1d73d9a6ef7fdb7ee",
-    "gold/regional/cost_views.sql": "8fd89fb1470219a20c173de3952b8484111d077d81f5ad15acc93840c166d2cb",
+    "gold/regional/cost_views.sql": "ae828d51b147b2cae0373f265562a2b158401be9baeda97eee428ad82a195190",
     "gold/regional/cpvo_views.sql": "98674e68ecb2b3fe78e8eb80a6fd591a175954b23d1e75180988d2d8bf696903",
     "gold/regional/ddl.sql": "51be58c46c2cb07e37faf362703bc727187e35e269f7819e2a316447de1fc574",
-    "gold/regional/eval_gates.sql": "c37e27b37daea7166bfe20e8831b4f4aa21f246f450823df9dc62fba2c3b132a",
-    "gold/regional/judge_turn_views.sql": "913c008cfedb49a842e00c1e284f26375af88c9c320dcf8e4cae94a63b429472",
+    "gold/regional/eval_gates.sql": "905c20d5018cb5d755e19a6847384b2971709ce8e038041040d0a981f93c99d0",
+    "gold/regional/judge_turn_views.sql": "9fc8867471f0d92b06d0d0e08ffecbeaede4b1a3efc3ca5534c93c55965defa0",
     "gold/regional/local_judges.sql": "c8bdae00ea2f9ce8de0e24d07c552fb1c373a051c419acd35de03f87c7064445",
     "gold/regional/outcome_adapters.sql": "e9fa3edc81ce38ffdc2857bc39c7d9fe900c92b5603d6e851a36036540477ca0",
     "gold/regional/quota_guard.sql": "1ff53bbb84a49aa3f8ce78c0bd98854b7d9381e46af22f4b445bde0707a00d4b",
-    "gold/regional/request_reconciliation.sql": "25a2e1bfa769b372baa65f71f68a285383ab25f78e07963affb42c3e218ff941",
-    "gold/regional/staging_open.sql": "169c50998e81e1225de70b59fd4a2d4ab6db4d5dfa2af00aac35d25c0344dc21",
-    "gold/regional/staging_open_sources.sql": "e486ebab6a8714844083318734652baea51640b1e0bb39252089dbe89631e913",
+    "gold/regional/request_reconciliation.sql": "1e494b30115b7d7ad5f3c9a75e4c685eabe8be386423fca8683fc6e1a714876d",
+    "gold/regional/staging_open.sql": "9e33302bffb278b822efc2403b03b41e7a0f207ffeba6485fc4ef64fc821dcf4",
+    "gold/regional/staging_open_sources.sql": "c9b705cf42e7240fb3178d1c0cd391eb0943c73b247becdc66fcb83a3cb7948f",
     "gold/regional/staging_restricted.sql": "ad8bd62317ac2adc48747dea5049baef543bffccf94a7d2385a021397ffa2caa",
     "gold/regional/staging_restricted_sources.sql": "b258b3c5e8f8068e661dde22414a70a051e17e67c21c0fd9a34eceaed6176bc2",
     "gold/regional/tail_classes.sql": "91b5c503b98f4c3d35c3e1fe3aabf724039ad945aed3374b70856007f5eb0d47",
@@ -180,25 +181,25 @@
     "gold/regional/trace_waterfall.sql": "419d10a477d9bb60a64880c86e5e218965fa20b2a5ab0cdc118fd6e962a43466",
     "gold/shared/calibrated_summary.sql": "727e2b85b208e90a4cabe4f4bbbb01785e2616662c06e92f74b741d627f479fc",
     "gold/shared/calibration_status.sql": "3bfade797fd49d89d740445db5e510d456cdb2a7320b11c97dc7050a63c34dad",
-    "gold/shared/calibration_views.sql": "794654275fae1da4dd3d995cdd857ab7cc18a5c240c621337c50e953f29a8509",
+    "gold/shared/calibration_views.sql": "16d5e38d6cb3215e753c08181f3029bf758cfc95aa3e5f28df13ef9342abacb6",
     "gold/shared/cost_views.sql": "f1c32f622596332666a0c45a14e4ccfbb7bb0eb145b2175992d16cd1a84dd90e",
     "gold/shared/ddl.sql": "ba5d5d1fbd8083f4120a3469f4c87b6997a9e89b61ef41adcac3fc6bd804821a",
-    "gold/shared/handoff_ddl.sql": "36f2e515ea52d4dca1a2c88b85ab32b04c9056cd95faa6027a892b567bffc740",
+    "gold/shared/handoff_ddl.sql": "58be1504f4d1c148f7fca423a847adfe018a1f2088376fefc09adff6481924fc",
     "gold/shared/outcome_rollup.sql": "96c9a4d2f0c4549428d8ead4b4231cf4cfbcf008fc189256918d8d0ceed64a8d",
-    "gold/shared/pricing_seed.sql": "0964ebcb6b437e2676cd3c759ad8cbaf126a8340293983e6fed7024273dcb89b",
+    "gold/shared/pricing_seed.sql": "29eb92a92675c48deb26dc5dac35df8944cc80eebf4892acbfd33d937c29b2b8",
     "gold/shared/rubrics_seed.sql": "0b4c65a08ecacc7676525c8a45658a620e752262394b7ad7b2a78c0fb2883bf9",
-    "gold/shared/step3_eval_runs.sql": "7d334feaae05626a9f6227ffcaf19c438e2945cd808036697987e0cfe106fdbe",
-    "gold/shared/verdicts_and_ab.sql": "c3cf3a76c99f02b7187f41d415d52d94df694ff938f0789685d6a088f7f16859",
-    "gold/templates/gold_hub_transfer.sql.tpl": "742b8d6be44790bf55b2e552b42f461d4661dc249a606f7eb8518d0cc6781fed",
-    "silver/capacity/requests.sql": "3a245e0e637493a851d8ee4562344437c70cd0b0671538ffcb5c166f877dac41",
-    "silver/capacity/tables.sql": "12bf0397907368afe8a6934aa5594365af9cfe5f3db0521dafeb4696f4a4fca6",
+    "gold/shared/step3_eval_runs.sql": "03442717639766700e7e536a6dc5a82766f9cd60e552b4d49a7ff70b6faef19a",
+    "gold/shared/verdicts_and_ab.sql": "98f3e05c6b8ab3abbabb802810ea6d2eb1fb130eee048552e9558f074440383b",
+    "gold/templates/gold_hub_transfer.sql.tpl": "12e3e24863a63fcff760c53b7d4cce03c2546cab9bae78b8ae8105b1c737b3f8",
+    "silver/capacity/requests.sql": "dc37d6282a45911bb5e80720c1e257f89fca6d04cffc93059dbf809cc26b9b49",
+    "silver/capacity/tables.sql": "fef650379e1450e7d62fb30597f4ec49a88d17ed4c5f923d3a440cd127a12b51",
     "silver/events.sql": "a48e18f029e1f0166ef1133765909d059a340617b527ab9112b99e4e1d95ce88",
     "silver/events_landed.sql": "8427fae932d30089db136b140585a5d8c9ba4ea429f52a92520816fcb9e1a0e1",
     "silver/jcs.sql": "3a1d5e804d89cdc7d6be7449ea7e07439413ea3f48e092cb705018f34f04007e",
     "silver/model_calls.sql": "4d0ef1a0e5200d45688068f1a30998624e2abfc37489fd7187a04dbf8ae094f4",
     "silver/outcome_links.sql": "5f151c86fb09b4a5762a31f66e45c41d7d1e1d026427b60138a6e82aee04b1fb",
     "silver/outcomes.sql": "b8b5822865fdc59c8970dc836635f47e1ec95b5959a6f19bb02d2127bef8779e",
-    "silver/reference.sql": "48fed845bd58d8a93807750f8aca7fd35db54fa76c98a48dada627542f25bf9c",
+    "silver/reference.sql": "1d76fd7639b1aef717d514a447295959b9a11c547fb46fe3f92c519dedbf23ec",
     "silver/shape3.sql": "0bf259660716698154e5420ac70ec0de292dd8ab971cb216dc40663d56be5bd2",
     "silver/spans.sql": "37f71e16b87e75f9abc2654b6f0a8caab76382a371b3304f47901afafb684ac8",
     "silver/tool_calls.sql": "d4c53efe36788b29f7082f6973f692c9b0f0fb7908492cee1794afaf8c1ee193",
@@ -264,11 +265,11 @@
     {
       "diff_columns": [],
       "error_class": null,
-      "hub_rows": 9,
+      "hub_rows": 11,
       "only_hub_columns": [],
       "only_region_columns": [],
       "reason": "",
-      "region_rows": 9,
+      "region_rows": 11,
       "status": "equal",
       "view_name": "v_default_model_pricing"
     },
@@ -352,17 +353,6 @@
     {
       "diff_columns": [],
       "error_class": null,
-      "hub_rows": 0,
-      "only_hub_columns": [],
-      "only_region_columns": [],
-      "reason": "both_empty",
-      "region_rows": 0,
-      "status": "equal",
-      "view_name": "v_step3_policy_nfr_gate"
-    },
-    {
-      "diff_columns": [],
-      "error_class": null,
       "hub_rows": 7,
       "only_hub_columns": [],
       "only_region_columns": [],
@@ -439,6 +429,17 @@
     },
     {
       "diff_columns": [],
+      "error_class": "PlanError",
+      "hub_rows": 0,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "region_query_or_plan_error",
+      "region_rows": null,
+      "status": "plan_error",
+      "view_name": "v_step3_policy_nfr_gate"
+    },
+    {
+      "diff_columns": [],
       "error_class": null,
       "hub_rows": 2,
       "only_hub_columns": [],
@@ -458,17 +459,6 @@
       "region_rows": null,
       "status": "not_comparable",
       "view_name": "v_hub_app_outcomes"
-    },
-    {
-      "diff_columns": [],
-      "error_class": null,
-      "hub_rows": 1,
-      "only_hub_columns": [],
-      "only_region_columns": [],
-      "reason": "hub_only_view_not_in_regional_eval",
-      "region_rows": null,
-      "status": "not_comparable",
-      "view_name": "v_hub_cost_per_verified_outcome"
     },
     {
       "diff_columns": [],
@@ -495,7 +485,7 @@
     {
       "diff_columns": [],
       "error_class": null,
-      "hub_rows": 2,
+      "hub_rows": 3,
       "only_hub_columns": [],
       "only_region_columns": [],
       "reason": "hub_only_view_not_in_regional_eval",
@@ -535,6 +525,50 @@
       "region_rows": null,
       "status": "not_comparable",
       "view_name": "v_live_slo_and_429_breaches"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_cost_per_verified_outcome"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 2,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_hub_three_pool_cost_per_verified_outcome"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 3,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_focus_billing_reconciliation"
+    },
+    {
+      "diff_columns": [],
+      "error_class": null,
+      "hub_rows": 1,
+      "only_hub_columns": [],
+      "only_region_columns": [],
+      "reason": "hub_only_view_not_in_regional_eval",
+      "region_rows": null,
+      "status": "not_comparable",
+      "view_name": "v_focus_billing_region_summary"
     },
     {
       "diff_columns": [],
