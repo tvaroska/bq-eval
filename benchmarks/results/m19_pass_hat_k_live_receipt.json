@@ -1,5 +1,5 @@
 {
-  "captured_utc": "2026-12-15T10:16:19Z",
+  "captured_utc": "2026-12-22T17:05:17Z",
   "cases": 20,
   "cliff_guard": {
     "blocked": true,
@@ -7,9 +7,9 @@
     "threshold": 200000
   },
   "cost_usd": {
-    "python": 0.375823,
-    "sql": 0.375823,
-    "total_tokens": 348341
+    "python": 0.364415,
+    "sql": 0.364415,
+    "total_tokens": 345299
   },
   "frozen_n2_trials": 40,
   "frozen_vs_live_n2_delta": {
