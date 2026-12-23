@@ -17,7 +17,7 @@ from bq_eval.core.engine.handoff_parity import (
     compare_hub_and_region_view,
     extract_view_names,
 )
-from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
+from bq_eval.core.engine.sql_render import bootstrap_statements
 from bq_eval.deploy.engine.handoff_transfer import (
     compute_transfer_manifest_sha256,
     execute_bigquery_handoff_transfer,
@@ -522,12 +522,12 @@ def test_gcs_bridge_load_matches_all_comparable_hub_and_region_views_and_surface
     """After a two-session Mode-3 GCS bridge load, every shared Hub view matches the region and refused staging surfaces."""
     hub_views = set(
         extract_view_names(
-            render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj"))
+            bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj"))
         )
     )
     region_views = set(
         extract_view_names(
-            render_bootstrap_statements(DeploySettings(mode="gold", project_id="test-proj"))
+            bootstrap_statements(DeploySettings(mode="gold", project_id="test-proj"))
         )
     )
     shared_views = sorted((hub_views & region_views) - {"v_hub_handoff_health"})

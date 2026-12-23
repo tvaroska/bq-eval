@@ -140,7 +140,10 @@ paired_agg AS (
     ) AS baseline_span_cost_usd,
     SUM(p.baseline_repeated_tool_call_count) AS baseline_repeated_tool_call_count,
     SUM(p.baseline_caller_retry_count) AS baseline_caller_retry_count,
-    COUNTIF(p.baseline_hit_long_context_cliff) AS baseline_long_context_cliff_traces
+    COUNTIF(p.baseline_hit_long_context_cliff) AS baseline_long_context_cliff_traces,
+    COUNTIF(p.repeated_tool_call_delta IS NOT NULL) AS complete_trace_eval_pairs,
+    COUNTIF(COALESCE(p.context_drift_detected, FALSE)) AS context_drift_traces,
+    COALESCE(LOGICAL_AND(COALESCE(p.scaffold_parity_ok, FALSE)), FALSE) AS scaffold_parity_ok
   FROM `agent_eval.v_step3_paired_run_comparison` AS p
   LEFT JOIN cal_status AS cs
     ON p.source_region = cs.source_region
@@ -211,6 +214,30 @@ SELECT
   baseline_repeated_tool_call_count,
   baseline_caller_retry_count,
   baseline_long_context_cliff_traces,
+  IF(
+    missing_or_unscored_candidates = 0
+      AND baseline_waterfall_traces = baseline_total_traces
+      AND candidate_waterfall_traces = paired_traces
+      AND baseline_span_cost_usd IS NOT NULL
+      AND span_cost_usd IS NOT NULL,
+    span_cost_usd - baseline_span_cost_usd,
+    CAST(NULL AS FLOAT64)
+  ) AS span_cost_delta_usd,
+  IF(
+    missing_or_unscored_candidates = 0
+      AND baseline_waterfall_traces = baseline_total_traces
+      AND candidate_waterfall_traces = paired_traces,
+    caller_retry_count - baseline_caller_retry_count,
+    CAST(NULL AS INT64)
+  ) AS caller_retry_delta,
+  IF(
+    missing_or_unscored_candidates = 0
+      AND complete_trace_eval_pairs = baseline_total_traces,
+    repeated_tool_call_count - baseline_repeated_tool_call_count,
+    CAST(NULL AS INT64)
+  ) AS repeated_tool_call_delta,
+  context_drift_traces,
+  scaffold_parity_ok,
   calibration_status,
   baseline_verified_outcomes,
   candidate_verified_outcomes,

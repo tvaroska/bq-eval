@@ -354,11 +354,12 @@ run "standalone_provisions_dedicated_least_privilege_sas_by_default" {
       && !contains(keys(google_bigquery_dataset_iam_member.open_staging_viewer), "silver_internal")
       && length(google_bigquery_dataset_iam_member.open_staging_editor) == 2
       && !contains(keys(google_bigquery_dataset_iam_member.open_staging_editor), "eval_internal")
+      && contains(keys(google_bigquery_dataset_iam_member.restricted_staging_viewer), "eval")
       && length(google_bigquery_dataset_iam_member.handoff_transfer_regional_viewer) == 1
       && google_bigquery_dataset_iam_member.handoff_transfer_regional_viewer[0].dataset_id == "agent_eval_handoff"
       && length(google_bigquery_connection_iam_member.judge_connection_user) == 1
     )
-    error_message = "Open SA must have zero restricted grants, Hub transfer SA must read agent_eval_handoff only, and Judge SA must bind connectionUser."
+    error_message = "Open SA must have zero restricted grants, Restricted SA must read agent_eval for staging/WORM, Hub transfer SA must read agent_eval_handoff only, and Judge SA must bind connectionUser."
   }
 }
 
@@ -449,4 +450,86 @@ run "reject_underscore_log_bucket_id_in_regional_location" {
   expect_failures = [
     google_logging_project_bucket_config.default_analytics,
   ]
+}
+
+run "worm_archiver_rtbf_subject_deks_and_scheduled_query_slot_reservation" {
+  command = plan
+
+  variables {
+    project_id                                      = "demo-bq-eval-worm"
+    deployment_profile                              = "regulated_prod"
+    power_policy                                    = "active"
+    kms_key_name                                    = "projects/demo-bq-eval-worm/locations/us/keyRings/bq/cryptoKeys/bq"
+    storage_kms_key_name                            = "projects/demo-bq-eval-worm/locations/us-central1/keyRings/gcs/cryptoKeys/gcs"
+    enable_scheduled_worm_archive                   = true
+    rtbf_subject_ids                                = ["subj-alpha", "subj-beta"]
+    enable_scheduled_query_slot_reservation         = true
+    scheduled_query_reservation_autoscale_max_slots = 100
+    scheduled_query_reservation_assignee_project_id = "demo-bq-eval-sched-runner"
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_data_transfer_config.worm_snapshot_archive) == 1
+      && google_bigquery_data_transfer_config.worm_snapshot_archive[0].disabled == false
+      && google_bigquery_data_transfer_config.worm_snapshot_archive[0].destination_dataset_id == null
+      && output.scheduled_worm_archive_disabled == false
+      && strcontains(google_bigquery_data_transfer_config.worm_snapshot_archive[0].params["query"], "EXPORT DATA OPTIONS")
+      && strcontains(google_bigquery_data_transfer_config.worm_snapshot_archive[0].params["query"], "v_gold_worm_snapshot_candidates")
+      && strcontains(google_bigquery_data_transfer_config.worm_snapshot_archive[0].params["query"], "overwrite=false")
+      && strcontains(google_bigquery_data_transfer_config.worm_snapshot_archive[0].params["query"], "WHERE DATE(snapshot_time) = DATE_SUB(CURRENT_DATE('UTC'), INTERVAL 1 DAY)")
+      && length(google_storage_bucket_iam_member.worm_archiver_creator) == 1
+      && google_storage_bucket_iam_member.worm_archiver_creator[0].role == "roles/storage.objectCreator"
+      && contains(keys(google_bigquery_dataset_iam_member.restricted_staging_viewer), "eval")
+    )
+    error_message = "Scheduled WORM archiver must export previous UTC day from v_gold_worm_snapshot_candidates with overwrite=false, read-only agent_eval IAM, and create-only GCS IAM."
+  }
+
+  assert {
+    condition = (
+      length(google_kms_crypto_key.rtbf_subject_deks) == 2
+      && output.rtbf_subject_dek_names["subj-alpha"] == "subject-dek-subj-alpha"
+      && output.rtbf_subject_dek_names["subj-beta"] == "subject-dek-subj-beta"
+      && google_kms_crypto_key.rtbf_subject_deks["subj-alpha"].destroy_scheduled_duration == "86400s"
+    )
+    error_message = "Per-subject RTBF KMS DEKs must provision one key per subject with 24h crypto-shredding destroy window."
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_reservation.scheduled_queries) == 1
+      && google_bigquery_reservation.scheduled_queries[0].slot_capacity == 0
+      && google_bigquery_reservation.scheduled_queries[0].ignore_idle_slots == true
+      && google_bigquery_reservation.scheduled_queries[0].autoscale[0].max_slots == 100
+      && length(google_bigquery_reservation_assignment.scheduled_queries) == 1
+      && google_bigquery_reservation_assignment.scheduled_queries[0].assignee == "projects/demo-bq-eval-sched-runner"
+      && output.scheduled_query_reservation_name == "bq-eval-scheduled-queries"
+    )
+    error_message = "Opt-in scheduled query slot reservation must default to 0 baseline slots under STANDARD edition, isolate slots, and target assignee project."
+  }
+}
+
+run "reject_standard_edition_with_baseline_slots" {
+  command = plan
+
+  variables {
+    project_id                              = "demo-bq-eval-badstd"
+    enable_scheduled_query_slot_reservation = true
+    scheduled_query_reservation_edition     = "STANDARD"
+    scheduled_query_reservation_slots       = 50
+  }
+
+  expect_failures = [google_bigquery_reservation.scheduled_queries]
+}
+
+run "reject_invalid_scheduled_query_autoscale_slots" {
+  command = plan
+
+  variables {
+    project_id                                    = "demo-bq-eval-badslot"
+    enable_scheduled_query_slot_reservation       = true
+    scheduled_query_reservation_autoscale_max_slots = 75
+  }
+
+  expect_failures = [var.scheduled_query_reservation_autoscale_max_slots]
 }

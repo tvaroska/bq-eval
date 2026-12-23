@@ -51,33 +51,22 @@ BEGIN
 
     -- Back-date trace scan by settle_minutes so back-to-back windows never drop traces settling across the boundary.
     CREATE OR REPLACE TEMP TABLE _tmp_te AS
-    SELECT * FROM `agent_eval.gold_trace_sql_evaluation`(v_trace_scan_from, p_to_time);
-
-    CREATE OR REPLACE TEMP TABLE _tmp_tr_tenant AS
-    SELECT trace_id, raw_business_unit, tenant_id
-    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_restricted_trace_units`(v_trace_scan_from, p_to_time);
+    SELECT *
+    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_trace_eval_with_units`(v_trace_scan_from, p_to_time);
 
     -- Re-evaluate traces paused past READ_MARGIN_MINUTES from their first span so late fragments stay whole.
     CREATE OR REPLACE TEMP TABLE _tmp_resumed AS
-    SELECT s.trace_id, MIN(s.trace_start_time) AS trace_start_time
-    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval` AS s
-    INNER JOIN _tmp_te AS te ON s.trace_id = te.trace_id
-    WHERE s.trace_start_time < TIMESTAMP_SUB(v_trace_scan_from, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
-      AND s.trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
-    GROUP BY s.trace_id;
+    SELECT s.trace_id, s.trace_start_time
+    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_resumed_candidates`(p_from_time, v_trace_scan_from) AS s
+    INNER JOIN _tmp_te AS te ON s.trace_id = te.trace_id;
 
     SET v_resumed_from = (SELECT MIN(trace_start_time) FROM _tmp_resumed);
 
     IF v_resumed_from IS NOT NULL THEN
       DELETE FROM _tmp_te WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
       INSERT INTO _tmp_te
-      SELECT * FROM `agent_eval.gold_trace_sql_evaluation`(v_resumed_from, p_to_time)
-      WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
-
-      DELETE FROM _tmp_tr_tenant WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
-      INSERT INTO _tmp_tr_tenant
-      SELECT trace_id, raw_business_unit, tenant_id
-      FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_restricted_trace_units`(v_resumed_from, p_to_time)
+      SELECT *
+      FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_trace_eval_with_units`(v_resumed_from, p_to_time)
       WHERE trace_id IN (SELECT trace_id FROM _tmp_resumed);
     END IF;
 
@@ -95,8 +84,7 @@ BEGIN
     SET v_rest_trace_cnt = (
       SELECT COUNT(DISTINCT te.trace_id)
       FROM _tmp_te AS te
-      INNER JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
-      INNER JOIN _tmp_full_units AS u ON COALESCE(tt.raw_business_unit, '__unowned__') = u.business_unit
+      INNER JOIN _tmp_full_units AS u ON COALESCE(te.business_unit, '__unowned__') = u.business_unit
     );
     IF v_rest_trace_cnt != v_open_trace_cnt THEN
       SET v_refusal_reason = CONCAT(
@@ -121,66 +109,55 @@ BEGIN
 
     CREATE OR REPLACE TEMP TABLE _tmp_prior_tp AS
     SELECT
-      te.trace_id, te.apphub_application_id, COALESCE(tt.raw_business_unit, '') AS bu_key,
-      COALESCE(tt.tenant_id, '') AS tenant_key, te.conversation_id, te.trace_start_time
+      te.trace_id, te.apphub_application_id, COALESCE(te.business_unit, '') AS bu_key,
+      COALESCE(te.tenant_id, '') AS tenant_key, te.conversation_id, te.trace_start_time
     FROM _tmp_te AS te
-    INNER JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
     INNER JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
     UNION DISTINCT
-    SELECT
-      trace_id, apphub_application_id, COALESCE(business_unit, '') AS bu_key,
-      COALESCE(tenant_id, '') AS tenant_key, conversation_id, trace_start_time
-    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
-    WHERE has_trace_payload IS TRUE
-      AND trace_start_time >= TIMESTAMP_SUB(p_from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
-      AND trace_start_time < p_to_time;
+    SELECT trace_id, apphub_application_id, bu_key, tenant_key, conversation_id, trace_start_time
+    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_prior_turn_payloads`(p_from_time, p_to_time);
 
     CREATE OR REPLACE TEMP TABLE _tmp_staged_trace_eval AS
+    WITH base AS (
+      SELECT
+        te.*,
+        COALESCE(tp.previous_interaction_id, te.te_previous_interaction_id) AS previous_interaction_id,
+        (tp.trace_id IS NOT NULL) AS has_trace_payload,
+        COALESCE(tp.empty_prior_history, TRUE) AS empty_prior_history,
+        COALESCE(tp.payload_read_incomplete, FALSE) AS payload_read_incomplete,
+        COALESCE(
+          (ptp.trace_id IS NOT NULL) OR (te.conversation_id IS NOT NULL AND pconv.min_payload_ts < te.trace_start_time),
+          FALSE
+        ) AS prior_turn_matched,
+        v_now AS staged_at
+      FROM _tmp_te AS te
+      INNER JOIN _tmp_full_units AS fu ON COALESCE(te.business_unit, '__unowned__') = fu.business_unit
+      LEFT JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
+      LEFT JOIN (
+        SELECT DISTINCT trace_id, apphub_application_id, bu_key, tenant_key FROM _tmp_prior_tp
+      ) AS ptp
+        ON COALESCE(tp.previous_interaction_id, te.te_previous_interaction_id) IS NOT NULL
+        AND COALESCE(tp.previous_interaction_id, te.te_previous_interaction_id) != te.trace_id
+        AND ptp.trace_id = COALESCE(tp.previous_interaction_id, te.te_previous_interaction_id)
+        AND ptp.apphub_application_id = te.apphub_application_id
+        AND ptp.bu_key = COALESCE(te.business_unit, '')
+        AND ptp.tenant_key = COALESCE(te.tenant_id, '')
+      LEFT JOIN (
+        SELECT apphub_application_id, bu_key, tenant_key, conversation_id, MIN(trace_start_time) AS min_payload_ts
+        FROM _tmp_prior_tp
+        WHERE conversation_id IS NOT NULL
+        GROUP BY apphub_application_id, bu_key, tenant_key, conversation_id
+      ) AS pconv
+        ON te.apphub_application_id = pconv.apphub_application_id
+        AND COALESCE(te.business_unit, '') = pconv.bu_key
+        AND COALESCE(te.tenant_id, '') = pconv.tenant_key
+        AND te.conversation_id = pconv.conversation_id
+    )
     SELECT
-      te.trace_id, te.apphub_application_id, tt.raw_business_unit AS business_unit, tt.tenant_id,
-      te.effective_risk_tier, te.risk_tier, te.outcome_id, te.outcome_owner, te.conversation_id,
-      COALESCE(tp.previous_interaction_id, te.previous_interaction_id) AS previous_interaction_id,
-      te.trace_start_time, te.trace_end_time, te.trace_latency_ms, te.span_count, te.model_call_count,
-      te.tool_call_count, te.repeated_tool_call_count, te.tool_error_count, te.http_429_count, te.content_missing_call_count,
-      te.platform_guardrail_blocks, te.rule0_pass, te.is_loop_or_error_tail, te.is_healthy_slow_tail,
-      te.primary_traffic_type, te.weighted_burndown_tokens, te.production_inference_usd,
-      te.conflict_escalation_usd, te.agent_gym_eval_usd, te.span_autorater_judge_usd, te.optimize_usd,
-      te.unclassified_usd, te.unpriced_spans, te.trace_span_cost_usd, te.sampling_mode,
-      te.sampling_probability, te.scaled_trace_weight, te.cache_hit_ratio, te.context_layer_sha256,
-      (tp.trace_id IS NOT NULL) AS has_trace_payload,
-      COALESCE(tp.empty_prior_history, TRUE) AS empty_prior_history,
-      COALESCE(tp.payload_read_incomplete, FALSE) AS payload_read_incomplete,
-      COALESCE(
-        (ptp.trace_id IS NOT NULL) OR (te.conversation_id IS NOT NULL AND pconv.min_payload_ts < te.trace_start_time),
-        FALSE
-      ) AS prior_turn_matched,
-      v_now AS staged_at,
-      IF(REGEXP_CONTAINS(te.trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(te.trace_id) > 64, TO_HEX(SHA256(te.trace_id)), te.trace_id) AS handoff_trace_id
-    FROM _tmp_te AS te
-    INNER JOIN _tmp_tr_tenant AS tt ON te.trace_id = tt.trace_id
-    INNER JOIN _tmp_full_units AS fu ON COALESCE(tt.raw_business_unit, '__unowned__') = fu.business_unit
-    LEFT JOIN _tmp_tp AS tp ON te.trace_id = tp.trace_id
-    LEFT JOIN (
-      SELECT DISTINCT trace_id, apphub_application_id, bu_key, tenant_key FROM _tmp_prior_tp
-    ) AS ptp
-      ON COALESCE(tp.previous_interaction_id, te.previous_interaction_id) IS NOT NULL
-      AND COALESCE(tp.previous_interaction_id, te.previous_interaction_id) != te.trace_id
-      AND ptp.trace_id = COALESCE(tp.previous_interaction_id, te.previous_interaction_id)
-      AND ptp.apphub_application_id = te.apphub_application_id
-      AND ptp.bu_key = COALESCE(tt.raw_business_unit, '')
-      AND ptp.tenant_key = COALESCE(tt.tenant_id, '')
-    LEFT JOIN (
-      SELECT apphub_application_id, bu_key, tenant_key, conversation_id, MIN(trace_start_time) AS min_payload_ts
-      FROM _tmp_prior_tp
-      WHERE conversation_id IS NOT NULL
-      GROUP BY apphub_application_id, bu_key, tenant_key, conversation_id
-    ) AS pconv
-      ON te.apphub_application_id = pconv.apphub_application_id
-      AND COALESCE(tt.raw_business_unit, '') = pconv.bu_key
-      AND COALESCE(tt.tenant_id, '') = pconv.tenant_key
-      AND te.conversation_id = pconv.conversation_id;
+      base.*,
+      IF(REGEXP_CONTAINS(base.previous_interaction_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(base.previous_interaction_id) > 64, TO_HEX(SHA256(base.previous_interaction_id)), base.previous_interaction_id) AS handoff_previous_interaction_id
+    FROM base;
 
-    -- Never rewind outcomes past the newest succeeded staging horizon during manual backfills of older windows.
     SET v_outcome_as_of = COALESCE(
       (
         SELECT MAX(window_to_time)
@@ -217,30 +194,31 @@ BEGIN
       LEFT JOIN _tmp_lb_open_traces AS lt ON ot.trace_id = lt.trace_id
       UNION DISTINCT
       SELECT oo.outcome_id, oo.business_unit AS bu_key
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(v_outcome_lb_from, v_outcome_as_of) AS oo
+      FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_open_outcome_bus`(v_outcome_lb_from, v_outcome_as_of) AS oo
       INNER JOIN _tmp_active_outcomes_all AS ao ON oo.outcome_id = ao.outcome_id
       WHERE oo.business_unit IS NOT NULL
       UNION DISTINCT
       SELECT oo.outcome_id, '__unowned__' AS bu_key
-      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(v_outcome_lb_from, v_outcome_as_of) AS oo
+      FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_open_outcome_bus`(v_outcome_lb_from, v_outcome_as_of) AS oo
       INNER JOIN _tmp_active_outcomes_all AS ao ON oo.outcome_id = ao.outcome_id
       WHERE oo.business_unit IS NULL
         AND NOT EXISTS (SELECT 1 FROM _tmp_eff_ot_all AS ot WHERE ot.outcome_id = oo.outcome_id)
       UNION DISTINCT
       SELECT ao.outcome_id, COALESCE(ho.business_unit, '__unowned__') AS bu_key
       FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes` AS ho
-      INNER JOIN _tmp_active_outcomes_all AS ao
-        ON ho.outcome_id = IF(REGEXP_CONTAINS(ao.outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(ao.outcome_id) > 64, TO_HEX(SHA256(ao.outcome_id)), ao.outcome_id)
+      INNER JOIN _tmp_active_outcomes_all AS ao ON ho.outcome_id = ao.handoff_outcome_id
       WHERE ho.source_region = '${SOURCE_REGION}'
         AND NOT EXISTS (SELECT 1 FROM _tmp_eff_ot_all AS ot WHERE ot.outcome_id = ao.outcome_id)
     )
     SELECT
       o.outcome_id,
+      ao.handoff_outcome_id,
       COUNTIF(u.business_unit IS NOT NULL) AS entitled_bu_cnt,
       COUNTIF(u.business_unit IS NULL) AS other_bu_cnt
     FROM obus AS o
+    INNER JOIN _tmp_active_outcomes_all AS ao ON o.outcome_id = ao.outcome_id
     LEFT JOIN _tmp_full_units AS u ON o.bu_key = u.business_unit
-    GROUP BY o.outcome_id;
+    GROUP BY o.outcome_id, ao.handoff_outcome_id;
 
     -- Guard 4: staging an outcome spanning unentitled units would publish partial cross-unit slices (`ADR-055`, `ADR-056`).
     SET v_cross_bu_cnt = (SELECT COUNT(*) FROM _tmp_outcome_scope WHERE entitled_bu_cnt > 0 AND other_bu_cnt > 0);
@@ -254,16 +232,12 @@ BEGIN
     END IF;
 
     CREATE OR REPLACE TEMP TABLE _tmp_peer_bu_outcomes AS
-    SELECT DISTINCT
-      outcome_id,
-      IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS handoff_outcome_id
+    SELECT DISTINCT outcome_id, handoff_outcome_id
     FROM _tmp_outcome_scope
     WHERE other_bu_cnt > 0 AND outcome_id IS NOT NULL;
 
     CREATE OR REPLACE TEMP TABLE _tmp_active_outcomes AS
-    SELECT
-      outcome_id,
-      IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS handoff_outcome_id
+    SELECT outcome_id, handoff_outcome_id
     FROM _tmp_outcome_scope
     WHERE entitled_bu_cnt > 0 AND other_bu_cnt = 0;
 
@@ -303,19 +277,13 @@ BEGIN
   INNER JOIN _tmp_active_outcomes AS ao ON ot.outcome_id = ao.outcome_id;
 
   CREATE OR REPLACE TEMP TABLE _tmp_out_tenant AS
-  WITH lb_links AS (
-    SELECT primary_outcome_id, linked_outcome_id
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(v_outcome_lb_from, v_outcome_as_of)
-  ),
-  raw_t AS (
+  WITH raw_t AS (
     SELECT ot.outcome_id, tt.raw_business_unit AS bu, tt.tenant_id
     FROM _tmp_eff_ot AS ot
     LEFT JOIN _tmp_lb_rest_traces AS tt ON ot.trace_id = tt.trace_id
     UNION ALL
-    SELECT COALESCE(ll.linked_outcome_id, e.outcome_id) AS outcome_id, CAST(NULL AS STRING) AS bu, e.tenant_id
-    FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(v_outcome_lb_from, v_outcome_as_of) AS e
-    LEFT JOIN lb_links AS ll ON e.outcome_id = ll.primary_outcome_id
-    WHERE e.outcome_id IS NOT NULL
+    SELECT outcome_id, bu, tenant_id
+    FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_outcome_event_tenants`(v_outcome_lb_from, v_outcome_as_of)
   )
   SELECT
     outcome_id,
@@ -332,7 +300,11 @@ BEGIN
     ot.tenant_id, s.source_mode, s.agent_name, s.outcome_status, s.is_verified, s.activity_time,
     s.trace_count, s.span_count, s.input_tokens, s.output_tokens, s.thinking_tokens, s.unpriced_spans,
     s.model_cost_usd, s.span_judge_cost_usd, s.ai_cost_usd, s.infra_cost_usd, v_now AS staged_at,
-    IF(REGEXP_CONTAINS(s.outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(s.outcome_id) > 64, TO_HEX(SHA256(s.outcome_id)), s.outcome_id) AS handoff_outcome_id
+    ao.handoff_outcome_id,
+    IF(REGEXP_CONTAINS(s.apphub_application_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(s.apphub_application_id) > 64, TO_HEX(SHA256(s.apphub_application_id)), s.apphub_application_id) AS handoff_apphub_application_id,
+    IF(REGEXP_CONTAINS(s.source_mode, r'[^A-Za-z0-9_.:/@ -]|  |\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(s.source_mode) > 128, NULL, s.source_mode) AS handoff_source_mode,
+    IF(REGEXP_CONTAINS(s.agent_name, r'[^A-Za-z0-9_.:/@ -]|  |\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(s.agent_name) > 128, NULL, s.agent_name) AS handoff_agent_name,
+    IF(REGEXP_CONTAINS(s.outcome_status, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(s.outcome_status) > 64, NULL, s.outcome_status) AS handoff_outcome_status
   FROM `agent_eval.gold_effective_outcome_slices`(v_outcome_lb_from, v_outcome_as_of) AS s
   INNER JOIN _tmp_active_outcomes AS ao ON s.outcome_id = ao.outcome_id
   LEFT JOIN _tmp_out_tenant AS ot ON s.outcome_id = ot.outcome_id;
@@ -346,27 +318,33 @@ BEGIN
   LEFT JOIN _tmp_out_tenant AS tn ON ot.outcome_id = tn.outcome_id;
 
   CREATE OR REPLACE TEMP TABLE _tmp_tombstones AS
-  SELECT DISTINCT 'outcome' AS entity_type, ho.outcome_id AS entity_id, 'linked_or_replaced' AS reason
-  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes` AS ho
-  WHERE ho.source_region = '${SOURCE_REGION}'
-    AND (
-      COALESCE(ho.business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
-      OR (ho.business_unit IS NULL AND ho.outcome_id IN (SELECT handoff_outcome_id FROM _tmp_active_outcomes))
-    )
-    AND ho.outcome_id NOT IN (SELECT handoff_outcome_id FROM _tmp_peer_bu_outcomes)
-    AND (
-      (ho.activity_time >= p_from_time AND ho.activity_time < p_to_time)
-      OR ho.outcome_id IN (SELECT handoff_outcome_id FROM _tmp_active_outcomes)
-    )
-    AND ho.outcome_id NOT IN (SELECT DISTINCT handoff_outcome_id FROM _tmp_outcomes)
-  UNION DISTINCT
-  SELECT DISTINCT 'trace' AS entity_type, ht.trace_id AS entity_id, 'removed' AS reason
-  FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval` AS ht
-  WHERE ht.source_region = '${SOURCE_REGION}'
-    AND COALESCE(ht.business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
-    AND ht.trace_start_time >= p_from_time
-    AND ht.trace_start_time < p_to_time
-    AND ht.trace_id NOT IN (SELECT DISTINCT handoff_trace_id FROM _tmp_staged_trace_eval);
+  WITH raw_tomb AS (
+    SELECT DISTINCT 'outcome' AS entity_type, ho.outcome_id AS entity_id, 'linked_or_replaced' AS reason
+    FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_outcomes` AS ho
+    WHERE ho.source_region = '${SOURCE_REGION}'
+      AND (
+        COALESCE(ho.business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+        OR (ho.business_unit IS NULL AND ho.outcome_id IN (SELECT handoff_outcome_id FROM _tmp_active_outcomes))
+      )
+      AND ho.outcome_id NOT IN (SELECT handoff_outcome_id FROM _tmp_peer_bu_outcomes)
+      AND (
+        (ho.activity_time >= p_from_time AND ho.activity_time < p_to_time)
+        OR ho.outcome_id IN (SELECT handoff_outcome_id FROM _tmp_active_outcomes)
+      )
+      AND ho.outcome_id NOT IN (SELECT DISTINCT handoff_outcome_id FROM _tmp_outcomes)
+    UNION DISTINCT
+    SELECT DISTINCT 'trace' AS entity_type, ht.trace_id AS entity_id, 'removed' AS reason
+    FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_trace_eval` AS ht
+    WHERE ht.source_region = '${SOURCE_REGION}'
+      AND COALESCE(ht.business_unit, '__unowned__') IN (SELECT business_unit FROM _tmp_full_units)
+      AND ht.trace_start_time >= p_from_time
+      AND ht.trace_start_time < p_to_time
+      AND ht.trace_id NOT IN (SELECT DISTINCT handoff_trace_id FROM _tmp_staged_trace_eval)
+  )
+  SELECT
+    entity_type, entity_id, reason,
+    IF(REGEXP_CONTAINS(entity_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(entity_id) > 64, TO_HEX(SHA256(entity_id)), entity_id) AS handoff_entity_id
+  FROM raw_tomb;
 
   SET v_dup_trace_cnt = (
     SELECT COUNT(*) - COUNT(DISTINCT trace_id) FROM _tmp_staged_trace_eval
@@ -435,20 +413,20 @@ BEGIN
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       handoff_trace_id AS trace_id,
-      IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+      handoff_apphub_application_id AS apphub_application_id,
       business_unit, effective_risk_tier, risk_tier,
-      IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS outcome_id,
-      IF(REGEXP_CONTAINS(outcome_owner, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_owner) > 64, TO_HEX(SHA256(outcome_owner)), outcome_owner) AS outcome_owner,
-      IF(REGEXP_CONTAINS(conversation_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(conversation_id) > 64, TO_HEX(SHA256(conversation_id)), conversation_id) AS conversation_id,
-      IF(REGEXP_CONTAINS(previous_interaction_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(previous_interaction_id) > 64, TO_HEX(SHA256(previous_interaction_id)), previous_interaction_id) AS previous_interaction_id,
+      handoff_outcome_id AS outcome_id,
+      handoff_outcome_owner AS outcome_owner,
+      handoff_conversation_id AS conversation_id,
+      handoff_previous_interaction_id AS previous_interaction_id,
       trace_start_time, trace_end_time,
       trace_latency_ms, span_count, model_call_count, tool_call_count, repeated_tool_call_count, tool_error_count, http_429_count,
       content_missing_call_count, platform_guardrail_blocks, rule0_pass, is_loop_or_error_tail, is_healthy_slow_tail,
-      IF(REGEXP_CONTAINS(primary_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(primary_traffic_type) > 64, NULL, primary_traffic_type) AS primary_traffic_type,
+      handoff_primary_traffic_type AS primary_traffic_type,
       weighted_burndown_tokens, production_inference_usd, conflict_escalation_usd,
       agent_gym_eval_usd, span_autorater_judge_usd, optimize_usd, unclassified_usd, unpriced_spans,
       trace_span_cost_usd, sampling_mode, sampling_probability, scaled_trace_weight, cache_hit_ratio,
-      IF(REGEXP_CONTAINS(context_layer_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(context_layer_sha256) > 64, TO_HEX(SHA256(context_layer_sha256)), context_layer_sha256) AS context_layer_sha256,
+      handoff_context_layer_sha256 AS context_layer_sha256,
       has_trace_payload, empty_prior_history, payload_read_incomplete, prior_turn_matched, staged_at
     FROM _tmp_staged_trace_eval;
 
@@ -506,11 +484,11 @@ BEGIN
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       handoff_outcome_id AS outcome_id,
-      IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+      handoff_apphub_application_id AS apphub_application_id,
       business_unit,
-      IF(REGEXP_CONTAINS(source_mode, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(source_mode) > 128, NULL, source_mode) AS source_mode,
-      IF(REGEXP_CONTAINS(agent_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(agent_name) > 128, NULL, agent_name) AS agent_name,
-      IF(REGEXP_CONTAINS(outcome_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_status) > 64, NULL, outcome_status) AS outcome_status,
+      handoff_source_mode AS source_mode,
+      handoff_agent_name AS agent_name,
+      handoff_outcome_status AS outcome_status,
       is_verified, activity_time, trace_count, span_count, input_tokens,
       output_tokens, thinking_tokens, unpriced_spans, model_cost_usd, span_judge_cost_usd,
       ai_cost_usd, infra_cost_usd, staged_at
@@ -531,8 +509,8 @@ BEGIN
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
-      IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS outcome_id,
-      IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, TO_HEX(SHA256(trace_id)), trace_id) AS trace_id,
+      IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS outcome_id,
+      IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(trace_id) > 64, TO_HEX(SHA256(trace_id)), trace_id) AS trace_id,
       business_unit, verdict_cost_share, activity_time, staged_at
     FROM _tmp_outcome_traces;
 
@@ -542,7 +520,7 @@ BEGIN
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       entity_type,
-      IF(REGEXP_CONTAINS(entity_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(entity_id) > 64, TO_HEX(SHA256(entity_id)), entity_id) AS entity_id,
+      handoff_entity_id AS entity_id,
       reason, v_now AS staged_at
     FROM _tmp_tombstones;
 
@@ -558,41 +536,32 @@ BEGIN
       COALESCE((
         SELECT SUM(
           IF(handoff_trace_id != trace_id, 1, 0)
-          + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
-          + IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
-          + IF(REGEXP_CONTAINS(outcome_owner, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_owner) > 64, 1, 0)
-          + IF(REGEXP_CONTAINS(conversation_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(conversation_id) > 64, 1, 0)
-          + IF(REGEXP_CONTAINS(previous_interaction_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(previous_interaction_id) > 64, 1, 0)
-          + IF(REGEXP_CONTAINS(primary_traffic_type, r'[^A-Za-z0-9_.:-]') OR LENGTH(primary_traffic_type) > 64, 1, 0)
-          + IF(REGEXP_CONTAINS(context_layer_sha256, r'[^A-Za-z0-9_.:-]') OR LENGTH(context_layer_sha256) > 64, 1, 0)
+          + IF(handoff_apphub_application_id != apphub_application_id, 1, 0)
+          + IF(handoff_outcome_id != outcome_id, 1, 0)
+          + IF(handoff_outcome_owner != outcome_owner, 1, 0)
+          + IF(handoff_conversation_id != conversation_id, 1, 0)
+          + IF(handoff_previous_interaction_id != previous_interaction_id, 1, 0)
+          + IF(handoff_primary_traffic_type IS NULL AND primary_traffic_type IS NOT NULL, 1, 0)
+          + IF(handoff_context_layer_sha256 != context_layer_sha256, 1, 0)
         ) FROM _tmp_staged_trace_eval
       ), 0)
         + COALESCE((
           SELECT SUM(
             IF(handoff_outcome_id != outcome_id, 1, 0)
-            + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(apphub_application_id) > 64, 1, 0)
-            + IF(REGEXP_CONTAINS(source_mode, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(source_mode) > 128, 1, 0)
-            + IF(REGEXP_CONTAINS(agent_name, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(agent_name) > 128, 1, 0)
-            + IF(REGEXP_CONTAINS(outcome_status, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_status) > 64, 1, 0)
+            + IF(handoff_apphub_application_id != apphub_application_id, 1, 0)
+            + IF(handoff_source_mode IS NULL AND source_mode IS NOT NULL, 1, 0)
+            + IF(handoff_agent_name IS NULL AND agent_name IS NOT NULL, 1, 0)
+            + IF(handoff_outcome_status IS NULL AND outcome_status IS NOT NULL, 1, 0)
           ) FROM _tmp_outcomes
         ), 0)
         + COALESCE((
           SELECT SUM(
-            IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(outcome_id) > 64, 1, 0)
-            + IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(trace_id) > 64, 1, 0)
+            IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(outcome_id) > 64, 1, 0)
+            + IF(REGEXP_CONTAINS(trace_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(trace_id) > 64, 1, 0)
           ) FROM _tmp_outcome_traces
         ), 0)
-        + COALESCE((
-          SELECT SUM(IF(REGEXP_CONTAINS(entity_id, r'[^A-Za-z0-9_.:-]') OR LENGTH(entity_id) > 64, 1, 0))
-          FROM _tmp_tombstones
-        ), 0)
-        + COALESCE((
-          SELECT sanitized_value_count
-          FROM `agent_eval.gold_open_staging_sanitization`
-          WHERE window_from_time = p_from_time AND window_to_time = p_to_time
-          ORDER BY staged_at DESC
-          LIMIT 1
-        ), 0)
+        + COALESCE((SELECT SUM(IF(handoff_entity_id != entity_id, 1, 0)) FROM _tmp_tombstones), 0)
+        + (SELECT open_sanitized_cnt FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_open_sanitization_count`(p_from_time, p_to_time))
         AS sanitized_value_count,
       v_now AS staged_at;
   COMMIT TRANSACTION;

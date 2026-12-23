@@ -577,12 +577,13 @@ def test_price_row_overlap() -> None:
     assert float(str(wf_rows[0]["span_cost_usd"])) == pytest.approx(0.035, abs=1e-12)
     assert float(str(wf_rows[0]["weighted_burndown_tokens"])) == pytest.approx(140_000.0, abs=1e-12)
     assert float(str(sum_row["production_inference_usd"])) == pytest.approx(0.035, abs=1e-12)
-    assert float(str(sum_row["autorater_judge_usd"])) == pytest.approx(0.35, abs=1e-12)
+    # 1M judge input tokens > 200K long-context threshold (`SQL-017`): 1.0 * $0.50 + 0.1 * $3.75 = $0.875.
+    assert float(str(sum_row["autorater_judge_usd"])) == pytest.approx(0.875, abs=1e-12)
     assert float(str(sum_row["total_weighted_burndown_tokens"])) == pytest.approx(
         140_000.0, abs=1e-12
     )
     assert float(str(cpvo_row["measured_model_cost_usd"])) == pytest.approx(0.035, abs=1e-12)
-    assert float(str(cpvo_row["measured_judge_cost_usd"])) == pytest.approx(0.35, abs=1e-12)
+    assert float(str(cpvo_row["measured_judge_cost_usd"])) == pytest.approx(0.875, abs=1e-12)
 
 
 def _seed_per_attempt_pools_and_logs(runner: object) -> None:

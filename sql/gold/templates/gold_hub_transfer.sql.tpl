@@ -618,7 +618,9 @@ BEGIN TRANSACTION;
           IF(monthly_budget_usd IS NULL, '', CAST(CAST(ROUND(monthly_budget_usd * 1000000.0) AS INT64) AS STRING)), '|',
           CASE WHEN is_external_counterparty IS NULL THEN '' WHEN is_external_counterparty THEN '1' ELSE '0' END, '|',
           IF(funded_gsus IS NULL, '', CAST(CAST(ROUND(funded_gsus * 1000000.0) AS INT64) AS STRING)), '|',
-          COALESCE(lifecycle_track_policy, '')
+          COALESCE(lifecycle_track_policy, ''), '|',
+          IF(effective_from IS NULL, '', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', effective_from)), '|',
+          IF(effective_to IS NULL, '', FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S UTC', effective_to))
         ))) AS rh FROM _xfer_gold_handoff_workload_thresholds
       )), 'empty')
     )))

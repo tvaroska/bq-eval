@@ -24,6 +24,7 @@ from bq_eval.core.engine.sql_eval import (
     build_ai_evaluate_agent_sql,
     build_ai_generate_table_judge_sql,
 )
+from bq_eval.core.engine.sql_render import render_sql
 from bq_eval.core.engine.sql_text import split_sql_statements
 from bq_eval.core.engine.sql_text import (
     strip_leading_sql_comments as strip_leading_sql_comments,
@@ -31,10 +32,7 @@ from bq_eval.core.engine.sql_text import (
 from bq_eval.deploy.engine.bootstrap import (
     SKIP_DRY_RUN_PREFIXES as SKIP_DRY_RUN_PREFIXES,
 )
-from bq_eval.deploy.engine.bootstrap import (
-    should_skip_dry_run_statement,
-    substitute_sql_parameters,
-)
+from bq_eval.deploy.engine.bootstrap import should_skip_dry_run_statement
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = REPO_ROOT / "sql"
@@ -70,13 +68,13 @@ def qualify_project_datasets(
     *,
     location: str = "US",
 ) -> str:
-    """Substitute bootstrap placeholders and prefix bare dataset refs via `substitute_sql_parameters`."""
+    """Substitute bootstrap placeholders and prefix bare dataset refs via `render_sql`."""
     settings = (
         project_id
         if isinstance(project_id, DeploySettings)
         else DeploySettings(project_id=project_id, location=location)
     )
-    return substitute_sql_parameters(sql, settings)
+    return render_sql(sql, settings)
 
 
 def should_skip_dry_run(statement: str) -> bool:
@@ -275,7 +273,7 @@ def _dry_run_single_file(
         target_settings = hub_settings
     else:
         target_settings = regional_settings
-    qualified = substitute_sql_parameters(raw, target_settings)
+    qualified = render_sql(raw, target_settings)
     file_checked = 0
     file_skipped = 0
     file_failures: list[str] = []

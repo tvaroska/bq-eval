@@ -174,6 +174,60 @@ def tokenize_sql(sql: str, *, mask_literals: bool = False) -> list[tuple[str, st
     return tokens
 
 
+def unquote_sql_literal(token_text: str) -> str:
+    """Decode one BigQuery string/bytes literal token (`'...'`, `\"...\"`, triple-quoted, optional `r`/`b`)."""
+    s = token_text
+    raw = False
+    while len(s) > 1 and s[0] in "rRbB" and s[1] in "'\"rRbB":
+        if s[0] in "rR":
+            raw = True
+        s = s[1:]
+    for delim in ('"""', "'''", '"', "'"):
+        if s.startswith(delim) and s.endswith(delim) and len(s) >= 2 * len(delim):
+            body = s[len(delim) : -len(delim)]
+            if not raw:
+                body = body.replace('\\"', '"').replace("\\'", "'")
+            return body
+    return s
+
+
+def extract_execute_immediate_bodies(tokens: Sequence[tuple[str, str]]) -> list[str]:
+    """Return reconstructed SQL text fragments passed to `EXECUTE IMMEDIATE` in `tokens` (unmasked)."""
+    bodies: list[str] = []
+    n = len(tokens)
+    idx = 0
+    while idx + 1 < n:
+        if (
+            tokens[idx][0] == "word"
+            and tokens[idx][1].upper() == "EXECUTE"
+            and tokens[idx + 1][0] == "word"
+            and tokens[idx + 1][1].upper() == "IMMEDIATE"
+        ):
+            pos = idx + 2
+            depth = 0
+            chunks: list[str] = []
+            while pos < n:
+                kind, val = tokens[pos]
+                if kind == "punct" and val == "(":
+                    depth += 1
+                elif kind == "punct" and val == ")":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and (
+                    (kind == "punct" and val == ";")
+                    or (kind == "word" and val.upper() in {"USING", "INTO"})
+                ):
+                    break
+                elif kind in _LITERAL_KINDS:
+                    chunks.append(unquote_sql_literal(val))
+                pos += 1
+            if chunks:
+                bodies.append(" _dyn_ ".join(chunks))
+            idx = pos
+            continue
+        idx += 1
+    return bodies
+
+
 def _skip_cte_block(tokens: Sequence[tuple[str, str]], start: int) -> int:
     idx = start + 1
     n = len(tokens)

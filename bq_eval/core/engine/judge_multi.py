@@ -51,6 +51,8 @@ class MultiRubricJudgeConfig:
     rubric_version: str = "1.0"
     include_healthy_slow_in_tail: bool = True
     dedup_equivalence_clusters: bool = False
+    gold_lookback_hours: int = 720
+    failure_first_sampling: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,8 @@ class ValidatedJudgeSqlArgs:
     remote_model: str
     snapshot_id_expr: str
     dedup_equivalence_clusters: bool = False
+    gold_lookback_hours: int = 720
+    failure_first_sampling: bool = False
 
 
 def escape_sql_xml_expr(column_expr: str) -> str:
@@ -272,6 +276,12 @@ def validate_common_judge_args(config: MultiRubricJudgeConfig) -> ValidatedJudge
     valid_policy_sha256 = validate_policy_sha256(config.policy_sha256)
     valid_clauses_csv = validate_amended_clause_ids(config.amended_clause_ids)
     validate_canary_pct(config.canary_sample_pct)
+    if (
+        isinstance(config.gold_lookback_hours, bool)
+        or not isinstance(config.gold_lookback_hours, int)
+        or not (1 <= config.gold_lookback_hours <= 8760)
+    ):
+        raise ValueError("gold_lookback_hours must be an integer between 1 and 8760 (not bool).")
     if isinstance(config.seed, bool) or not isinstance(config.seed, int) or config.seed < 0:
         raise ValueError("seed must be a non-negative integer (not bool).")
     valid_run_id = validate_run_id(config.run_id)
@@ -298,6 +308,8 @@ def validate_common_judge_args(config: MultiRubricJudgeConfig) -> ValidatedJudge
         remote_model=remote_model,
         snapshot_id_expr=snapshot_id_expr,
         dedup_equivalence_clusters=config.dedup_equivalence_clusters,
+        gold_lookback_hours=config.gold_lookback_hours,
+        failure_first_sampling=config.failure_first_sampling,
     )
 
 
@@ -338,8 +350,80 @@ def build_candidate_traces_with_sql(
         f"{canary_sample_pct}"
     )
     stratum_cases: list[str] = []
-    if include_rule0_failures:
+    failure_first_ctes = ""
+    failure_first_joins = ""
+    if common.failure_first_sampling:
+        failure_first_ctes = """,
+app_rule0_rates AS (
+  SELECT
+    apphub_application_id,
+    SAFE_DIVIDE(COUNTIF(rule0_pass), COUNT(*)) AS app_rule0_pass_rate
+  FROM zdr_scoped_traces
+  GROUP BY apphub_application_id
+),
+case_bimodal AS (
+  SELECT
+    apphub_application_id,
+    case_id,
+    (COUNTIF(rule0_pass) > 0 AND COUNTIF(NOT rule0_pass) > 0) AS is_bimodal_case
+  FROM zdr_scoped_traces
+  WHERE case_id IS NOT NULL
+  GROUP BY apphub_application_id, case_id
+)"""
+        failure_first_joins = (
+            "\n  LEFT JOIN app_rule0_rates AS arr\n"
+            "    ON t.apphub_application_id = arr.apphub_application_id\n"
+            "  LEFT JOIN case_bimodal AS cb\n"
+            "    ON t.apphub_application_id = cb.apphub_application_id\n"
+            "    AND t.case_id = cb.case_id"
+        )
+        stratum_cases.append(f"      WHEN {tail_expr}\n        THEN 'ERROR_OR_SLA_TAIL'")
+        stratum_cases.append(
+            "      WHEN NOT t.rule0_pass AND COALESCE(arr.app_rule0_pass_rate, 0.0) > 0.75\n"
+            "        THEN 'FAILURE_FIRST_RULE0'"
+        )
+        if include_rule0_failures:
+            stratum_cases.append("      WHEN NOT t.rule0_pass\n        THEN 'RULE0_FAILURE_DEBUG'")
+        stratum_cases.append(
+            "      WHEN COALESCE(cb.is_bimodal_case, FALSE) AND COALESCE(arr.app_rule0_pass_rate, 0.0) > 0.75\n"
+            "        THEN 'BIMODAL_NON_TAIL'"
+        )
+        if not include_healthy_slow_in_tail:
+            stratum_cases.append(
+                "      WHEN t.tail_class = 'HEALTHY_SLOW'\n"
+                f"        THEN 'HEALTHY_SLOW_CANARY_{canary_sample_pct}PCT'"
+            )
+        stratum_cases.append(f"      ELSE 'CANARY_{canary_sample_pct}PCT'")
+        rule0_gate = (
+            "    AND (t.rule0_pass OR COALESCE(arr.app_rule0_pass_rate, 0.0) > 0.75)\n"
+            if not include_rule0_failures
+            else ""
+        )
+        where_clause = (
+            "  WHERE t.content_missing_call_count = 0\n"
+            "    AND NOT COALESCE(p.missing_session_context, FALSE)\n"
+            "    AND t.zdr_permitted\n"
+            f"{rule0_gate}"
+            "    AND (\n"
+            f"      {tail_expr}\n"
+            + (
+                "      OR NOT t.rule0_pass\n"
+                if include_rule0_failures
+                else "      OR (NOT t.rule0_pass AND COALESCE(arr.app_rule0_pass_rate, 0.0) > 0.75)\n"
+            )
+            + "      OR (COALESCE(cb.is_bimodal_case, FALSE) AND COALESCE(arr.app_rule0_pass_rate, 0.0) > 0.75)\n"
+            f"      OR {canary_expr}\n"
+            f"    ){run_filter}"
+        )
+    elif include_rule0_failures:
         stratum_cases.append("      WHEN NOT t.rule0_pass\n        THEN 'RULE0_FAILURE_DEBUG'")
+        stratum_cases.append(f"      WHEN {tail_expr}\n        THEN 'ERROR_OR_SLA_TAIL'")
+        if not include_healthy_slow_in_tail:
+            stratum_cases.append(
+                "      WHEN t.tail_class = 'HEALTHY_SLOW'\n"
+                f"        THEN 'HEALTHY_SLOW_CANARY_{canary_sample_pct}PCT'"
+            )
+        stratum_cases.append(f"      ELSE 'CANARY_{canary_sample_pct}PCT'")
         where_clause = (
             "  WHERE t.content_missing_call_count = 0\n"
             "    AND NOT COALESCE(p.missing_session_context, FALSE)\n"
@@ -350,6 +434,13 @@ def build_candidate_traces_with_sql(
             f"    ){run_filter}"
         )
     else:
+        stratum_cases.append(f"      WHEN {tail_expr}\n        THEN 'ERROR_OR_SLA_TAIL'")
+        if not include_healthy_slow_in_tail:
+            stratum_cases.append(
+                "      WHEN t.tail_class = 'HEALTHY_SLOW'\n"
+                f"        THEN 'HEALTHY_SLOW_CANARY_{canary_sample_pct}PCT'"
+            )
+        stratum_cases.append(f"      ELSE 'CANARY_{canary_sample_pct}PCT'")
         where_clause = (
             "  WHERE t.rule0_pass\n"
             "    AND t.content_missing_call_count = 0\n"
@@ -360,13 +451,6 @@ def build_candidate_traces_with_sql(
             f"      OR {canary_expr}\n"
             f"    ){run_filter}"
         )
-    stratum_cases.append(f"      WHEN {tail_expr}\n        THEN 'ERROR_OR_SLA_TAIL'")
-    if not include_healthy_slow_in_tail:
-        stratum_cases.append(
-            "      WHEN t.tail_class = 'HEALTHY_SLOW'\n"
-            f"        THEN 'HEALTHY_SLOW_CANARY_{canary_sample_pct}PCT'"
-        )
-    stratum_cases.append(f"      ELSE 'CANARY_{canary_sample_pct}PCT'")
     stratum_case_sql = "\n".join(stratum_cases)
     rules_cte = _build_active_model_rules_cte(
         common.valid_project, common.valid_ref, common.selected_model
@@ -380,7 +464,7 @@ def build_candidate_traces_with_sql(
         else ""
     )
     return f"""WITH {rules_cte},
-{zdr_cte},
+{zdr_cte}{failure_first_ctes},
 silver_payloads AS (
   SELECT
     tp.trace_id,
@@ -398,7 +482,7 @@ silver_payloads AS (
     ) AS final_response,
     (tp.previous_interaction_id IS NOT NULL AND tp.prior_history IS NULL) AS missing_session_context
   FROM `{common.valid_project}.{common.valid_restricted}.trace_payloads`(
-    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 720 HOUR),
+    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {common.gold_lookback_hours} HOUR),
     CURRENT_TIMESTAMP()
   ) AS tp
   WHERE COALESCE(tp.turn_prompt_read_whole, TRUE)
@@ -412,7 +496,15 @@ deduped_payloads AS (
   WHERE TRIM(CONCAT(user_prompt, retrieved_context, step_outputs, final_response)) != ''
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY trace_id
-    ORDER BY LENGTH(final_response) DESC, LENGTH(user_prompt) DESC
+    ORDER BY
+      LENGTH(final_response) DESC,
+      LENGTH(user_prompt) DESC,
+      LENGTH(retrieved_context) DESC,
+      LENGTH(step_outputs) DESC,
+      final_response DESC,
+      user_prompt DESC,
+      retrieved_context DESC,
+      step_outputs DESC
   ) = 1
 ),
 candidate_traces AS (
@@ -445,7 +537,7 @@ candidate_traces AS (
     ) AS prompt
   FROM zdr_scoped_traces AS t
   INNER JOIN deduped_payloads AS p
-    ON t.trace_id = p.trace_id{cluster_join}
+    ON t.trace_id = p.trace_id{failure_first_joins}{cluster_join}
 {where_clause}
 )"""  # noqa: S608
 

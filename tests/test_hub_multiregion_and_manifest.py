@@ -14,10 +14,8 @@ from bq_eval.cli.capacity_cmd import build_capacity_export_envelope
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import HandoffTransferSpec
 from bq_eval.core.contract.sql_manifest import SQL_MANIFEST, SqlManifestEntry
-from bq_eval.deploy.engine.bootstrap import (
-    render_bootstrap_statements,
-    validate_bootstrap_offline,
-)
+from bq_eval.core.engine.sql_render import bootstrap_statements
+from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.bq_client import BigQueryEvalBackend
 from bq_eval.deploy.engine.handoff_contract import validate_manifest_invariants
 from bq_eval.finops.engine.capacity_export import hourly_burndown_rows
@@ -284,7 +282,7 @@ def _assert_multiregion_capacity_export_v12(hub: OfflineSqlRunner) -> None:
 @pytest.mark.sql_runner
 def test_two_region_shared_app_id_isolates_all_30_hub_views_and_capacity_export() -> None:
     """Two regions sharing identical `apphub_application_id` stay isolated across all 30 non-pricing Hub views."""
-    hub_stmts = render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj"))
+    hub_stmts = bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj"))
     hub_views = sorted(
         m.group(1).rsplit(".", 1)[-1]
         for _, stmt in hub_stmts
@@ -293,7 +291,7 @@ def test_two_region_shared_app_id_isolates_all_30_hub_views_and_capacity_export(
     static_lookup_views = {"v_default_model_pricing", "v_risk_tier_agreement_gates"}
     assert static_lookup_views <= set(hub_views)
     non_pricing_views = [v for v in hub_views if v not in static_lookup_views]
-    assert len(non_pricing_views) == 30, (len(non_pricing_views), non_pricing_views)
+    assert len(non_pricing_views) == 32, (len(non_pricing_views), non_pricing_views)
 
     with (
         open_regional_runner(source_region="us-central1") as us_reg,
@@ -401,6 +399,8 @@ def _assert_two_region_per_view_figures(hub: OfflineSqlRunner) -> None:
         "v_interaction_session_lineage",
         "v_nudge_feedback_summary",
         "v_live_slo_and_429_breaches",
+        "v_hub_monitoring_hygiene",
+        "v_wasted_spend_and_latency_monitoring",
         "v_inference_request_reconciliation",
     ):
         rows = hub.query(f"SELECT * FROM `agent_eval.{vname}`").rows  # noqa: S608

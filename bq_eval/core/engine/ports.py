@@ -115,10 +115,12 @@ class WarehouseEvalBackend(HourlyBurndownBackend, Protocol):
         self,
         *,
         rubric_id: str = "groundedness_4pt_v1",
+        summary_view: str | None = None,
     ) -> dict[SummaryKey, SQLTraceEvalSummary]:
         """Read `(source_region, app_id)` evaluation & FinOps summaries from warehouse views.
 
-        Inputs: `rubric_id` string selecting the rubric slice to query.
+        Inputs: `rubric_id` string selecting the rubric slice to query and optional `summary_view`
+        override (defaults to the mode-appropriate summary view).
         Returns: dict mapping `(source_region, app_id)` to validated `SQLTraceEvalSummary`.
         Raises: `ValueError` or `RuntimeError` on invalid identifiers, query failure, or missing required columns.
         """

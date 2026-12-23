@@ -680,14 +680,12 @@ _STATIC_SCALAR_UDFS: tuple[tuple[str, int, Callable[..., SqliteValue]], ...] = (
 # `new_sqlite_bq_conn`) with no known difference from the BigQuery construct they stand for. That is
 # a reading of each implementation, not a run against BigQuery. A function with a known difference
 # belongs in `transpiler.OFFLINE_APPROXIMATIONS` instead; a test fails for one that is in neither.
-# `LIKE` is listed because `PRAGMA case_sensitive_like` re-registers it, to match BigQuery.
 EXACT_SQLITE_FUNCTIONS: frozenset[str] = frozenset(
     {
         "BQ_ARRAY_AT",
         "BQ_ARRAY_LENGTH",
         "BQ_BYTE_LENGTH",
         "BQ_CAST_BOOL",
-        "BQ_CAST_INT64",
         "BQ_DATE",
         "BQ_DATE_ADD_DAYS",
         "BQ_DATE_SUB_DAYS",
@@ -699,12 +697,9 @@ EXACT_SQLITE_FUNCTIONS: frozenset[str] = frozenset(
         "BQ_JSON_ARRAY_CONTAINS",
         "BQ_JSON_ENSURE_ARRAY",
         "BQ_JSON_OBJECT_MERGE",
-        "BQ_JSON_STRIP_NULLS",
-        "BQ_JSON_VALUE",
         "BQ_LEAST",
         "BQ_LOG10",
         "BQ_SAFE_CAST_BOOL",
-        "BQ_SAFE_CAST_INT64",
         "BQ_SHA256_HEX",
         "BQ_STARTS_WITH",
         "BQ_STRING_AGG",
@@ -721,15 +716,10 @@ EXACT_SQLITE_FUNCTIONS: frozenset[str] = frozenset(
         "BQ_TO_JSON_RAW",
         "BYTE_LENGTH",
         "GENERATE_UUID",
-        "JSON_STRIP_NULLS",
-        "JSON_VALUE",
-        "LIKE",
         "LOWER",
-        "LPAD",
         "LTRIM",
         "POW",
         "POWER",
-        "RPAD",
         "RTRIM",
         "SQRT",
         "TRIM",

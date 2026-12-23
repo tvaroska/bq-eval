@@ -53,6 +53,7 @@ WITH normalized_results AS (
     e.binary_pass,
     COALESCE(e.judge_status, 'SCORED') AS judge_status,
     (COALESCE(e.judge_status, 'SCORED') = 'SCORED' AND e.binary_pass IS NOT NULL) AS is_scored,
+    e.judge_prompt_sha256,
     e.policy_sha256,
     e.amended_clause_ids,
     e.target_clause_id,
@@ -60,12 +61,42 @@ WITH normalized_results AS (
   FROM `agent_eval.v_eval_verdicts_text_free` AS e
   WHERE NOT COALESCE(e.is_synthetic, FALSE)
 ),
+wt_rows AS (
+  SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
+    apphub_application_id,
+    max_tool_calls,
+    sla_latency_ms,
+    updated_at,
+    effective_from,
+    effective_to
+  FROM `${WORKLOAD_THRESHOLDS_RELATION}`
+),
 deduped_results AS (
-  SELECT *
-  FROM normalized_results
+  SELECT
+    n.*,
+    COALESCE(wt.max_tool_calls, 8) AS turn_tool_cap
+  FROM (
+    SELECT *
+    FROM normalized_results
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY source_region, apphub_application_id, eval_run_id, pair_key, rubric_id
+      ORDER BY evaluated_at DESC, eval_id DESC
+    ) = 1
+  ) AS n
+  LEFT JOIN wt_rows AS wt
+    ON n.source_region = wt.source_region
+    AND n.apphub_application_id = wt.apphub_application_id
+    AND (wt.effective_from IS NULL OR wt.effective_from <= n.evaluated_at)
+    AND (wt.effective_to IS NULL OR n.evaluated_at < wt.effective_to)
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY source_region, apphub_application_id, eval_run_id, pair_key, rubric_id
-    ORDER BY evaluated_at DESC, eval_id DESC
+    PARTITION BY n.source_region, n.apphub_application_id, n.eval_run_id, n.pair_key, n.rubric_id
+    ORDER BY
+      IF(wt.apphub_application_id IS NOT NULL, 0, 1) ASC,
+      COALESCE(wt.effective_from, TIMESTAMP '1970-01-01 00:00:00 UTC') DESC,
+      wt.updated_at DESC,
+      COALESCE(wt.max_tool_calls, -1) DESC,
+      wt.sla_latency_ms DESC
   ) = 1
 ),
 run_starts AS (
@@ -130,7 +161,9 @@ waterfall_trace_agg AS (
     ) AS agent_total_tokens,
     IF(COUNTIF(span_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(span_cost_usd)) AS span_cost_usd,
     SUM(COALESCE(caller_retry_count, 0)) AS caller_retry_count,
-    LOGICAL_OR(COALESCE(is_long_context_cliff, FALSE)) AS hit_long_context_cliff
+    LOGICAL_OR(COALESCE(is_long_context_cliff, FALSE)) AS hit_long_context_cliff,
+    MAX(skill_sha256) AS skill_sha256,
+    MAX(tool_definitions_sha256) AS tool_definitions_sha256
   FROM `agent_eval.v_trace_waterfall`
   GROUP BY source_region, trace_id
 ),
@@ -138,7 +171,8 @@ step3_trace_eval_agg AS (
   SELECT
     ${STEP3_TRACES_SOURCE_REGION_EXPR} AS source_region,
     trace_id,
-    MAX(COALESCE(repeated_tool_call_count, 0)) AS repeated_tool_call_count
+    MAX(COALESCE(repeated_tool_call_count, 0)) AS repeated_tool_call_count,
+    MAX(context_layer_sha256) AS context_layer_sha256
   FROM `${STEP3_TRACES_RELATION}`
   GROUP BY 1, 2
 )
@@ -205,7 +239,43 @@ SELECT
   base_wf.span_cost_usd AS baseline_span_cost_usd,
   COALESCE(base_te.repeated_tool_call_count, 0) AS baseline_repeated_tool_call_count,
   COALESCE(base_wf.caller_retry_count, 0) AS baseline_caller_retry_count,
-  COALESCE(base_wf.hit_long_context_cliff, FALSE) AS baseline_hit_long_context_cliff
+  COALESCE(base_wf.hit_long_context_cliff, FALSE) AS baseline_hit_long_context_cliff,
+  IF(
+    base_wf.span_cost_usd IS NOT NULL AND cand_wf.span_cost_usd IS NOT NULL,
+    cand_wf.span_cost_usd - base_wf.span_cost_usd,
+    CAST(NULL AS FLOAT64)
+  ) AS span_cost_delta_usd,
+  IF(
+    cand.trace_id IS NOT NULL AND base_wf.trace_id IS NOT NULL AND cand_wf.trace_id IS NOT NULL,
+    cand_wf.caller_retry_count - base_wf.caller_retry_count,
+    CAST(NULL AS INT64)
+  ) AS caller_retry_delta,
+  IF(
+    cand.trace_id IS NOT NULL AND base_te.trace_id IS NOT NULL AND cand_te.trace_id IS NOT NULL,
+    cand_te.repeated_tool_call_count - base_te.repeated_tool_call_count,
+    CAST(NULL AS INT64)
+  ) AS repeated_tool_call_delta,
+  base_wf.skill_sha256 AS baseline_skill_sha256,
+  cand_wf.skill_sha256 AS candidate_skill_sha256,
+  base_wf.tool_definitions_sha256 AS baseline_tool_definitions_sha256,
+  cand_wf.tool_definitions_sha256 AS candidate_tool_definitions_sha256,
+  base_te.context_layer_sha256 AS baseline_context_layer_sha256,
+  cand_te.context_layer_sha256 AS candidate_context_layer_sha256,
+  base.turn_tool_cap AS baseline_turn_tool_cap,
+  cand.turn_tool_cap AS candidate_turn_tool_cap,
+  (cand.trace_id IS NOT NULL AND base_te.context_layer_sha256 IS DISTINCT FROM cand_te.context_layer_sha256) AS context_drift_detected,
+  (
+    cand.trace_id IS NOT NULL
+    AND base_wf.trace_id IS NOT NULL
+    AND cand_wf.trace_id IS NOT NULL
+    AND base_te.trace_id IS NOT NULL
+    AND cand_te.trace_id IS NOT NULL
+    AND base_wf.skill_sha256 IS NOT DISTINCT FROM cand_wf.skill_sha256
+    AND base_wf.tool_definitions_sha256 IS NOT DISTINCT FROM cand_wf.tool_definitions_sha256
+    AND base_te.context_layer_sha256 IS NOT DISTINCT FROM cand_te.context_layer_sha256
+    AND base.judge_prompt_sha256 IS NOT DISTINCT FROM cand.judge_prompt_sha256
+    AND base.turn_tool_cap = cand.turn_tool_cap
+  ) AS scaffold_parity_ok
 FROM run_pairs AS rp
 INNER JOIN deduped_results AS base
   ON base.source_region = rp.source_region

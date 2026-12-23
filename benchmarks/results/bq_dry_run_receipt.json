@@ -1,5 +1,5 @@
 {
-  "checked": 179,
+  "checked": 187,
   "generated_statements": [
     "build_ai_generate_table_judge_sql",
     "build_ai_evaluate_agent_sql"
@@ -21,6 +21,11 @@
       "checked": 2,
       "skipped": 0,
       "total": 2
+    },
+    "gold/hub/finops_cost.sql": {
+      "checked": 1,
+      "skipped": 0,
+      "total": 1
     },
     "gold/hub/finops_monitoring.sql": {
       "checked": 5,
@@ -93,14 +98,14 @@
       "total": 2
     },
     "gold/regional/staging_open.sql": {
-      "checked": 1,
+      "checked": 6,
       "skipped": 1,
-      "total": 2
+      "total": 7
     },
     "gold/regional/staging_open_sources.sql": {
-      "checked": 16,
+      "checked": 11,
       "skipped": 1,
-      "total": 17
+      "total": 12
     },
     "gold/regional/staging_restricted.sql": {
       "checked": 0,
@@ -108,9 +113,9 @@
       "total": 1
     },
     "gold/regional/staging_restricted_sources.sql": {
-      "checked": 11,
+      "checked": 17,
       "skipped": 1,
-      "total": 12
+      "total": 18
     },
     "gold/regional/tail_classes.sql": {
       "checked": 1,
@@ -143,9 +148,9 @@
       "total": 3
     },
     "gold/shared/cost_views.sql": {
-      "checked": 5,
+      "checked": 6,
       "skipped": 0,
-      "total": 5
+      "total": 6
     },
     "gold/shared/ddl.sql": {
       "checked": 2,
@@ -287,39 +292,40 @@
     "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
     "gold/hub/billing_reconciliation.sql": "423f6dff27c4eb801262f85b0622d7ae2cbc24fead8f0970773c277d8dd0395e",
     "gold/hub/cpvo_views.sql": "3dba3b134509d0e8b1819618910b23fe4f4dc5dad2f3b202ea3ab3b1501f6ad7",
-    "gold/hub/finops_monitoring.sql": "9514ff16dcdaac6c3aa76be6e7a17b85f143c710a69534ea78d4af38687a1ffb",
+    "gold/hub/finops_cost.sql": "484c69b1feb0232e565a1da2344469aaed6ac2583efd79e641e332489547e0e7",
+    "gold/hub/finops_monitoring.sql": "2029aa53b953de34dd1123b215c0ca722232c8495e5786021d94e3f479eb9891",
     "gold/hub/handoff_health.sql": "ce88f42ca945b0b7fb74707bed7750fdad305a7347a1ff1af978e8472ca7927f",
-    "gold/outward/hub_capacity_and_governance.sql": "78e4f597d1c8f32a0ae7409cb00c1f7599b60f3a9bb2fb5db0e5430a7a9b97ad",
-    "gold/outward/regional_audit_and_optimizer.sql": "c469d23cd17c03a0cea11908f3316bed120c62d6c627702e0c5f57749e53e606",
+    "gold/outward/hub_capacity_and_governance.sql": "3f49f69f45208c3c64f7ec94bce2710a53c830de4164d01bcc05cb86a0506054",
+    "gold/outward/regional_audit_and_optimizer.sql": "cfc18f64a8b86de1f751329307208cc0932724b28bfd3e51f43b1614fb86dacc",
     "gold/outward/regional_nines_and_frontier.sql": "3b17b5eb6a058558c74aef21ffbfb225db72322cdf0865f1d73d9a6ef7fdb7ee",
-    "gold/regional/cost_views.sql": "ae828d51b147b2cae0373f265562a2b158401be9baeda97eee428ad82a195190",
-    "gold/regional/cpvo_views.sql": "98674e68ecb2b3fe78e8eb80a6fd591a175954b23d1e75180988d2d8bf696903",
-    "gold/regional/ddl.sql": "51be58c46c2cb07e37faf362703bc727187e35e269f7819e2a316447de1fc574",
-    "gold/regional/eval_gates.sql": "905c20d5018cb5d755e19a6847384b2971709ce8e038041040d0a981f93c99d0",
+    "gold/regional/cost_views.sql": "851ddd33d372e27557bcbc2bac2092f84a01abcb23fa8b99bcbda96bfd78d928",
+    "gold/regional/cpvo_views.sql": "73527563815cc38462517f2b655c3421bfd8ad678a7e0d647bb70a9bb32663fe",
+    "gold/regional/ddl.sql": "59b788baeb9bdd9902fa2757c143681dddaffc17ba6e3fd685c96122c9aca3f1",
+    "gold/regional/eval_gates.sql": "85fd4ce6d36e0fc00f2da2ead801661ea47bbf672a3dd3bfcfec10f7be0c5b44",
     "gold/regional/judge_turn_views.sql": "9fc8867471f0d92b06d0d0e08ffecbeaede4b1a3efc3ca5534c93c55965defa0",
     "gold/regional/local_judges.sql": "c8bdae00ea2f9ce8de0e24d07c552fb1c373a051c419acd35de03f87c7064445",
-    "gold/regional/outcome_adapters.sql": "e9fa3edc81ce38ffdc2857bc39c7d9fe900c92b5603d6e851a36036540477ca0",
-    "gold/regional/quota_guard.sql": "1ff53bbb84a49aa3f8ce78c0bd98854b7d9381e46af22f4b445bde0707a00d4b",
+    "gold/regional/outcome_adapters.sql": "54e48561a55412ebc51d00ec46add1ba41e3562251cc230a3725239782bc1865",
+    "gold/regional/quota_guard.sql": "9243ca210a1f7bf5f23232f7541bb6ab7ad0b7771e7c236f2b78b53b9fbfa4d7",
     "gold/regional/request_reconciliation.sql": "ed8ee5187ed4baae78e2d4a3a355f5d46c9ffc9da2366a2f4b47a0dceb3279e3",
-    "gold/regional/staging_open.sql": "9e33302bffb278b822efc2403b03b41e7a0f207ffeba6485fc4ef64fc821dcf4",
-    "gold/regional/staging_open_sources.sql": "c9b705cf42e7240fb3178d1c0cd391eb0943c73b247becdc66fcb83a3cb7948f",
-    "gold/regional/staging_restricted.sql": "ad8bd62317ac2adc48747dea5049baef543bffccf94a7d2385a021397ffa2caa",
-    "gold/regional/staging_restricted_sources.sql": "b258b3c5e8f8068e661dde22414a70a051e17e67c21c0fd9a34eceaed6176bc2",
+    "gold/regional/staging_open.sql": "db199694883a91e9ac9c024956e322fbdb5f3b7896049d4f8644dd8ccf94f72d",
+    "gold/regional/staging_open_sources.sql": "63ad1d4ce7c1eab3f52ef781dbfaeb74cf1cf7edb239ffc9efad88278962eaa0",
+    "gold/regional/staging_restricted.sql": "1a4f31f5905ab97039ed468a233671f5b8e1f010147d1987718e8c76daab43dd",
+    "gold/regional/staging_restricted_sources.sql": "2726ba6902ab2be3b5c15c6c33a4bea9967ba2570edaf282cb8f138f1834d408",
     "gold/regional/tail_classes.sql": "91b5c503b98f4c3d35c3e1fe3aabf724039ad945aed3374b70856007f5eb0d47",
     "gold/regional/trace_cost.sql": "d20d72d690ecf44112c5f74a760d61d78582ce0425ba57466da06cf0dbc61f26",
-    "gold/regional/trace_waterfall.sql": "419d10a477d9bb60a64880c86e5e218965fa20b2a5ab0cdc118fd6e962a43466",
+    "gold/regional/trace_waterfall.sql": "550cfaef0714b99bf488f97e364522f2e7b3407fc45b835452ed467220ac9572",
     "gold/shared/calibrated_summary.sql": "727e2b85b208e90a4cabe4f4bbbb01785e2616662c06e92f74b741d627f479fc",
     "gold/shared/calibration_status.sql": "3bfade797fd49d89d740445db5e510d456cdb2a7320b11c97dc7050a63c34dad",
-    "gold/shared/calibration_views.sql": "16d5e38d6cb3215e753c08181f3029bf758cfc95aa3e5f28df13ef9342abacb6",
-    "gold/shared/cost_views.sql": "f1c32f622596332666a0c45a14e4ccfbb7bb0eb145b2175992d16cd1a84dd90e",
+    "gold/shared/calibration_views.sql": "fab7969c8a0a72ca731d74f36296a3478558be32157148be5b9fc39416c504d3",
+    "gold/shared/cost_views.sql": "9225cb937cf972e4320b2f29d90a17280ee929f057b4c348f12da1c75a5a4ace",
     "gold/shared/ddl.sql": "ba5d5d1fbd8083f4120a3469f4c87b6997a9e89b61ef41adcac3fc6bd804821a",
-    "gold/shared/handoff_ddl.sql": "58be1504f4d1c148f7fca423a847adfe018a1f2088376fefc09adff6481924fc",
+    "gold/shared/handoff_ddl.sql": "82d8d4c3ae610b27327bf590da0699fcd36af350a191f666617b95de0b3654fe",
     "gold/shared/outcome_rollup.sql": "96c9a4d2f0c4549428d8ead4b4231cf4cfbcf008fc189256918d8d0ceed64a8d",
     "gold/shared/pricing_seed.sql": "29eb92a92675c48deb26dc5dac35df8944cc80eebf4892acbfd33d937c29b2b8",
     "gold/shared/rubrics_seed.sql": "0b4c65a08ecacc7676525c8a45658a620e752262394b7ad7b2a78c0fb2883bf9",
-    "gold/shared/step3_eval_runs.sql": "03442717639766700e7e536a6dc5a82766f9cd60e552b4d49a7ff70b6faef19a",
-    "gold/shared/verdicts_and_ab.sql": "98f3e05c6b8ab3abbabb802810ea6d2eb1fb130eee048552e9558f074440383b",
-    "gold/templates/gold_hub_transfer.sql.tpl": "12e3e24863a63fcff760c53b7d4cce03c2546cab9bae78b8ae8105b1c737b3f8",
+    "gold/shared/step3_eval_runs.sql": "88b0dcc2b3461f6a7974b964d180f48c93bcda1378c243b63458007b17544893",
+    "gold/shared/verdicts_and_ab.sql": "2cf06ad17a984018bf062a6656adb5e614b801cc3440061176288d2d36131a9f",
+    "gold/templates/gold_hub_transfer.sql.tpl": "7d56bc6c5e6e0fa9e2785a7ca4d1ec003350a902be9e32defe7831b71e512535",
     "silver/capacity/requests.sql": "f7348d6907eaba314105d56b53f588dd843aefa4c2a37c299edad738723ce25f",
     "silver/capacity/tables.sql": "fef650379e1450e7d62fb30597f4ec49a88d17ed4c5f923d3a440cd127a12b51",
     "silver/events.sql": "a48e18f029e1f0166ef1133765909d059a340617b527ab9112b99e4e1d95ce88",
@@ -334,7 +340,7 @@
     "silver/tool_calls.sql": "d4c53efe36788b29f7082f6973f692c9b0f0fb7908492cee1794afaf8c1ee193",
     "silver/trace_aux.sql": "809bdf1031f704b5d5e05a5f814c0928195599a4b856e0f6492b707e2321daab",
     "silver/trace_payloads.sql": "4f3dad5c91eeaeb3870758114d407f91d2366d02998944772a2af33ca77863d0",
-    "silver/traces.sql": "35adc7f175573f4cc111d675bf2f0888a8347e07cb95f4db849badb7700d1bd6",
+    "silver/traces.sql": "c18fcf04ed5d07f189e07efd951ffe276223a62e3b125e606df29df10c1db95a",
     "silver/workflow_events.sql": "c501e8708fd431b366f373436c399547806081ce3c611d0d37160c5c7dd74cbf",
     "silver/wrapper_views.sql": "d3b4b994f9870a4396d27bba821b54f934afe351aeddebd3e9ef8e7906fe2665"
   }

@@ -12,7 +12,6 @@ import pytest
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.engine import sql_render
 from bq_eval.core.engine.sql_render import bootstrap_statements, placeholder_values, render_sql
-from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
 from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig
 from bq_eval.runner.engine import bronze_bridge
 from bq_eval.runner.engine.loader import OfflineSqlRunner
@@ -50,7 +49,6 @@ def test_runner_registers_the_statements_deploy_renders(
     )
 
     assert registered == [stmt for _, stmt in bootstrap_statements(settings)]
-    assert registered == [stmt for _, stmt in render_bootstrap_statements(settings=settings)]
     assert registered
 
 

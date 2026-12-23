@@ -121,8 +121,12 @@ def register_capacity_export_subparser(
     cap_p.add_argument(
         "--provisioned-gsus",
         type=int,
-        default=4,
-        help="Provisioned GSU count of the reservation, split between regions (default: 4).",
+        default=None,
+        help=(
+            "Provisioned GSU count of the reservation, split between regions "
+            "(defaults to 4; in --project-id mode without explicit flags or capacity_pools rows, "
+            "stamps reservation_assumed=true)."
+        ),
     )
     cap_p.add_argument(
         "--reserved-fixed-cost-usd",
@@ -183,6 +187,7 @@ class _CapacityExportRequest:
     prefer_staged: bool
     model: str | None
     provisioned_gsus: int
+    explicit_provisioned_gsus: bool
     reserved_fixed_cost_usd: float | None
     reserved_pt_capacity_tokens: float | None
     safety_headroom: float
@@ -212,6 +217,7 @@ def _capacity_request_from_args(args: argparse.Namespace) -> _CapacityExportRequ
         if raw_project
         else None
     )
+    raw_gsus = getattr(args, "provisioned_gsus", None)
     return _CapacityExportRequest(
         corpus=str(getattr(args, "corpus", "m2-live")),
         scenario_file=getattr(args, "scenario_file", None),
@@ -219,7 +225,8 @@ def _capacity_request_from_args(args: argparse.Namespace) -> _CapacityExportRequ
         use_handoff_burst=bool(raw_handoff),
         prefer_staged=bool(getattr(args, "prefer_staged", False)),
         model=getattr(args, "model", None),
-        provisioned_gsus=int(args.provisioned_gsus),
+        provisioned_gsus=4 if raw_gsus is None else int(raw_gsus),
+        explicit_provisioned_gsus=raw_gsus is not None,
         reserved_fixed_cost_usd=_optional_float(args, "reserved_fixed_cost_usd"),
         reserved_pt_capacity_tokens=_optional_float(args, "reserved_pt_capacity_tokens"),
         safety_headroom=float(args.safety_headroom),
@@ -295,6 +302,11 @@ def _load_offline_rows(
     return loaded
 
 
+def _select_sql(columns: str, relation: str, *, suffix: str = "") -> str:
+    tail = f" {suffix}" if suffix else ""
+    return f"SELECT {columns} FROM {relation}{tail}"  # noqa: S608
+
+
 def _query_warehouse_sections(
     backend: WarehouseEvalBackend,
     settings: DeploySettings,
@@ -313,48 +325,55 @@ def _query_warehouse_sections(
     burst_where = f"WHERE {' AND '.join(burst_preds)} " if burst_preds else ""
     if use_handoff_burst:
         ho = validate_sql_identifier(settings.gold_handoff_dataset, "gold_handoff_dataset")
-        burst_rel = f"`{p}.{ho}.gold_handoff_burst_metrics_1m`"
-        burst_sql = (
-            f"SELECT source_region, {_BURST_SELECT_COLS} FROM {burst_rel} "  # noqa: S608
-            f"{burst_where}"
-            "ORDER BY source_region, minute_utc, runtime_pool_id"
+        burst_sql = _select_sql(
+            f"source_region, {_BURST_SELECT_COLS}",
+            f"`{p}.{ho}.gold_handoff_burst_metrics_1m`",
+            suffix=f"{burst_where}ORDER BY source_region, minute_utc, runtime_pool_id",
         )
-        threshold_sql = (
-            f"SELECT source_region, apphub_application_id, cost_center "  # noqa: S608
-            f"FROM `{p}.{ho}.gold_handoff_workload_thresholds` WHERE cost_center IS NOT NULL"
+        threshold_sql = _select_sql(
+            "source_region, apphub_application_id, cost_center",
+            f"`{p}.{ho}.gold_handoff_workload_thresholds`",
+            suffix="WHERE cost_center IS NOT NULL AND effective_to IS NULL",
         )
-        pools_sql = (
-            "SELECT source_region, model, committed_units, unit_rate, "  # noqa: S608
-            "reserved_capacity_tpm, effective_from, effective_to "
-            f"FROM `{p}.{ho}.gold_handoff_capacity_pools` "
-            "ORDER BY source_region, runtime_pool_id, order_id"
+        pools_sql = _select_sql(
+            "source_region, model, committed_units, unit_rate, "
+            "reserved_capacity_tpm, effective_from, effective_to",
+            f"`{p}.{ho}.gold_handoff_capacity_pools`",
+            suffix="ORDER BY source_region, runtime_pool_id, order_id",
         )
     else:
         so = validate_sql_identifier(settings.silver_open_dataset, "silver_open_dataset")
         sr = validate_sql_identifier(settings.silver_ref_dataset, "silver_ref_dataset")
-        burst_rel = f"`{p}.{so}.burst_metrics_1m`"
-        burst_sql = (
-            f"SELECT {_BURST_SELECT_COLS} FROM {burst_rel} "  # noqa: S608
-            f"{burst_where}"
-            "ORDER BY minute_utc, runtime_pool_id"
+        burst_sql = _select_sql(
+            _BURST_SELECT_COLS,
+            f"`{p}.{so}.burst_metrics_1m`",
+            suffix=f"{burst_where}ORDER BY minute_utc, runtime_pool_id",
         )
-        threshold_sql = (
-            f"SELECT apphub_application_id, cost_center FROM `{p}.{d}.workload_thresholds` "  # noqa: S608
-            "WHERE cost_center IS NOT NULL"
+        threshold_sql = _select_sql(
+            "apphub_application_id, cost_center",
+            f"`{p}.{d}.workload_thresholds`",
+            suffix="WHERE cost_center IS NOT NULL AND effective_to IS NULL",
         )
-        pools_sql = (
-            "SELECT region AS source_region, model, committed_units, unit_rate, "  # noqa: S608
-            "reserved_capacity_tpm, effective_from, effective_to "
-            f"FROM `{p}.{sr}.capacity_pools` "
-            "ORDER BY runtime_pool_id, order_id"
+        pools_sql = _select_sql(
+            "region AS source_region, model, committed_units, unit_rate, "
+            "reserved_capacity_tpm, effective_from, effective_to",
+            f"`{p}.{sr}.capacity_pools`",
+            suffix="ORDER BY runtime_pool_id, order_id",
         )
     burst = backend.run_query(burst_sql)
     gov = backend.run_query(
-        f"SELECT * FROM `{p}.{d}.v_app_risk_governance` ORDER BY source_region, apphub_application_id"  # noqa: S608
+        _select_sql(
+            "*",
+            f"`{p}.{d}.v_app_risk_governance`",
+            suffix="ORDER BY source_region, apphub_application_id",
+        )
     )
     lob = backend.run_query(
-        f"SELECT * FROM `{p}.{d}.v_lob_model_lifecycle_export` "  # noqa: S608
-        "ORDER BY source_region, business_unit, apphub_application_id, model_name"
+        _select_sql(
+            "*",
+            f"`{p}.{d}.v_lob_model_lifecycle_export`",
+            suffix="ORDER BY source_region, business_unit, apphub_application_id, model_name",
+        )
     )
     return burst, gov, lob, backend.run_query(threshold_sql), backend.run_query(pools_sql)
 
@@ -404,6 +423,13 @@ def _load_warehouse_rows(
         fixed_cost_override_usd=req.reserved_fixed_cost_usd,
         capacity_tokens_override=req.reserved_pt_capacity_tokens,
     )
+    reservation_assumed = not (
+        req.explicit_provisioned_gsus
+        or req.reserved_fixed_cost_usd is not None
+        or req.reserved_pt_capacity_tokens is not None
+        or fixed_cost_usd is not None
+        or capacity_tokens is not None
+    )
     return {
         "corpus_id": f"bigquery:{backend.project_id}.{backend.dataset_id}",
         "hourly_rows": hourly_rows,
@@ -418,6 +444,7 @@ def _load_warehouse_rows(
             "provisioned_gsus": req.provisioned_gsus,
             "reserved_pt_fixed_cost_usd": fixed_cost_usd,
             "reserved_pt_capacity_tokens": capacity_tokens,
+            "reservation_assumed": reservation_assumed,
         },
     }
 

@@ -124,7 +124,11 @@ def _build_folder_rules() -> dict[str, FolderRule]:
                 name=f"{pkg}_engine",
                 allowed_bq_eval_prefixes=_layer_prefixes(pkg, ("contract", "engine")),
                 allowed_third_party_roots=(
-                    frozenset({"sqlglot"}) if pkg == "runner" else frozenset()
+                    frozenset({"sqlglot"})
+                    if pkg == "runner"
+                    else frozenset({"google"})
+                    if pkg == "deploy"
+                    else frozenset()
                 ),
                 forbidden_stdlib_roots=(
                     _PURE_FORBIDDEN_STDLIB if is_pure else _BASE_FORBIDDEN_STDLIB

@@ -84,6 +84,17 @@ def register_judge_sql_subparser(
         help="Include traces failing Rule 0 / Step-1 checks in judge-sql (default: routine mode skips them).",
     )
     sql_p.add_argument(
+        "--gold-lookback-hours",
+        type=int,
+        default=720,
+        help="Lookback window in hours for Silver trace_payloads (default: 720).",
+    )
+    sql_p.add_argument(
+        "--failure-first-sampling",
+        action="store_true",
+        help="When an app exceeds 75%% Rule-0 pass, route 100%% of Rule-0 failures and bimodal non-tail cases ahead of canary sampling.",
+    )
+    sql_p.add_argument(
         "--explain",
         action="store_true",
         help="Print pre-flight token, cliff, and USD cost plan instead of raw SQL.",
@@ -175,6 +186,8 @@ def run_judge_sql_command(args: argparse.Namespace) -> int:
                 judge_model=args.judge_model,
                 include_rule0_failures=bool(args.include_rule0_failures),
                 judge_model_snapshot_id=args.judge_model_snapshot_id,
+                gold_lookback_hours=int(getattr(args, "gold_lookback_hours", 720)),
+                failure_first_sampling=bool(getattr(args, "failure_first_sampling", False)),
             )
         )
     else:
@@ -187,6 +200,8 @@ def run_judge_sql_command(args: argparse.Namespace) -> int:
             judge_model=args.judge_model,
             include_rule0_failures=bool(args.include_rule0_failures),
             judge_model_snapshot_id=args.judge_model_snapshot_id,
+            gold_lookback_hours=int(getattr(args, "gold_lookback_hours", 720)),
+            failure_first_sampling=bool(getattr(args, "failure_first_sampling", False)),
         )
     print(sql)
     return 0

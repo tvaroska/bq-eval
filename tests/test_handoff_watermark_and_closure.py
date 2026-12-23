@@ -12,10 +12,8 @@ import pytest
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.handoff import HANDOFF_SCHEMA_TABLES, HandoffTransferSpec
 from bq_eval.core.contract.results import BqQueryCostRow
-from bq_eval.deploy.engine.bootstrap import (
-    render_bootstrap_statements,
-    validate_bootstrap_offline,
-)
+from bq_eval.core.engine.sql_render import bootstrap_statements
+from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.handoff_transfer import render_same_location_transfer_sql
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import (
@@ -662,7 +660,7 @@ def test_rendered_same_location_sql_executes_directly_on_offline_runner() -> Non
         runner.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
         runner.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
         runner.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
-        for _, stmt in render_bootstrap_statements(
+        for _, stmt in bootstrap_statements(
             DeploySettings(
                 mode="gold",
                 project_id="test-proj",
@@ -672,7 +670,7 @@ def test_rendered_same_location_sql_executes_directly_on_offline_runner() -> Non
         ):
             runner.register_sql(stmt)
         # Create separate Hub handoff tables in `hub_handoff` inside the same runner.
-        for _, stmt in render_bootstrap_statements(
+        for _, stmt in bootstrap_statements(
             DeploySettings(
                 mode="gold-hub",
                 project_id="hub-proj",

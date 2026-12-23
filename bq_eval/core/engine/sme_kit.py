@@ -203,13 +203,19 @@ def validate_blind_dual_human_labels(
 
     for trace_id, trace_rows in sorted(by_trace.items()):
         raters = {r.rater_id.strip().lower() for r in trace_rows}
+        if len(raters) != len(trace_rows):
+            raise ValueError(
+                f"Trace {trace_id!r} contains duplicate normalized rater IDs; "
+                "distinct blind human raters are required (each rater may score a trace at most once)."
+            )
         if len(raters) < min_raters_per_case:
             raise ValueError(
                 f"Trace {trace_id!r} has only {len(raters)} distinct blind human raters "
                 f"(required >= {min_raters_per_case})."
             )
-        ordered = sorted(trace_rows, key=lambda r: r.rater_id)
-        h_h_pairs.append((ordered[0].human_ordinal_score, ordered[1].human_ordinal_score))
+        ordered = sorted(trace_rows, key=lambda r: r.rater_id.strip().lower())
+        rater_a_row, rater_b_row = ordered[0], ordered[1]
+        h_h_pairs.append((rater_a_row.human_ordinal_score, rater_b_row.human_ordinal_score))
 
         # Conservative lower-half consensus on ties keeps regulated MRM fail-closed.
         consensus_score = sorted(r.human_ordinal_score for r in ordered)[(len(ordered) - 1) // 2]
@@ -490,7 +496,13 @@ def verify_sealed_key_bytes(
 
 
 def _sql_str(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
     return f"'{escaped}'"
 
 
@@ -532,7 +544,7 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
         else (datetime.now(UTC).date() + timedelta(days=90)).isoformat()
     )
     selects: list[str] = []
-    combined_rater = f"{spec.rater_a_id}+{spec.rater_b_id}"
+    combined_rater = f"{spec.rater_a_id}:{spec.rater_b_id}"
     for tid in spec.ordered_traces:
         meta = spec.cases_map[tid]
         app_id = str(meta["apphub_application_id"])
@@ -619,12 +631,19 @@ def _collect_gate_failure_reasons(gate: AgreementGateVerdict) -> list[str]:
     reasons: list[str] = []
     if gate.paired_count < gate.required_pairs:
         reasons.append(f"paired_count {gate.paired_count} < {gate.required_pairs}")
+    if gate.n_pos < gate.required_ref_per_class:
+        reasons.append(f"n_pos {gate.n_pos} < {gate.required_ref_per_class}")
+    if gate.n_neg < gate.required_ref_per_class:
+        reasons.append(f"n_neg {gate.n_neg} < {gate.required_ref_per_class}")
     if gate.judge_vs_sme_ac2 < gate.required_ac2:
         reasons.append(f"judge_vs_sme_ac2 {gate.judge_vs_sme_ac2:.4f} < {gate.required_ac2:.2f}")
     if gate.sme_vs_sme_ac2 is None:
         reasons.append("missing dual-human SME-vs-SME agreement scores")
-    elif gate.sme_vs_sme_ac2 < gate.required_ac2:
-        reasons.append(f"sme_vs_sme_ac2 {gate.sme_vs_sme_ac2:.4f} < {gate.required_ac2:.2f}")
+    else:
+        if gate.dual_pairs < gate.required_pairs:
+            reasons.append(f"dual_pairs {gate.dual_pairs} < {gate.required_pairs}")
+        if gate.sme_vs_sme_ac2 < gate.required_ac2:
+            reasons.append(f"sme_vs_sme_ac2 {gate.sme_vs_sme_ac2:.4f} < {gate.required_ac2:.2f}")
     if gate.binary_cutpoint_agreement < 0.85:
         reasons.append(f"binary_cutpoint_agreement {gate.binary_cutpoint_agreement:.4f} < 0.85")
     return reasons

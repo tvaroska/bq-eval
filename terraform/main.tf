@@ -44,6 +44,7 @@ locals {
     local.effective_create_rtbf_kms ? ["cloudkms.googleapis.com"] : [],
     var.create_service_accounts ? ["iam.googleapis.com"] : [],
     var.enable_vpc_sc_perimeter ? ["accesscontextmanager.googleapis.com"] : [],
+    var.enable_scheduled_query_slot_reservation ? ["bigqueryreservation.googleapis.com"] : [],
   )))
 
   resolved_bucket_name = var.shared_bucket_name != "" ? var.shared_bucket_name : var.project_id
@@ -198,6 +199,8 @@ locals {
   scheduled_judge_disabled            = var.power_policy != "active" || !var.enable_scheduled_judge
   scheduled_staging_disabled          = var.power_policy != "active" || !var.enable_scheduled_gold_staging
   scheduled_handoff_transfer_disabled = var.power_policy != "active" || !var.enable_scheduled_gold_staging || var.hub_project_id == ""
+  scheduled_worm_archive_disabled     = var.power_policy != "active" || !var.enable_scheduled_worm_archive
+  trimmed_worm_prefix                 = trim(var.worm_archive_prefix, "/")
   enable_focus_billing_sync           = var.focus_billing_project_id != "" && var.focus_billing_dataset_id != "" && var.focus_billing_table_id != ""
   focus_target_project_id             = var.hub_project_id != "" ? var.hub_project_id : var.project_id
 
@@ -347,9 +350,23 @@ resource "google_kms_crypto_key" "rtbf_subject_dek_template" {
 
   name                       = "subject-dek-template"
   key_ring                   = google_kms_key_ring.rtbf_subject_keys[0].id
-  rotation_period            = "7776000s"
-  destroy_scheduled_duration = "86400s"
+  purpose                    = "ENCRYPT_DECRYPT"
+  rotation_period            = var.rtbf_dek_rotation_period
+  destroy_scheduled_duration = var.rtbf_dek_destroy_scheduled_duration
   labels                     = local.effective_labels
+}
+
+resource "google_kms_crypto_key" "rtbf_subject_deks" {
+  for_each = local.effective_create_rtbf_kms ? toset(var.rtbf_subject_ids) : toset([])
+
+  name                       = "subject-dek-${each.key}"
+  key_ring                   = google_kms_key_ring.rtbf_subject_keys[0].id
+  purpose                    = "ENCRYPT_DECRYPT"
+  rotation_period            = var.rtbf_dek_rotation_period
+  destroy_scheduled_duration = var.rtbf_dek_destroy_scheduled_duration
+  labels = merge(local.effective_labels, {
+    rtbf_subject = lower(replace(each.key, "/[^a-zA-Z0-9_-]/", "_"))
+  })
 }
 
 resource "google_bigquery_dataset" "agent_eval" {
@@ -939,4 +956,80 @@ resource "google_bigquery_data_transfer_config" "focus_billing_sync" {
       )
     SQL
   }
+}
+
+resource "google_bigquery_data_transfer_config" "worm_snapshot_archive" {
+  count = var.enable_scheduled_worm_archive ? 1 : 0
+
+  project              = var.project_id
+  display_name         = "bq-eval-worm-snapshot-archive"
+  location             = var.dataset_location
+  data_source_id       = "scheduled_query"
+  schedule             = var.worm_archive_schedule
+  disabled             = local.scheduled_worm_archive_disabled
+  service_account_name = local.effective_restricted_staging_sa_email
+
+  params = {
+    query = <<-SQL
+      EXECUTE IMMEDIATE CONCAT(
+        "EXPORT DATA OPTIONS(uri='gs://${local.resolved_worm_bucket_name}/${local.trimmed_worm_prefix}/dt=",
+        FORMAT_DATE('%Y-%m-%d', DATE_SUB(CURRENT_DATE('UTC'), INTERVAL 1 DAY)),
+        "/ts=",
+        FORMAT_TIMESTAMP('%Y%m%dT%H%M%SZ', CURRENT_TIMESTAMP()),
+        "/worm-*.json', format='JSON', overwrite=false) AS ",
+        "SELECT * FROM `${var.project_id}.${local.effective_eval_dataset_id}.v_gold_worm_snapshot_candidates` ",
+        "WHERE DATE(snapshot_time) = DATE_SUB(CURRENT_DATE('UTC'), INTERVAL 1 DAY)"
+      );
+    SQL
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.create_worm_archive_bucket || var.worm_archive_bucket_name != ""
+      error_message = "enable_scheduled_worm_archive = true requires create_worm_archive_bucket = true or an explicit worm_archive_bucket_name."
+    }
+    precondition {
+      condition     = var.deployment_profile != "regulated_prod" || local.has_restricted_staging_sa
+      error_message = "deployment_profile = \"regulated_prod\" with enable_scheduled_worm_archive = true requires a dedicated restricted staging SA."
+    }
+  }
+
+  depends_on = [google_storage_bucket.gold_worm_archive]
+}
+
+# BigQuery scheduled queries accept no max_bytes_billed option; opt-in isolated slot reservation
+# enforces a hard compute ceiling. Point scheduled_query_reservation_assignee_project_id at a
+# dedicated scheduled-query runner project when interactive BI queries run in var.project_id.
+resource "google_bigquery_reservation" "scheduled_queries" {
+  count = var.enable_scheduled_query_slot_reservation ? 1 : 0
+
+  project           = var.project_id
+  location          = var.dataset_location
+  name              = var.scheduled_query_reservation_id
+  slot_capacity     = var.scheduled_query_reservation_slots
+  edition           = var.scheduled_query_reservation_edition
+  ignore_idle_slots = true
+
+  autoscale {
+    max_slots = var.scheduled_query_reservation_autoscale_max_slots
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.scheduled_query_reservation_edition != "STANDARD" || var.scheduled_query_reservation_slots == 0
+      error_message = "BigQuery STANDARD edition reservations do not support baseline slots; set scheduled_query_reservation_slots = 0 or use ENTERPRISE / ENTERPRISE_PLUS."
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_bigquery_reservation_assignment" "scheduled_queries" {
+  count = var.enable_scheduled_query_slot_reservation ? 1 : 0
+
+  project     = var.project_id
+  location    = var.dataset_location
+  reservation = google_bigquery_reservation.scheduled_queries[0].id
+  assignee    = "projects/${var.scheduled_query_reservation_assignee_project_id != "" ? var.scheduled_query_reservation_assignee_project_id : var.project_id}"
+  job_type    = "QUERY"
 }

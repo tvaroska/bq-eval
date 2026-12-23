@@ -41,6 +41,7 @@ locals {
     silver_ref        = var.silver_ref_dataset_id
     silver_restricted = var.silver_restricted_dataset_id
     silver_internal   = var.silver_internal_dataset_id
+    eval              = local.effective_eval_dataset_id
   }
   restricted_staging_editor_datasets = {
     eval_internal = local.effective_eval_internal_dataset_id
@@ -161,6 +162,17 @@ resource "google_project_iam_member" "handoff_transfer_hub_job_user" {
   member  = "serviceAccount:${local.effective_handoff_transfer_sa_email}"
 }
 
+# Create-only GCS WORM grant: archiver can write immutable objects but never delete or overwrite.
+resource "google_storage_bucket_iam_member" "worm_archiver_creator" {
+  count = var.manage_dataset_iam && var.enable_scheduled_worm_archive && local.has_restricted_staging_sa ? 1 : 0
+
+  bucket = local.resolved_worm_bucket_name
+  role   = "roles/storage.objectCreator"
+  member = "serviceAccount:${local.effective_restricted_staging_sa_email}"
+
+  depends_on = [google_storage_bucket.gold_worm_archive]
+}
+
 # ---------------------------------------------------------------------------
 # 3. Additive Least-Privilege BigQuery Dataset IAM (Split-SA Isolation)
 # ---------------------------------------------------------------------------
@@ -198,7 +210,10 @@ resource "google_bigquery_dataset_iam_member" "restricted_staging_viewer" {
   role       = "roles/bigquery.dataViewer"
   member     = "serviceAccount:${local.effective_restricted_staging_sa_email}"
 
-  depends_on = [google_bigquery_dataset.silver]
+  depends_on = [
+    google_bigquery_dataset.silver,
+    google_bigquery_dataset.agent_eval,
+  ]
 }
 
 resource "google_bigquery_dataset_iam_member" "restricted_staging_editor" {

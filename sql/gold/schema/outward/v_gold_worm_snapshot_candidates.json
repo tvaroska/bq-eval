@@ -1,7 +1,7 @@
 [
   {"name": "source_region", "type": "STRING", "mode": "REQUIRED", "description": "Originating deployment region identifier stamped onto immutable WORM candidates."},
   {"name": "snapshot_id", "type": "STRING", "mode": "REQUIRED", "description": "Deterministic WORM audit snapshot identifier prefixed with worm:trace_id; the downstream WORM archiver adds sor_signature_ref, subject_dek_key_ref, and gcs_worm_uri when sealing to GCS Retention-Lock."},
-  {"name": "snapshot_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when the WORM candidate snapshot row was produced."},
+  {"name": "snapshot_time", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Deterministic UTC timestamp of the audited verdict or settled turn end time for incremental daily WORM archival."},
   {"name": "trace_id", "type": "STRING", "mode": "REQUIRED", "description": "Evaluated W3C trace identifier for the audited turn."},
   {"name": "outcome_id", "type": "STRING", "mode": "NULLABLE", "description": "Associated business outcome identifier if emitted."},
   {"name": "silver_sql_version", "type": "STRING", "mode": "REQUIRED", "description": "Deployed bq-eval package version rendered from the single placeholder table."},

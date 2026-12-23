@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlparse
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from bq_eval.demo.contract.results import ShowcaseRunArtifacts
     from bq_eval.demo.pipeline import CorpusChoice
 
@@ -105,10 +107,31 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
             )
         return cast("CorpusChoice", requested)
 
+    def _serve_corpus_route(
+        self,
+        query_string: str,
+        *,
+        content_type: str,
+        render_fn: Callable[[_WorkbenchHTTPServer, CorpusChoice], str],
+    ) -> None:
+        srv = cast(_WorkbenchHTTPServer, self.server)
+        try:
+            corpus = self._resolve_corpus(query_string)
+            body = render_fn(srv, corpus)
+        except ValueError as exc:
+            err_body = json.dumps({"error": str(exc)}).encode("utf-8")
+            self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", err_body)
+            return
+        except OSError:
+            err_body = json.dumps({"error": "Internal server error."}).encode("utf-8")
+            self._send_bytes(
+                HTTPStatus.INTERNAL_SERVER_ERROR, "application/json; charset=utf-8", err_body
+            )
+            return
+        self._send_bytes(HTTPStatus.OK, content_type, body.encode("utf-8"))
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
-        srv = cast(_WorkbenchHTTPServer, self.server)
-
         if parsed.path == "/healthz":
             payload = json.dumps({"status": "ok", "service": "bq-eval-workbench"}).encode("utf-8")
             self._send_bytes(HTTPStatus.OK, "application/json; charset=utf-8", payload)
@@ -117,40 +140,22 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
         if parsed.path in {"/", "/index.html"}:
             from bq_eval.demo.render.renderer import render_html_scorecard
 
-            try:
-                corpus = self._resolve_corpus(parsed.query)
-                artifacts = srv.get_artifacts(corpus)
-                html_doc = render_html_scorecard(artifacts, live_api=(srv.scenario_file is None))
-            except (ValueError, OSError) as exc:
-                err_body = json.dumps({"error": str(exc)}).encode("utf-8")
-                self._send_bytes(
-                    HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", err_body
-                )
-                return
-            self._send_bytes(
-                HTTPStatus.OK,
-                "text/html; charset=utf-8",
-                html_doc.encode("utf-8"),
+            self._serve_corpus_route(
+                parsed.query,
+                content_type="text/html; charset=utf-8",
+                render_fn=lambda srv, c: render_html_scorecard(
+                    srv.get_artifacts(c), live_api=(srv.scenario_file is None)
+                ),
             )
             return
 
         if parsed.path == "/api/v1/demo":
             from bq_eval.demo.pipeline import format_demo_json
 
-            try:
-                corpus = self._resolve_corpus(parsed.query)
-                artifacts = srv.get_artifacts(corpus)
-                json_doc = format_demo_json(artifacts)
-            except (ValueError, OSError) as exc:
-                err_body = json.dumps({"error": str(exc)}).encode("utf-8")
-                self._send_bytes(
-                    HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", err_body
-                )
-                return
-            self._send_bytes(
-                HTTPStatus.OK,
-                "application/json; charset=utf-8",
-                json_doc.encode("utf-8"),
+            self._serve_corpus_route(
+                parsed.query,
+                content_type="application/json; charset=utf-8",
+                render_fn=lambda srv, c: format_demo_json(srv.get_artifacts(c)),
             )
             return
 

@@ -19,10 +19,8 @@ from bq_eval.cli.app import main as cli_main
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix
-from bq_eval.deploy.engine.bootstrap import (
-    substitute_sql_parameters,
-    validate_bootstrap_offline,
-)
+from bq_eval.core.engine.sql_render import render_sql
+from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.bq_client import (
     DEFAULT_MAX_BYTES_BILLED,
     CliProcessHooks,
@@ -173,7 +171,7 @@ def test_bootstrap_offline_schema_all_modes_and_cli(
     assert DeploySettings(payload_prefix="/bq-eval").normalized_payload_prefix == "bq-eval/"
     assert DeploySettings(payload_prefix="").normalized_payload_prefix == ""
     with pytest.raises(ValueError, match="Invalid"):
-        substitute_sql_parameters("SELECT 1", DeploySettings(project_id="bad; DROP TABLE x"))
+        render_sql("SELECT 1", DeploySettings(project_id="bad; DROP TABLE x"))
     with pytest.raises(ValueError, match="Invalid payload_prefix"):
         DeploySettings(payload_prefix="../escape")
 

@@ -15,8 +15,7 @@ from typing import Any
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
-from bq_eval.core.engine.sql_render import render_sql
-from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
+from bq_eval.core.engine.sql_render import bootstrap_statements, render_sql
 from bq_eval.runner.contract.spec import OFFLINE_DEPLOY_SETTINGS, RunnerConfig, RunnerQueryResult
 from bq_eval.runner.engine.bronze_bridge import (
     BRONZE_LOG_EXTRA_COLS,
@@ -76,7 +75,7 @@ def open_regional_runner(
             sqlite_name = template._resolve_sqlite_table_name(bronze_table)
             if sqlite_name in template._table_columns:
                 template._ddl_table_columns[sqlite_name] = template._table_columns[sqlite_name]
-        for _, stmt in render_bootstrap_statements(
+        for _, stmt in bootstrap_statements(
             DeploySettings(
                 mode="gold",
                 project_id="test-proj",
@@ -105,9 +104,7 @@ def open_isolated_gold_hub_runner() -> OfflineSqlRunner:
     key = ("gold-hub",)
     if key not in _booted:
         template = OfflineSqlRunner(config)
-        for _, stmt in render_bootstrap_statements(
-            DeploySettings(mode="gold-hub", project_id="hub-proj")
-        ):
+        for _, stmt in bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-proj")):
             template.register_sql(stmt)
         template.clear_temp_stages()
         _booted[key] = template
@@ -660,11 +657,13 @@ def extract_selected_candidates_query(  # noqa: PLR0913
     inner = rendered_sql.split(start_marker, maxsplit=1)[1].split(end_marker, maxsplit=1)[0]
     return (
         inner.replace("p_rubric_id", f"'{rubric_id}'")
+        .replace("v_rubric_model", "'gemini-3.8-flash'")
         .replace("v_quota_date_utc", f"DATE '{quota_date_utc}'")
         .replace("v_now_utc", f"TIMESTAMP '{now_utc}'")
         .replace("v_lookback_hours", str(lookback_hours))
         .replace("v_call_headroom_tokens", str(headroom_tokens))
         .replace("v_eval_run_id", "'sched_test_run'")
+        .replace("COALESCE(p_canary_sample_pct, 5)", str(canary_pct))
         .replace("COALESCE(p_canary_sample_pct, 10)", str(canary_pct))
         .replace(
             "SELECT * EXCEPT (app_cumulative_tokens, global_cumulative_tokens, "

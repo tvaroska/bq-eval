@@ -13,8 +13,8 @@ from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import FinOpsTrafficType, GenAISpanKind, OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
 from bq_eval.core.engine.cost import compute_span_cost_usd
+from bq_eval.core.engine.sql_render import bootstrap_statements
 from bq_eval.demo.capacity_offline import load_corpus_bundle as _load_corpus_bundle
-from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import (
     BRONZE_LOG_EXTRA_COLS,
@@ -63,7 +63,7 @@ def _get_720h_template() -> OfflineSqlRunner:
     tmpl.load_rows("obs_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
     tmpl.load_rows("platform_logs._AllLogs", (), extra_columns=BRONZE_LOG_EXTRA_COLS)
     tmpl.load_rows("silver_restricted.shape3_payloads", (), extra_columns=SHAPE3_EXTRA_COLS)
-    for _, stmt in render_bootstrap_statements(
+    for _, stmt in bootstrap_statements(
         DeploySettings(
             mode="gold",
             project_id="showcase-project",

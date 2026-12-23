@@ -729,3 +729,111 @@ variable "focus_billing_lookback_days" {
     error_message = "focus_billing_lookback_days must be an integer between 1 and 366."
   }
 }
+
+variable "enable_scheduled_worm_archive" {
+  description = "Opt-in scheduled BigQuery EXPORT DATA job sealing v_gold_worm_snapshot_candidates into the GCS Retention-Lock WORM bucket with overwrite = false."
+  type        = bool
+  default     = false
+}
+
+variable "worm_archive_schedule" {
+  description = "BigQuery Data Transfer schedule expression for sealing Gold WORM snapshots into GCS."
+  type        = string
+  default     = "every 24 hours"
+}
+
+variable "worm_archive_prefix" {
+  description = "Object prefix inside the Gold WORM GCS bucket for exported WORM audit snapshots."
+  type        = string
+  default     = "worm_snapshots/"
+  validation {
+    condition     = trim(var.worm_archive_prefix, "/") != "" && !strcontains(var.worm_archive_prefix, "..")
+    error_message = "worm_archive_prefix must be non-empty and free of '..'."
+  }
+}
+
+variable "rtbf_subject_ids" {
+  description = "Optional subject identifiers provisioned with dedicated Cloud KMS DEKs for per-subject RTBF crypto-shredding when RTBF KMS keyring is enabled."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for s in var.rtbf_subject_ids : can(regex("^[a-zA-Z0-9_-]{2,48}$", s))])
+    error_message = "Every rtbf_subject_ids entry must be 2-48 alphanumeric, underscore, or hyphen characters."
+  }
+}
+
+variable "rtbf_dek_rotation_period" {
+  description = "Cloud KMS rotation period for RTBF subject DEKs (default 90 days = 7776000s)."
+  type        = string
+  default     = "7776000s"
+  validation {
+    condition     = can(regex("^[0-9]+s$", var.rtbf_dek_rotation_period))
+    error_message = "rtbf_dek_rotation_period must be a positive duration in seconds (e.g. '7776000s')."
+  }
+}
+
+variable "rtbf_dek_destroy_scheduled_duration" {
+  description = "Cloud KMS destroy_scheduled_duration for RTBF crypto-shredding (minimum 86400s / 24h)."
+  type        = string
+  default     = "86400s"
+  validation {
+    condition     = can(regex("^[0-9]+s$", var.rtbf_dek_destroy_scheduled_duration))
+    error_message = "rtbf_dek_destroy_scheduled_duration must be a duration in seconds (e.g. '86400s')."
+  }
+}
+
+variable "enable_scheduled_query_slot_reservation" {
+  description = "Opt-in isolated BigQuery slot reservation capping compute spend for scheduled queries (scheduled queries accept no max_bytes_billed option)."
+  type        = bool
+  default     = false
+}
+
+variable "scheduled_query_reservation_id" {
+  description = "BigQuery reservation identifier for isolated scheduled query execution."
+  type        = string
+  default     = "bq-eval-scheduled-queries"
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{2,62}$", var.scheduled_query_reservation_id))
+    error_message = "scheduled_query_reservation_id must start with a lowercase letter and be 3-63 lowercase alphanumeric or hyphen chars."
+  }
+}
+
+variable "scheduled_query_reservation_slots" {
+  description = "Baseline slot capacity for the isolated scheduled query reservation (must be 0 for STANDARD edition; pure autoscale by default)."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.scheduled_query_reservation_slots >= 0 && floor(var.scheduled_query_reservation_slots) == var.scheduled_query_reservation_slots
+    error_message = "scheduled_query_reservation_slots must be a non-negative integer."
+  }
+}
+
+variable "scheduled_query_reservation_autoscale_max_slots" {
+  description = "Hard upper bound on autoscale slots for the isolated scheduled query reservation (multiple of 50)."
+  type        = number
+  default     = 100
+  validation {
+    condition     = var.scheduled_query_reservation_autoscale_max_slots >= 50 && floor(var.scheduled_query_reservation_autoscale_max_slots) == var.scheduled_query_reservation_autoscale_max_slots && (var.scheduled_query_reservation_autoscale_max_slots % 50) == 0
+    error_message = "scheduled_query_reservation_autoscale_max_slots must be a positive multiple of 50."
+  }
+}
+
+variable "scheduled_query_reservation_edition" {
+  description = "BigQuery reservation edition for scheduled query isolation (STANDARD requires scheduled_query_reservation_slots = 0; ENTERPRISE or ENTERPRISE_PLUS allow baseline slots)."
+  type        = string
+  default     = "STANDARD"
+  validation {
+    condition     = contains(["STANDARD", "ENTERPRISE", "ENTERPRISE_PLUS"], var.scheduled_query_reservation_edition)
+    error_message = "scheduled_query_reservation_edition must be STANDARD, ENTERPRISE, or ENTERPRISE_PLUS."
+  }
+}
+
+variable "scheduled_query_reservation_assignee_project_id" {
+  description = "Optional dedicated runner GCP project ID assigned to the scheduled query reservation (job_type = QUERY) so interactive BI queries in project_id are not capped; defaults to project_id when empty."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.scheduled_query_reservation_assignee_project_id == "" || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.scheduled_query_reservation_assignee_project_id))
+    error_message = "scheduled_query_reservation_assignee_project_id must be empty or a valid GCP project ID."
+  }
+}

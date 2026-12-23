@@ -136,12 +136,12 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     boot_p.add_argument(
         "--traces-dataset-id",
         default="obs_traces",
-        help="Linked Cloud Trace dataset ID (default: obs_traces).",
+        help="Linked Cloud Trace dataset ID or BigLake `catalog.namespace` path (default: obs_traces).",
     )
     boot_p.add_argument(
         "--platform-traces-dataset-id",
         default="silver_internal",
-        help="Platform gateway trace dataset ID (default: silver_internal single-project stub).",
+        help="Platform gateway trace dataset ID or BigLake `catalog.namespace` path (default: silver_internal single-project stub).",
     )
     boot_p.add_argument(
         "--platform-traces-table-id",
@@ -151,12 +151,12 @@ def register_bootstrap_subparser(sub: argparse._SubParsersAction[argparse.Argume
     boot_p.add_argument(
         "--logs-dataset-id",
         default="obs_logs",
-        help="Linked Cloud Logging dataset ID (default: obs_logs).",
+        help="Linked Cloud Logging dataset ID or BigLake `catalog.namespace` path (default: obs_logs).",
     )
     boot_p.add_argument(
         "--platform-logs-dataset-id",
         default="silver_internal",
-        help="Platform gateway log dataset ID (default: silver_internal single-project stub).",
+        help="Platform gateway log dataset ID or BigLake `catalog.namespace` path (default: silver_internal single-project stub).",
     )
     boot_p.add_argument(
         "--platform-logs-table-id",

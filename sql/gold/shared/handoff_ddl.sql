@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_o
   tool_call_status STRING,
   status_code STRING,
   span_call_ok BOOL,
+  guardrail_blocked BOOL,
   finops_traffic_type STRING,
   serving_traffic_type STRING,
   request_type_header STRING,
@@ -254,12 +255,14 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_o
   source_mode STRING,
   skill_id STRING,
   skill_version STRING,
+  skill_sha256 STRING,
   session_id STRING,
   turn_index INT64,
   start_time TIMESTAMP NOT NULL,
   end_time TIMESTAMP,
   receive_time TIMESTAMP,
   latency_ms FLOAT64,
+  ttft_ms FLOAT64,
   ingestion_lag_ms INT64,
   input_tokens INT64,
   cached_input_tokens INT64,
@@ -511,6 +514,8 @@ CREATE TABLE IF NOT EXISTS `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_w
   spillover_tier STRING,
   pt_commitment_months INT64,
   updated_at TIMESTAMP NOT NULL,
+  effective_from TIMESTAMP,
+  effective_to TIMESTAMP,
   staged_at TIMESTAMP NOT NULL
 )
 CLUSTER BY source_region, apphub_application_id

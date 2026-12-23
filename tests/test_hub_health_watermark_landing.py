@@ -18,10 +18,8 @@ from bq_eval.core.contract.handoff import (
     HandoffTransferSpec,
 )
 from bq_eval.core.contract.sql_manifest import BootstrapMode
-from bq_eval.deploy.engine.bootstrap import (
-    render_bootstrap_statements,
-    validate_bootstrap_offline,
-)
+from bq_eval.core.engine.sql_render import bootstrap_statements
+from bq_eval.deploy.engine.bootstrap import validate_bootstrap_offline
 from bq_eval.deploy.engine.handoff_transfer import (
     render_gcs_bridge_transfer_sql,
     render_same_location_transfer_sql,
@@ -331,7 +329,7 @@ def _boot_health_hub(
         handoff_staleness_minutes=staleness_minutes,
         hub_expected_regions=expected_regions,
     )
-    for _, stmt in render_bootstrap_statements(settings=settings):
+    for _, stmt in bootstrap_statements(settings):
         runner.register_sql(stmt)
     return runner
 
@@ -592,7 +590,7 @@ def test_event_landing_settings_render_across_modes_auth_cli_and_terraform() -> 
                 assert refs and set(refs) == {f"demo-proj.{ds}.{tbl}"}, (mode, tbl, refs)
 
     # Defaults follow silver_internal_dataset automatically.
-    custom_int = render_bootstrap_statements(
+    custom_int = bootstrap_statements(
         DeploySettings(mode="silver", project_id="demo-proj", silver_internal_dataset="custom_int")
     )
     custom_int_sql = "\n".join(stmt for _, stmt in custom_int)
@@ -737,10 +735,10 @@ def test_offline_runner_executes_silver_with_three_separate_event_landing_datase
         assert int(str(aux[0]["cnt"])) >= 1
 
     # Sanity check: SQL_DIR default Silver rendering matches explicit silver_internal byte-for-byte.
-    default_silver = render_bootstrap_statements(
-        DeploySettings(mode="silver", project_id="demo-proj"), sql_dir=SQL_DIR
+    default_silver = bootstrap_statements(
+        DeploySettings(mode="silver", project_id="demo-proj"), SQL_DIR
     )
-    explicit_silver = render_bootstrap_statements(
+    explicit_silver = bootstrap_statements(
         DeploySettings(
             mode="silver",
             project_id="demo-proj",

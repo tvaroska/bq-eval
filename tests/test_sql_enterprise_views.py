@@ -564,7 +564,8 @@ def test_summary_all_rubrics() -> None:
             "WHERE apphub_application_id = 'two-rubric-app'"
         ).rows
 
-    expected_bq_judge = 10 * (0.21 + 0.42)
+    # 1M / 2M judge input tokens exceed 200K long-context threshold (`SQL-017`): 2026-11 Flash $0.30/$2.25 per 1M.
+    expected_bq_judge = 10 * (0.525 + 1.05)
     assert set(bq_rows) == {"groundedness_4pt_v1", "completeness_4pt_v1"}
     for rub_row in bq_rows.values():
         assert float(str(rub_row["autorater_judge_usd"])) == pytest.approx(

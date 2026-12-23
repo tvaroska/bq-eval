@@ -19,8 +19,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import time
 import urllib.error
@@ -519,18 +517,9 @@ def build_judge_prompt_text(rubric_prompt: str, row: Mapping[str, Any]) -> str:
 
 
 def _gcloud_access_token() -> str:
-    gcloud_bin = shutil.which("gcloud")
-    if gcloud_bin is None:
-        raise OSError("`gcloud` CLI not found on PATH.")
-    proc = subprocess.run(  # noqa: S603
-        [gcloud_bin, "auth", "print-access-token"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-        raise OSError(f"Failed to obtain gcloud access token: {proc.stderr.strip()}")
-    return proc.stdout.strip()
+    from bq_eval.deploy.engine.bq_client import obtain_gcp_access_token
+
+    return obtain_gcp_access_token(timeout_s=15.0)
 
 
 def _score_single_vertex(

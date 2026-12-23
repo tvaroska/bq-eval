@@ -415,6 +415,14 @@ SQL_MANIFEST: tuple[SqlManifestEntry, ...] = (
         variant_kind="calibrated_summary",
     ),
     SqlManifestEntry(
+        path="gold/hub/finops_cost.sql",
+        layer="gold",
+        side="hub",
+        stage="gold_summary_and_finops",
+        modes=("gold-hub", "gold"),
+        open_only=True,
+    ),
+    SqlManifestEntry(
         path="gold/hub/finops_monitoring.sql",
         layer="gold",
         side="hub",

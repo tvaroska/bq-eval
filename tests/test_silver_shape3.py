@@ -255,6 +255,8 @@ def test_regulated_write_error_surfaces(tmp_path: Path) -> None:
     seen_errors: list[tuple[str, str]] = []
 
     class _FlakyWriter:
+        supports_parquet: bool = False
+
         def __init__(self, fail_times: int) -> None:
             self.fail_times = fail_times
             self.calls = 0

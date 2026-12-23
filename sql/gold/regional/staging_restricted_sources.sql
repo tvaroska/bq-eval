@@ -150,24 +150,132 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_st
   WITH win_links AS (
     SELECT primary_outcome_id, linked_outcome_id
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(links_from_time, links_to_time)
+  ),
+  ids AS (
+    SELECT DISTINCT outcome_id FROM (
+      SELECT COALESCE(wl.linked_outcome_id, w.outcome_id) AS outcome_id
+      FROM `agent_eval.gold_trace_waterfall`(from_time, to_time) AS w
+      LEFT JOIN win_links AS wl ON w.outcome_id = wl.primary_outcome_id
+      WHERE w.outcome_id IS NOT NULL
+      UNION ALL
+      SELECT COALESCE(wl.linked_outcome_id, e.outcome_id) AS outcome_id
+      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(from_time, to_time) AS e
+      LEFT JOIN win_links AS wl ON e.outcome_id = wl.primary_outcome_id
+      WHERE e.outcome_id IS NOT NULL
+      UNION ALL
+      SELECT linked_outcome_id AS outcome_id
+      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(from_time, to_time)
+      UNION ALL
+      SELECT primary_outcome_id AS outcome_id
+      FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(from_time, to_time)
+    )
   )
-  SELECT DISTINCT outcome_id FROM (
-    SELECT COALESCE(wl.linked_outcome_id, w.outcome_id) AS outcome_id
-    FROM `agent_eval.gold_trace_waterfall`(from_time, to_time) AS w
-    LEFT JOIN win_links AS wl ON w.outcome_id = wl.primary_outcome_id
-    WHERE w.outcome_id IS NOT NULL
-    UNION ALL
-    SELECT COALESCE(wl.linked_outcome_id, e.outcome_id) AS outcome_id
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.events_open`(from_time, to_time) AS e
-    LEFT JOIN win_links AS wl ON e.outcome_id = wl.primary_outcome_id
-    WHERE e.outcome_id IS NOT NULL
-    UNION ALL
-    SELECT linked_outcome_id AS outcome_id
-    FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(from_time, to_time)
-    UNION ALL
-    SELECT primary_outcome_id AS outcome_id
+  SELECT
+    outcome_id,
+    IF(REGEXP_CONTAINS(outcome_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(outcome_id) > 64, TO_HEX(SHA256(outcome_id)), outcome_id) AS handoff_outcome_id
+  FROM ids
+);
+
+-- Historical staged traces paused past `READ_MARGIN_MINUTES` whose full trace must be re-evaluated on resume.
+CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_resumed_candidates`(
+  from_time TIMESTAMP,
+  scan_from_time TIMESTAMP
+) AS (
+  SELECT trace_id, MIN(trace_start_time) AS trace_start_time
+  FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
+  WHERE trace_start_time < TIMESTAMP_SUB(scan_from_time, INTERVAL ${READ_MARGIN_MINUTES} MINUTE)
+    AND trace_start_time >= TIMESTAMP_SUB(from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+  GROUP BY trace_id
+);
+
+-- Historical staged traces carrying a payload within `GOLD_LOOKBACK_HOURS` for prior-turn matching (`SQL-019`).
+CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_prior_turn_payloads`(
+  from_time TIMESTAMP,
+  to_time TIMESTAMP
+) AS (
+  SELECT
+    trace_id,
+    apphub_application_id,
+    COALESCE(business_unit, '') AS bu_key,
+    COALESCE(tenant_id, '') AS tenant_key,
+    conversation_id,
+    trace_start_time
+  FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staged_trace_eval`
+  WHERE has_trace_payload IS TRUE
+    AND trace_start_time >= TIMESTAMP_SUB(from_time, INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR)
+    AND trace_start_time < to_time
+);
+
+-- Restricted event-level tenant attributions mapped through active `outcome_links`.
+CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_outcome_event_tenants`(
+  from_time TIMESTAMP,
+  to_time TIMESTAMP
+) AS (
+  WITH lb_links AS (
+    SELECT primary_outcome_id, linked_outcome_id
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(from_time, to_time)
   )
+  SELECT
+    COALESCE(ll.linked_outcome_id, e.outcome_id) AS outcome_id,
+    CAST(NULL AS STRING) AS bu,
+    e.tenant_id
+  FROM `${PROJECT_ID}.${SILVER_RESTRICTED_DATASET}.events`(from_time, to_time) AS e
+  LEFT JOIN lb_links AS ll ON e.outcome_id = ll.primary_outcome_id
+  WHERE e.outcome_id IS NOT NULL
+);
+
+-- Open Silver outcome business units for completeness scope checks.
+CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_open_outcome_bus`(
+  from_time TIMESTAMP,
+  to_time TIMESTAMP
+) AS (
+  SELECT outcome_id, business_unit
+  FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcomes_open`(from_time, to_time)
+);
+
+-- Latest open-staging sanitization count recorded for `[p_from_time, p_to_time)` (`SQL-019`).
+CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_open_sanitization_count`(
+  p_from_time TIMESTAMP,
+  p_to_time TIMESTAMP
+) AS (
+  SELECT COALESCE(
+    (
+      SELECT sanitized_value_count
+      FROM `agent_eval.gold_open_staging_sanitization`
+      WHERE window_from_time = p_from_time AND window_to_time = p_to_time
+      ORDER BY staged_at DESC
+      LIMIT 1
+    ),
+    0
+  ) AS open_sanitized_cnt
+);
+
+-- Joins rule-gate trace evaluation with restricted `(business_unit, tenant_id)` and computes hand-off digests once (`SQL-019`).
+CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_trace_eval_with_units`(
+  from_time TIMESTAMP,
+  to_time TIMESTAMP
+) AS (
+  SELECT
+    te.trace_id, te.apphub_application_id, tt.raw_business_unit AS business_unit, tt.tenant_id,
+    te.effective_risk_tier, te.risk_tier, te.outcome_id, te.outcome_owner, te.conversation_id,
+    te.previous_interaction_id AS te_previous_interaction_id,
+    te.trace_start_time, te.trace_end_time, te.trace_latency_ms, te.span_count, te.model_call_count,
+    te.tool_call_count, te.repeated_tool_call_count, te.tool_error_count, te.http_429_count, te.content_missing_call_count,
+    te.platform_guardrail_blocks, te.rule0_pass, te.is_loop_or_error_tail, te.is_healthy_slow_tail,
+    te.primary_traffic_type, te.weighted_burndown_tokens, te.production_inference_usd,
+    te.conflict_escalation_usd, te.agent_gym_eval_usd, te.span_autorater_judge_usd, te.optimize_usd,
+    te.unclassified_usd, te.unpriced_spans, te.trace_span_cost_usd, te.sampling_mode,
+    te.sampling_probability, te.scaled_trace_weight, te.cache_hit_ratio, te.context_layer_sha256,
+    IF(REGEXP_CONTAINS(te.trace_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(te.trace_id) > 64, TO_HEX(SHA256(te.trace_id)), te.trace_id) AS handoff_trace_id,
+    IF(REGEXP_CONTAINS(te.apphub_application_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(te.apphub_application_id) > 64, TO_HEX(SHA256(te.apphub_application_id)), te.apphub_application_id) AS handoff_apphub_application_id,
+    IF(REGEXP_CONTAINS(te.outcome_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(te.outcome_id) > 64, TO_HEX(SHA256(te.outcome_id)), te.outcome_id) AS handoff_outcome_id,
+    IF(REGEXP_CONTAINS(te.outcome_owner, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(te.outcome_owner) > 64, TO_HEX(SHA256(te.outcome_owner)), te.outcome_owner) AS handoff_outcome_owner,
+    IF(REGEXP_CONTAINS(te.conversation_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(te.conversation_id) > 64, TO_HEX(SHA256(te.conversation_id)), te.conversation_id) AS handoff_conversation_id,
+    IF(REGEXP_CONTAINS(te.primary_traffic_type, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(te.primary_traffic_type) > 64, NULL, te.primary_traffic_type) AS handoff_primary_traffic_type,
+    IF(REGEXP_CONTAINS(te.context_layer_sha256, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(te.context_layer_sha256) > 64, TO_HEX(SHA256(te.context_layer_sha256)), te.context_layer_sha256) AS handoff_context_layer_sha256
+  FROM `agent_eval.gold_trace_sql_evaluation`(from_time, to_time) AS te
+  INNER JOIN `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.gold_staging_restricted_trace_units`(from_time, to_time) AS tt
+    ON te.trace_id = tt.trace_id
 );
 
 CREATE OR REPLACE VIEW `agent_eval.v_staged_trace_eval` AS

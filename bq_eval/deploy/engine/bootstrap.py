@@ -12,8 +12,9 @@ from pathlib import Path
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.sql_manifest import manifest_paths_for_mode
 from bq_eval.core.engine.resources import resolve_packaged_data
-from bq_eval.core.engine.sql_render import bootstrap_statements, render_sql
+from bq_eval.core.engine.sql_render import bootstrap_statements
 from bq_eval.core.engine.sql_text import (
+    extract_execute_immediate_bodies,
     skip_sql_token_or_comment,
     strip_leading_sql_comments,
     tokenize_sql,
@@ -87,23 +88,6 @@ def should_skip_dry_run_statement(statement: str) -> bool:
     return any(upper.startswith(prefix) for prefix in SKIP_DRY_RUN_PREFIXES)
 
 
-def substitute_sql_parameters(
-    sql: str,
-    settings: DeploySettings,
-) -> str:
-    """Render parameterized Silver + Gold BigQuery SQL using a validated `DeploySettings`."""
-    return render_sql(sql, settings)
-
-
-def render_bootstrap_statements(
-    settings: DeploySettings,
-    *,
-    sql_dir: Path | None = None,
-) -> list[tuple[str, str]]:
-    """Build ordered `(label, sql_statement)` list for `silver`, `regional-eval`, `gold-hub`, or `gold`."""
-    return bootstrap_statements(settings, sql_dir)
-
-
 def _has_balanced_delimiters(stmt: str) -> bool:
     paren_depth = 0
     i, n = 0, len(stmt)
@@ -140,6 +124,126 @@ def _allowed_four_part_lakehouse_refs(settings: DeploySettings) -> frozenset[str
     return frozenset(allowed)
 
 
+_TABLE_POS_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "FROM",
+        "JOIN",
+        "INTO",
+        "TABLE",
+        "VIEW",
+        "SCHEMA",
+        "PROCEDURE",
+        "FUNCTION",
+        "MODEL",
+        "UPDATE",
+        "DELETE",
+        "TRUNCATE",
+        "DROP",
+        "ALTER",
+        "MERGE",
+        "USING",
+        "CALL",
+    }
+)
+_TABLE_MODIFIER_KEYWORDS: frozenset[str] = frozenset(
+    {"IF", "NOT", "EXISTS", "OR", "REPLACE", "TEMP", "TEMPORARY", "EXTERNAL"}
+)
+
+
+def _prev_significant_keyword(tokens: Sequence[tuple[str, str]], start: int) -> str:
+    pos = start - 1
+    while (
+        pos >= 0 and tokens[pos][0] == "word" and tokens[pos][1].upper() in _TABLE_MODIFIER_KEYWORDS
+    ):
+        pos -= 1
+    if pos >= 0 and tokens[pos][0] == "word":
+        return tokens[pos][1].upper()
+    return ""
+
+
+def _read_dotted_ident_chain(
+    tokens: Sequence[tuple[str, str]],
+    start: int,
+    *,
+    allow_unquoted_hyphen: bool,
+) -> tuple[list[tuple[str, str]], int]:
+    """Read adjacent backticked/unquoted identifier segments joined by `.`."""
+    n = len(tokens)
+    segments: list[tuple[str, str]] = []
+    idx = start
+    while idx < n:
+        kind, val = tokens[idx]
+        if kind == "bt":
+            segments.append((kind, val))
+            idx += 1
+        elif kind == "word":
+            word_val = val
+            idx += 1
+            if allow_unquoted_hyphen and not segments:
+                while (
+                    idx + 1 < n
+                    and tokens[idx] == ("other", "-")
+                    and tokens[idx + 1][0] in {"word", "other"}
+                    and (tokens[idx + 1][0] == "word" or tokens[idx + 1][1].isalnum())
+                ):
+                    word_val += "-" + tokens[idx + 1][1]
+                    idx += 2
+                    while idx < n and tokens[idx][0] == "other" and tokens[idx][1].isalnum():
+                        word_val += tokens[idx][1]
+                        idx += 1
+            segments.append(("word", word_val))
+        else:
+            break
+        if idx + 1 < n and tokens[idx] == ("punct", ".") and tokens[idx + 1][0] in {"word", "bt"}:
+            idx += 1
+            continue
+        break
+    return segments, idx
+
+
+def _extract_valid_ident_parts(
+    label: str,
+    segments: Sequence[tuple[str, str]],
+) -> tuple[list[str], list[str]]:
+    parts: list[str] = []
+    errs: list[str] = []
+    for seg_kind, seg_val in segments:
+        if seg_kind != "bt":
+            parts.append(seg_val)
+            continue
+        inner = seg_val[1:-1]
+        if not inner or any(ch.isspace() for ch in inner):
+            errs.append(f"{label}: malformed or whitespace-bearing identifier ({seg_val!r})")
+            return [], errs
+        seg_parts = inner.split(".")
+        if any(not p for p in seg_parts):
+            errs.append(f"{label}: empty segment in BigQuery identifier ({seg_val!r})")
+            return [], errs
+        parts.extend(seg_parts)
+    return parts, errs
+
+
+def _validate_ident_arity(
+    label: str,
+    parts: Sequence[str],
+    *,
+    is_schema_target: bool,
+    allowed_four_part: frozenset[str],
+) -> list[str]:
+    rendered = ".".join(parts)
+    if is_schema_target and len(parts) > 2:
+        return [
+            f"{label}: invalid {len(parts)}-part schema identifier ({rendered!r}); expected <= 2 parts"
+        ]
+    is_info_schema = len(parts) == 4 and parts[2].upper() == "INFORMATION_SCHEMA"
+    is_allowed_lakehouse = len(parts) == 4 and rendered.lower() in allowed_four_part
+    if len(parts) >= 4 and not is_info_schema and not is_allowed_lakehouse:
+        return [
+            f"{label}: invalid {len(parts)}-part BigQuery identifier ({rendered!r}); expected <= 3 parts"
+        ]
+    return []
+
+
 def _validate_backtick_identifiers(
     label: str,
     stmt: str,
@@ -147,30 +251,55 @@ def _validate_backtick_identifiers(
     allowed_four_part: frozenset[str] = frozenset(),
 ) -> list[str]:
     errs: list[str] = []
-    upper_stmt = strip_leading_sql_comments(stmt).upper()
-    is_create_schema = upper_stmt.startswith("CREATE SCHEMA")
-    for tok_kind, tok_val in tokenize_sql(stmt, mask_literals=True):
-        if tok_kind != "bt":
+    tokens = tokenize_sql(stmt, mask_literals=False)
+    n = len(tokens)
+    idx = 0
+    while idx < n:
+        tok_kind, tok_val = tokens[idx]
+        if tok_kind not in {"bt", "word"}:
+            idx += 1
             continue
-        inner = tok_val[1:-1]
-        if not inner or any(ch.isspace() for ch in inner):
-            errs.append(f"{label}: malformed or whitespace-bearing identifier ({tok_val!r})")
+        prev_kw = _prev_significant_keyword(tokens, idx)
+        in_table_pos = prev_kw in _TABLE_POS_KEYWORDS
+        # Allow spaces inside single-part backticked column aliases (`AS `my col``).
+        if (
+            tok_kind == "bt"
+            and prev_kw == "AS"
+            and (idx + 1 >= n or tokens[idx + 1] != ("punct", "."))
+            and "." not in tok_val[1:-1]
+        ):
+            if not tok_val[1:-1].strip():
+                errs.append(f"{label}: malformed or whitespace-bearing identifier ({tok_val!r})")
+            idx += 1
             continue
-        parts = inner.split(".")
-        if any(not p for p in parts):
-            errs.append(f"{label}: empty segment in BigQuery identifier ({tok_val!r})")
+
+        segments, next_idx = _read_dotted_ident_chain(
+            tokens, idx, allow_unquoted_hyphen=in_table_pos
+        )
+        idx = max(idx + 1, next_idx)
+        if not in_table_pos and not any(k == "bt" for k, _ in segments):
             continue
-        if is_create_schema and len(parts) > 2:
-            errs.append(
-                f"{label}: invalid {len(parts)}-part schema identifier ({tok_val!r}); expected <= 2 parts"
+
+        parts, seg_errs = _extract_valid_ident_parts(label, segments)
+        errs.extend(seg_errs)
+        if parts:
+            errs.extend(
+                _validate_ident_arity(
+                    label,
+                    parts,
+                    is_schema_target=(prev_kw == "SCHEMA"),
+                    allowed_four_part=allowed_four_part,
+                )
             )
-            continue
-        is_info_schema = len(parts) == 4 and parts[2].upper() == "INFORMATION_SCHEMA"
-        is_allowed_lakehouse = len(parts) == 4 and inner.lower() in allowed_four_part
-        if len(parts) >= 4 and not is_info_schema and not is_allowed_lakehouse:
-            errs.append(
-                f"{label}: invalid {len(parts)}-part BigQuery identifier ({tok_val!r}); expected <= 3 parts"
+
+    for dyn_idx, dyn_sql in enumerate(extract_execute_immediate_bodies(tokens), start=1):
+        errs.extend(
+            _validate_backtick_identifiers(
+                f"{label}[EXECUTE IMMEDIATE #{dyn_idx}]",
+                dyn_sql,
+                allowed_four_part=allowed_four_part,
             )
+        )
     return errs
 
 
@@ -230,7 +359,7 @@ def validate_bootstrap_offline(
     """Validate rendered `silver`, `regional-eval`, `gold-hub`, or `gold` SQL offline (zero GCP credentials)."""
     cfg = settings if settings is not None else DeploySettings()
     resolved_sql_dir = sql_dir if sql_dir is not None else resolve_packaged_data("sql")
-    stmts = render_bootstrap_statements(cfg, sql_dir=resolved_sql_dir)
+    stmts = bootstrap_statements(cfg, resolved_sql_dir)
     unresolved: set[str] = set()
     errors: list[str] = []
     views: dict[str, str] = {}

@@ -4,8 +4,9 @@
 -- Downstream WORM archivers attach `sor_signature_ref`, `subject_dek_key_ref`, and `gcs_worm_uri` when sealing to GCS.
 
 CREATE OR REPLACE VIEW `agent_eval.v_gold_worm_snapshot_candidates` AS
-WITH latest_verdict AS (
+WITH scoped_verdicts AS (
   SELECT
+    '${SOURCE_REGION}' AS source_region,
     e.trace_id,
     e.apphub_application_id,
     e.rubric_id,
@@ -13,17 +14,33 @@ WITH latest_verdict AS (
     COALESCE(e.judge_model_snapshot_id, e.judge_model) AS judge_model_version,
     COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) AS judge_status,
     e.ordinal_score,
-    e.binary_pass
+    e.binary_pass,
+    e.evaluated_at,
+    e.eval_id
   FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results` AS e
   LEFT JOIN `agent_eval.rubrics` AS rb
     ON e.rubric_id = rb.rubric_id
   WHERE NOT COALESCE(e.is_synthetic, FALSE)
+),
+latest_verdict AS (
+  SELECT
+    source_region,
+    trace_id,
+    apphub_application_id,
+    rubric_id,
+    rubric_version,
+    judge_model_version,
+    judge_status,
+    ordinal_score,
+    binary_pass,
+    evaluated_at
+  FROM scoped_verdicts
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY e.trace_id
+    PARTITION BY source_region, trace_id, rubric_id
     ORDER BY
-      IF(COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) = 'SCORED' AND e.binary_pass IS NOT NULL, 0, 1) ASC,
-      e.evaluated_at DESC,
-      e.eval_id DESC
+      IF(judge_status = 'SCORED' AND binary_pass IS NOT NULL, 0, 1) ASC,
+      evaluated_at DESC,
+      eval_id DESC
   ) = 1
 ),
 trace_calibration AS (
@@ -49,57 +66,85 @@ app_calibration AS (
     PARTITION BY apphub_application_id, rubric_id
     ORDER BY labeled_at DESC, label_id DESC
   ) = 1
+),
+assembled AS (
+  SELECT
+    '${SOURCE_REGION}' AS source_region,
+    IF(lv.rubric_id IS NOT NULL, CONCAT('worm:', t.trace_id, ':', lv.rubric_id), CONCAT('worm:', t.trace_id)) AS snapshot_id,
+    COALESCE(lv.evaluated_at, t.trace_end_time, t.trace_start_time) AS snapshot_time,
+    t.trace_id,
+    t.outcome_id,
+    '${PACKAGE_VERSION}' AS silver_sql_version,
+    lv.rubric_version,
+    lv.judge_model_version,
+    t.agent_version,
+    t.skill_sha256,
+    t.protected_block_sha256,
+    COALESCE(tc.calibration_snapshot_id, ac.calibration_snapshot_id) AS calibration_snapshot_id,
+    JSON_OBJECT(
+      'apphub_application_id', t.apphub_application_id,
+      'effective_risk_tier', t.effective_risk_tier,
+      'business_unit', t.business_unit,
+      'sampling_mode', t.sampling_mode
+    ) AS reference_table_snapshot_json,
+    JSON_OBJECT(
+      'rule0_pass', IF(t.rule0_pass, TRUE, FALSE),
+      'identity_gate_pass', IF(t.identity_gate_pass, TRUE, FALSE),
+      'skill_gate_pass', IF(t.skill_gate_pass, TRUE, FALSE),
+      'unauthorized_write_count', t.unauthorized_write_count,
+      'orphan_commit_count', t.orphan_commit_count,
+      'judge_rubric_id', lv.rubric_id,
+      'judge_status', lv.judge_status,
+      'judge_ordinal_score', lv.ordinal_score,
+      'judge_binary_pass', IF(lv.binary_pass IS NULL, CAST(NULL AS BOOL), IF(lv.binary_pass, TRUE, FALSE))
+    ) AS policy_verdicts_json,
+    t.sample_args_sha256 AS args_sha256,
+    t.sample_approved_args_sha256 AS approved_args_sha256
+  FROM `agent_eval.v_trace_sql_evaluation` AS t
+  LEFT JOIN latest_verdict AS lv
+    ON t.trace_id = lv.trace_id
+  LEFT JOIN trace_calibration AS tc
+    ON lv.trace_id = tc.trace_id
+    AND lv.rubric_id = tc.rubric_id
+  LEFT JOIN app_calibration AS ac
+    ON lv.apphub_application_id = ac.apphub_application_id
+    AND lv.rubric_id = ac.rubric_id
 )
 SELECT
-  '${SOURCE_REGION}' AS source_region,
-  CONCAT('worm:', t.trace_id) AS snapshot_id,
-  CURRENT_TIMESTAMP() AS snapshot_time,
-  t.trace_id,
-  t.outcome_id,
-  '${PACKAGE_VERSION}' AS silver_sql_version,
-  lv.rubric_version,
-  lv.judge_model_version,
-  t.agent_version,
-  t.skill_sha256,
-  t.protected_block_sha256,
-  COALESCE(tc.calibration_snapshot_id, ac.calibration_snapshot_id) AS calibration_snapshot_id,
-  JSON_OBJECT(
-    'apphub_application_id', t.apphub_application_id,
-    'effective_risk_tier', t.effective_risk_tier,
-    'business_unit', t.business_unit,
-    'sampling_mode', t.sampling_mode
-  ) AS reference_table_snapshot_json,
-  JSON_OBJECT(
-    'rule0_pass', IF(t.rule0_pass, TRUE, FALSE),
-    'identity_gate_pass', IF(t.identity_gate_pass, TRUE, FALSE),
-    'skill_gate_pass', IF(t.skill_gate_pass, TRUE, FALSE),
-    'unauthorized_write_count', t.unauthorized_write_count,
-    'orphan_commit_count', t.orphan_commit_count,
-    'judge_rubric_id', lv.rubric_id,
-    'judge_status', lv.judge_status,
-    'judge_ordinal_score', lv.ordinal_score,
-    'judge_binary_pass', IF(lv.binary_pass IS NULL, CAST(NULL AS BOOL), IF(lv.binary_pass, TRUE, FALSE))
-  ) AS policy_verdicts_json,
-  t.sample_args_sha256 AS args_sha256,
-  t.sample_approved_args_sha256 AS approved_args_sha256,
+  source_region,
+  snapshot_id,
+  snapshot_time,
+  trace_id,
+  outcome_id,
+  silver_sql_version,
+  rubric_version,
+  judge_model_version,
+  agent_version,
+  skill_sha256,
+  protected_block_sha256,
+  calibration_snapshot_id,
+  reference_table_snapshot_json,
+  policy_verdicts_json,
+  args_sha256,
+  approved_args_sha256,
   TO_HEX(SHA256(CONCAT(
-    t.trace_id, '|',
-    COALESCE(t.outcome_id, ''), '|',
-    COALESCE(t.skill_sha256, ''), '|',
-    COALESCE(t.protected_block_sha256, ''), '|',
-    IF(t.rule0_pass, 'true', 'false'), '|',
-    COALESCE(t.sample_args_sha256, ''), '|',
-    COALESCE(t.sample_approved_args_sha256, '')
+    source_region, '|',
+    snapshot_id, '|',
+    trace_id, '|',
+    COALESCE(outcome_id, ''), '|',
+    silver_sql_version, '|',
+    COALESCE(rubric_version, ''), '|',
+    COALESCE(judge_model_version, ''), '|',
+    COALESCE(agent_version, ''), '|',
+    COALESCE(skill_sha256, ''), '|',
+    COALESCE(protected_block_sha256, ''), '|',
+    COALESCE(calibration_snapshot_id, ''), '|',
+    COALESCE(TO_JSON_STRING(reference_table_snapshot_json), ''), '|',
+    COALESCE(TO_JSON_STRING(policy_verdicts_json), ''), '|',
+    COALESCE(args_sha256, ''), '|',
+    COALESCE(approved_args_sha256, '')
   ))) AS snapshot_sha256
-FROM `agent_eval.v_trace_sql_evaluation` AS t
-LEFT JOIN latest_verdict AS lv
-  ON t.trace_id = lv.trace_id
-LEFT JOIN trace_calibration AS tc
-  ON lv.trace_id = tc.trace_id
-  AND lv.rubric_id = tc.rubric_id
-LEFT JOIN app_calibration AS ac
-  ON lv.apphub_application_id = ac.apphub_application_id
-  AND lv.rubric_id = ac.rubric_id;
+FROM assembled;
 
 CREATE OR REPLACE VIEW `agent_eval.v_optimizer_gold_export` AS
 WITH nudge_refs AS (

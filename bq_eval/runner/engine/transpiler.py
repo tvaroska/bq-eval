@@ -159,6 +159,36 @@ OFFLINE_APPROXIMATIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "returns a whole INT64; no statement the translator writes calls it.",
         ("TIMESTAMP_DIFF_MS",),
     ),
+    (
+        "JSON_STRIP_NULLS_ARRAYS",
+        "Strips null values recursively including inside arrays (SQL-020); BigQuery "
+        "`JSON_STRIP_NULLS` preserves array null elements unless `include_arrays => TRUE`.",
+        ("JSON_STRIP_NULLS", "BQ_JSON_STRIP_NULLS"),
+    ),
+    (
+        "JSON_VALUE_FLOAT_RENDERING",
+        "Formats whole-number JSON floats like `1.0` via Python `str()` (SQL-020); BigQuery "
+        "`JSON_VALUE` normalizes exact integer floats to `'1'`.",
+        ("JSON_VALUE", "BQ_JSON_VALUE"),
+    ),
+    (
+        "CAST_INT64_WHITESPACE",
+        "Accepts leading/trailing whitespace via Python `int()` (SQL-020); BigQuery `CAST` / "
+        "`SAFE_CAST` whitespace and hex/exponent edge rules are approximated.",
+        ("BQ_CAST_INT64", "BQ_SAFE_CAST_INT64"),
+    ),
+    (
+        "LPAD_RPAD_EDGES",
+        "Raises on negative length or empty pad pattern to match BigQuery, but operates on Python "
+        "Unicode code points rather than BigQuery BYTES overload semantics (SQL-020).",
+        ("LPAD", "RPAD"),
+    ),
+    (
+        "LIKE_BACKSLASH_ESCAPE",
+        "SQLite `LIKE` does not treat backslash (`\\`) as an escape character by default where "
+        "BigQuery `LIKE` escapes `\\%` and `\\_` with backslash (SQL-020).",
+        ("LIKE",),
+    ),
 )
 
 _SQLITE_AGG_MAP: dict[str, type[exp.Expr]] = {

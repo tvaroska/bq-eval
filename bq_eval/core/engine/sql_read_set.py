@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from bq_eval.core.engine.sql_text import tokenize_sql
+from bq_eval.core.engine.sql_text import extract_execute_immediate_bodies, tokenize_sql
 
 _FROM_FUNC_KEYWORDS: frozenset[str] = frozenset(
     {"EXTRACT", "TRIM", "LTRIM", "RTRIM", "SUBSTRING", "SUBSTR"}
@@ -78,7 +78,7 @@ class _ParseState:
     reads: set[str]
     writes: set[str]
     paren_func_stack: list[str] = field(default_factory=list)
-    from_aliases: set[str] = field(default_factory=set)
+    from_alias_scopes: list[set[str]] = field(default_factory=lambda: [set()])
 
 
 def _is_word(tokens: Sequence[tuple[str, str]], idx: int, *words: str) -> bool:
@@ -188,6 +188,33 @@ def _parse_create_header(
     return kind, _qualify_parts(parts, project_id, default_dataset), end
 
 
+def _drop_target_pos(tokens: Sequence[tuple[str, str]], idx: int) -> int | None:
+    cand = idx + 1
+    if _is_word(tokens, cand, "TEMP", "TEMPORARY", "EXTERNAL"):
+        cand += 1
+    if _is_word(tokens, cand, "TABLE") and _is_word(tokens, cand + 1, "FUNCTION"):
+        cand += 2
+    elif _is_word(tokens, cand, "TABLE", "VIEW", "PROCEDURE", "FUNCTION", "SCHEMA", "MODEL"):
+        cand += 1
+    else:
+        return None
+    if _is_word(tokens, cand, "IF") and _is_word(tokens, cand + 1, "EXISTS"):
+        cand += 2
+    return cand
+
+
+def _header_write_target_pos(tokens: Sequence[tuple[str, str]]) -> int | None:
+    if _is_word(tokens, 0, "ALTER") and _is_word(tokens, 1, "TABLE"):
+        return 4 if _is_word(tokens, 2, "IF") and _is_word(tokens, 3, "EXISTS") else 2
+    if _is_word(tokens, 0, "TRUNCATE"):
+        return 2 if _is_word(tokens, 1, "TABLE") else 1
+    if _is_word(tokens, 0, "DROP"):
+        return _drop_target_pos(tokens, 0)
+    if _is_word(tokens, 0, "MERGE"):
+        return 2 if _is_word(tokens, 1, "INTO") else 1
+    return None
+
+
 def _parse_statement_header(
     tokens: Sequence[tuple[str, str]],
     project_id: str,
@@ -197,29 +224,24 @@ def _parse_statement_header(
 ) -> tuple[str | None, str | None, int]:
     if _is_word(tokens, 0, "CREATE"):
         return _parse_create_header(tokens, project_id, default_dataset)
-    if _is_word(tokens, 0, "ALTER") and _is_word(tokens, 1, "TABLE"):
-        idx = 4 if _is_word(tokens, 2, "IF") and _is_word(tokens, 3, "EXISTS") else 2
-        chain = _read_ident_chain(tokens, idx)
-        if chain is not None:
-            writes.add(_qualify_parts(chain[0], project_id, default_dataset))
-            return None, None, chain[1]
-    if _is_word(tokens, 0, "MERGE"):
-        idx = 2 if _is_word(tokens, 1, "INTO") else 1
-        chain = _read_ident_chain(tokens, idx)
-        if chain is not None:
-            writes.add(_qualify_parts(chain[0], project_id, default_dataset))
-            end = _consume_optional_alias(tokens, chain[1], set())
-            if (
-                _is_word(tokens, end, "USING")
-                and end + 1 < len(tokens)
-                and tokens[end + 1] != ("punct", "(")
-            ):
-                src = _read_ident_chain(tokens, end + 1)
-                if src is not None:
-                    reads.add(_qualify_parts(src[0], project_id, default_dataset))
-                    return None, None, src[1]
-            return None, None, end
-    return None, None, 0
+    target_pos = _header_write_target_pos(tokens)
+    chain = _read_ident_chain(tokens, target_pos) if target_pos is not None else None
+    if chain is None:
+        return None, None, 0
+    writes.add(_qualify_parts(chain[0], project_id, default_dataset))
+    if not _is_word(tokens, 0, "MERGE"):
+        return None, None, chain[1]
+    end = _consume_optional_alias(tokens, chain[1], set())
+    if (
+        _is_word(tokens, end, "USING")
+        and end + 1 < len(tokens)
+        and tokens[end + 1] != ("punct", "(")
+    ):
+        src = _read_ident_chain(tokens, end + 1)
+        if src is not None:
+            reads.add(_qualify_parts(src[0], project_id, default_dataset))
+            return None, None, src[1]
+    return None, None, end
 
 
 def _scan_with_scope(
@@ -305,7 +327,7 @@ def _record_table_read(state: _ParseState, parts: tuple[str, ...]) -> None:
             return
         if parts[0].upper() in {"SELECT", "VALUES", "UNNEST"}:
             return
-    elif len(parts) == 2 and parts[0].lower() in state.from_aliases:
+    elif len(parts) == 2 and any(parts[0].lower() in scope for scope in state.from_alias_scopes):
         # BigQuery allows implicit array unnest `FROM spans AS s, s.events AS e`; not a dataset ref.
         return
     state.reads.add(_qualify_parts(parts, state.project_id, state.default_dataset))
@@ -313,11 +335,12 @@ def _record_table_read(state: _ParseState, parts: tuple[str, ...]) -> None:
 
 def _consume_from_item(state: _ParseState, idx: int) -> tuple[int, bool]:
     tokens = state.tokens
+    active_aliases = state.from_alias_scopes[-1]
     if _is_word(tokens, idx, "UNNEST"):
         after_unnest = _skip_parens(tokens, idx + 1)
-        after_alias = _consume_optional_alias(tokens, after_unnest, state.from_aliases)
+        after_alias = _consume_optional_alias(tokens, after_unnest, active_aliases)
         if _is_word(tokens, after_alias, "WITH") and _is_word(tokens, after_alias + 1, "OFFSET"):
-            after_alias = _consume_optional_alias(tokens, after_alias + 2, state.from_aliases)
+            after_alias = _consume_optional_alias(tokens, after_alias + 2, active_aliases)
         return after_alias, True
     chain = _read_ident_chain(tokens, idx)
     if chain is None:
@@ -326,34 +349,35 @@ def _consume_from_item(state: _ParseState, idx: int) -> tuple[int, bool]:
     _record_table_read(state, parts)
     if end < len(tokens) and tokens[end] == ("punct", "("):
         end = _skip_parens(tokens, end)
-    end = _consume_optional_alias(tokens, end, state.from_aliases)
+    end = _consume_optional_alias(tokens, end, active_aliases)
     return end, True
 
 
 def _dml_target_pos(tokens: Sequence[tuple[str, str]], idx: int, kw: str) -> int | None:
-    pos: int | None = None
+    if kw == "DROP":
+        return _drop_target_pos(tokens, idx)
+    if kw in {"MERGE", "TRUNCATE"}:
+        opt_kw = "INTO" if kw == "MERGE" else "TABLE"
+        return idx + 2 if _is_word(tokens, idx + 1, opt_kw) else idx + 1
+    if kw == "UPDATE":
+        return None if _is_word(tokens, idx + 1, "SET") else idx + 1
     if kw == "INSERT":
         cand = idx + 2 if _is_word(tokens, idx + 1, "INTO") else idx + 1
-        if (
-            cand < len(tokens)
-            and tokens[cand] != ("punct", "(")
-            and not _is_word(tokens, cand, "VALUES", "ROW", "SELECT")
-        ):
-            pos = cand
-    elif kw == "DELETE":
+        blocked = (
+            cand >= len(tokens)
+            or tokens[cand] == ("punct", "(")
+            or _is_word(tokens, cand, "VALUES", "ROW", "SELECT")
+        )
+        return None if blocked else cand
+    if kw == "DELETE":
         cand = idx + 2 if _is_word(tokens, idx + 1, "FROM") else idx + 1
-        if (
-            cand < len(tokens)
-            and tokens[cand] != ("punct", ";")
-            and not _is_word(tokens, cand, "WHEN", "END", "WHERE")
-        ):
-            pos = cand
-    elif kw == "UPDATE":
-        if not _is_word(tokens, idx + 1, "SET"):
-            pos = idx + 1
-    elif kw == "MERGE":
-        pos = idx + 2 if _is_word(tokens, idx + 1, "INTO") else idx + 1
-    return pos
+        blocked = (
+            cand >= len(tokens)
+            or tokens[cand] == ("punct", ";")
+            or _is_word(tokens, cand, "WHEN", "END", "WHERE")
+        )
+        return None if blocked else cand
+    return None
 
 
 def _consume_dml_write(state: _ParseState, idx: int) -> int | None:
@@ -453,51 +477,32 @@ def _consume_body_read_token(state: _ParseState, idx: int) -> int | None:
     return _consume_qualified_ref(state, idx)
 
 
-def extract_statement_read_write(
-    stmt: str,
-    *,
-    project_id: str,
-    default_dataset: str = "agent_eval",
-) -> StatementReadWrite:
-    """Extract the created object, fully qualified reads, and fully qualified writes of one statement.
+def _update_paren_scope(state: _ParseState, idx: int, tok_val: str) -> None:
+    if tok_val == "(":
+        tokens = state.tokens
+        prev = tokens[idx - 1][1].upper() if idx > 0 and tokens[idx - 1][0] == "word" else ""
+        state.paren_func_stack.append(prev)
+        state.from_alias_scopes.append(set())
+    elif tok_val == ")":
+        if state.paren_func_stack:
+            state.paren_func_stack.pop()
+        if len(state.from_alias_scopes) > 1:
+            state.from_alias_scopes.pop()
 
-    Takes one rendered BigQuery statement, `project_id`, and `default_dataset` used to qualify
-    1-part and 2-part references. Comments are dropped and string literals are masked during
-    tokenization so they never count as reads or writes. Never raises.
-    """
-    tokens = tokenize_sql(stmt, mask_literals=True)
-    reads: set[str] = set()
-    writes: set[str] = set()
-    kind, created_object, body_start = _parse_statement_header(
-        tokens, project_id, default_dataset, reads, writes
-    )
-    state = _ParseState(
-        tokens=tokens,
-        project_id=project_id,
-        default_dataset=default_dataset,
-        scopes=_prescan_local_scopes(tokens, body_start),
-        created_kind=kind,
-        created_object=created_object,
-        reads=reads,
-        writes=writes,
-    )
+
+def _scan_body_tokens(state: _ParseState, body_start: int) -> None:
+    tokens = state.tokens
     idx = body_start
     n = len(tokens)
     while idx < n:
         tok_kind, tok_val = tokens[idx]
         if tok_kind == "punct":
-            if tok_val == "(":
-                prev = (
-                    tokens[idx - 1][1].upper() if idx > 0 and tokens[idx - 1][0] == "word" else ""
-                )
-                state.paren_func_stack.append(prev)
-            elif tok_val == ")" and state.paren_func_stack:
-                state.paren_func_stack.pop()
+            _update_paren_scope(state, idx, tok_val)
             idx += 1
             continue
         if tok_kind == "word":
             upper = tok_val.upper()
-            if upper in {"INSERT", "DELETE", "UPDATE", "MERGE"}:
+            if upper in {"INSERT", "DELETE", "UPDATE", "MERGE", "TRUNCATE", "DROP"}:
                 dml_end = _consume_dml_write(state, idx)
                 if dml_end is not None:
                     idx = dml_end
@@ -512,6 +517,60 @@ def extract_statement_read_write(
             continue
         consumed_end = _consume_body_read_token(state, idx)
         idx = consumed_end if consumed_end is not None else idx + 1
+
+
+def extract_statement_read_write(
+    stmt: str,
+    *,
+    project_id: str,
+    default_dataset: str = "agent_eval",
+    inherited_temp_tables: frozenset[str] = frozenset(),
+) -> StatementReadWrite:
+    """Extract the created object, fully qualified reads, and fully qualified writes of one statement.
+
+    Takes one rendered BigQuery statement, `project_id`, and `default_dataset` used to qualify
+    1-part and 2-part references. Comments are dropped and ordinary string literals are masked
+    during tokenization, while string payloads passed to `EXECUTE IMMEDIATE` are recursively
+    inspected. Never raises.
+    """
+    tokens = tokenize_sql(stmt, mask_literals=True)
+    reads: set[str] = set()
+    writes: set[str] = set()
+    kind, created_object, body_start = _parse_statement_header(
+        tokens, project_id, default_dataset, reads, writes
+    )
+    local_scopes = _prescan_local_scopes(tokens, body_start)
+    if inherited_temp_tables:
+        local_scopes = _LocalScopes(
+            ctes=local_scopes.ctes,
+            temp_tables=local_scopes.temp_tables | inherited_temp_tables,
+            connections=local_scopes.connections,
+        )
+    state = _ParseState(
+        tokens=tokens,
+        project_id=project_id,
+        default_dataset=default_dataset,
+        scopes=local_scopes,
+        created_kind=kind,
+        created_object=created_object,
+        reads=reads,
+        writes=writes,
+    )
+    _scan_body_tokens(state, body_start)
+
+    # Inspect dynamic SQL passed to `EXECUTE IMMEDIATE` while inheriting procedure temp tables.
+    if "EXECUTE" in stmt.upper():
+        raw_tokens = tokenize_sql(stmt, mask_literals=False)
+        for dyn_sql in extract_execute_immediate_bodies(raw_tokens):
+            sub_rw = extract_statement_read_write(
+                dyn_sql,
+                project_id=project_id,
+                default_dataset=default_dataset,
+                inherited_temp_tables=local_scopes.temp_tables,
+            )
+            reads.update(sub_rw.reads)
+            writes.update(sub_rw.writes)
+
     return StatementReadWrite(
         kind=kind,
         created_object=created_object,

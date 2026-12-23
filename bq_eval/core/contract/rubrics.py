@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+_COMPOUND_BOOL_RE = re.compile(r"\b(?:AND|OR)\b")
 
 
 class OrdinalScaleLevel(BaseModel):
@@ -35,6 +38,35 @@ class RubricSpec(BaseModel):
         OrdinalScaleLevel,
         OrdinalScaleLevel,
     ]
+    allow_compound_waiver: bool = False
+    compound_waiver_reason: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_atomic_rubric(self) -> RubricSpec:
+        if self.allow_compound_waiver:
+            return self
+        texts = [
+            ("title", self.title),
+            ("dimension", self.dimension),
+            *((f"level[{lvl.score}].label", lvl.label) for lvl in self.levels),
+            *(
+                (f"level[{lvl.score}].anchor_description", lvl.anchor_description)
+                for lvl in self.levels
+            ),
+        ]
+        for field_name, text in texts:
+            if _COMPOUND_BOOL_RE.search(text):
+                raise ValueError(
+                    f"Non-atomic rubric {self.rubric_id!r} contains compound boolean AND/OR in "
+                    f"{field_name}; split into atomic rubrics or set allow_compound_waiver=True."
+                )
+        question_marks = sum(text.count("?") for _, text in texts)
+        if question_marks > 1:
+            raise ValueError(
+                f"Non-atomic rubric {self.rubric_id!r} asks {question_marks} questions ('?'); "
+                "split into atomic rubrics or set allow_compound_waiver=True."
+            )
+        return self
 
 
 def build_autorater_system_prompt(rubric: RubricSpec) -> str:

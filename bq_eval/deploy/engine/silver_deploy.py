@@ -17,16 +17,6 @@ from bq_eval.deploy.contract.bootstrap import BootstrapValidationReport
 
 SILVER_SQL_ORDER: tuple[str, ...] = manifest_paths_for_mode("silver", layer="silver")
 
-_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
-_DATASET_PATH_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,127})?$")
-_LOCATION_RE = re.compile(r"^[a-zA-Z0-9_-]{2,32}$")
-_GCS_METADATA_URI_RE = re.compile(
-    r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/[a-zA-Z0-9_./-]+\.json$"
-)
-_SHAPE3_FMT_ALLOWED = frozenset({"JSON", "PARQUET", "NEWLINE_DELIMITED_JSON", "ICEBERG"})
-_SHAPE3_CACHE_MODES = frozenset({"", "MANUAL", "AUTOMATIC"})
-
-
 _CREATED_OBJ_RE = re.compile(
     r"CREATE\s+OR\s+REPLACE\s+(?:TABLE\s+FUNCTION|VIEW)\s+`?([^`\s(]+)`?",
     re.IGNORECASE,
@@ -105,7 +95,12 @@ def _validate_view_columns_ordered(
     if not projected:
         return [f"{view_name}: failed to parse top-level SELECT column aliases"]
     seen: set[str] = set()
-    dups = [c for c in projected if c in seen or seen.add(c)]  # type: ignore[func-returns-value]
+    dups: list[str] = []
+    for col in projected:
+        if col in seen:
+            dups.append(col)
+        else:
+            seen.add(col)
     if dups:
         return [f"{view_name}: duplicate projected SELECT aliases {sorted(set(dups))}"]
     expected_list = list(expected_columns)
@@ -185,11 +180,9 @@ def build_silver_routine_authorizations(
     auth_lists: dict[str, list[tuple[str, str, str]]] = {}
 
     def _add(target_ds: str, routines: Sequence[tuple[str, str, str]]) -> None:
-        if "." in target_ds:
-            return
         bucket = auth_lists.setdefault(target_ds, [])
         for entry in routines:
-            if "." in entry[1] or entry[1] == target_ds:
+            if entry[1] == target_ds:
                 continue
             if entry not in bucket:
                 bucket.append(entry)

@@ -63,7 +63,7 @@
   },
   "git_commit_sha": "693942c",
   "git_dirty": false,
-  "live_capture_scope": "Captured live on 2026-12-18 at clean commit 693942c (53 SQL/template files). Subsequently 2 of 53 files changed on 2026-12-23 to match recorded native aiplatform.googleapis.com/inference_request logs: sql/silver/capacity/requests.sql (nanosecond request_time/requestStartTime truncation, resource.labels.resource_container and publisher fallbacks) and sql/gold/regional/request_reconciliation.sql (exclude ambiguous partner-rewritten request_type_header='standard' from spillover and shared-bypass counts); re-run run_region_hub_live_proof.py before tagging v0.7.0.",
+  "live_capture_scope": "Captured live on 2026-12-18 at clean commit 693942c (53 SQL/template files). Subsequently changed on 2026-12-23 for M19-F live native inference_request log fixes (requests.sql, request_reconciliation.sql) and M19.5 hardening (ADR-083: staging_restricted_sources.sql split, finops_cost.sql split, SQL-016..019, hot scalar trace labels, TTFT/waste/predictive burn/hygiene/weighted p95/A-B scaffold_parity_ok, WORM integrity); re-run run_region_hub_live_proof.py before tagging v0.7.0/v0.7.1.",
   "negative_checks": {
     "region_gold": {
       "denied": true,

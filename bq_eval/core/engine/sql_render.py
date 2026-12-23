@@ -127,7 +127,6 @@ def placeholder_values(settings: DeploySettings) -> dict[str, str]:
         **_relation_placeholders(settings.effective_hub_mode),
         **summary_placeholders(SUMMARY_BINDING_HUB),
         **outcome_rollup_placeholders(OUTCOME_BINDING_HUB),
-        "LIVE_OUTCOME_ROLLUP_RELATION": OUTCOME_BINDING_HUB.rollup_view_name,
         "PROJECT_ID": settings.project_id.strip(),
         "LOCATION": settings.location.strip(),
         "SILVER_INTERNAL_DATASET": settings.silver_internal_dataset.strip(),
@@ -159,8 +158,6 @@ def placeholder_values(settings: DeploySettings) -> dict[str, str]:
         "OUTCOME_LOOKBACK_DAYS": str(settings.effective_outcome_lookback_days),
         "RAP_GRANTEES_SQL": f"'{settings.rap_grantee.strip()}'",
         "RAP_ADMIN_POLICY_SQL": rap_admin_policy_sql,
-        "DATASET_ID": settings.dataset_id,
-        "PREFIX": settings.normalized_payload_prefix,
         "GOLD_LOOKBACK_HOURS": str(settings.gold_lookback_hours),
         "PACKAGE_VERSION": package_version(),
     }

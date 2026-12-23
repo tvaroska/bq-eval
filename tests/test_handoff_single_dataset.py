@@ -24,7 +24,7 @@ from bq_eval.core.contract.handoff import (
     HandoffTransferSpec,
 )
 from bq_eval.core.engine.handoff_schema import load_handoff_schemas
-from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
+from bq_eval.core.engine.sql_render import bootstrap_statements
 from bq_eval.deploy.engine.handoff_contract import validate_handoff_contracts
 from bq_eval.deploy.engine.handoff_transfer import (
     render_gcs_bridge_transfer_sql,
@@ -293,13 +293,11 @@ def test_regional_deploy_writes_18_handoff_tables_and_hub_deploy_none(tmp_path: 
     insert_re = re.compile(
         r"INSERT INTO `demo-proj\.agent_eval_handoff\.(gold_handoff_[a-z0-9_]+)`"
     )
-    regional = render_bootstrap_statements(
-        DeploySettings(mode="regional-eval", project_id="demo-proj")
-    )
+    regional = bootstrap_statements(DeploySettings(mode="regional-eval", project_id="demo-proj"))
     written = {name for _, stmt in regional for name in insert_re.findall(stmt)}
     assert written == set(TRANSFERRED_HANDOFF_TABLES)
     assert len(written) == 18 and _BATCH_LOG not in written
-    hub = render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="demo-proj"))
+    hub = bootstrap_statements(DeploySettings(mode="gold-hub", project_id="demo-proj"))
     assert not any(insert_re.search(stmt) for _, stmt in hub)
     assert "INSERT INTO `hub-proj.hub_handoff.gold_handoff_batches`" in (
         render_same_location_transfer_sql(_spec())

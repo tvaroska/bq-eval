@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from sqlglot import exp
 
@@ -59,7 +60,7 @@ class _ScopeBindings:
     qualified: Mapping[tuple[str, str], str]
     implicit: Mapping[str, str | None]
     unnest_aliases: frozenset[str] = frozenset()
-    unnest_offsets: Mapping[str, str] = ()  # type: ignore[assignment]
+    unnest_offsets: Mapping[str, str] = MappingProxyType({})
 
 
 EMPTY_SCOPE = _ScopeBindings(frozenset(), {}, {}, frozenset(), {})

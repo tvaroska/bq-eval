@@ -96,3 +96,18 @@ output "vpc_sc_perimeter_name" {
   description = "Full Access Context Manager VPC-SC service perimeter resource name (null when disabled)."
   value       = var.enable_vpc_sc_perimeter ? google_access_context_manager_service_perimeter.bq_eval[0].name : null
 }
+
+output "scheduled_worm_archive_disabled" {
+  description = "Whether the scheduled GCS WORM snapshot archiver is paused."
+  value       = local.scheduled_worm_archive_disabled
+}
+
+output "rtbf_subject_dek_names" {
+  description = "Provisioned per-subject RTBF KMS crypto key names keyed by subject ID."
+  value       = { for k, key in google_kms_crypto_key.rtbf_subject_deks : k => key.name }
+}
+
+output "scheduled_query_reservation_name" {
+  description = "Isolated BigQuery slot reservation name for scheduled queries (null when disabled)."
+  value       = var.enable_scheduled_query_slot_reservation ? google_bigquery_reservation.scheduled_queries[0].name : null
+}

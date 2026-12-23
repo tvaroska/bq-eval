@@ -341,9 +341,10 @@ def test_aggregates_typed_ordering_quantiles_array_at_string_and_json_array() ->
 
 def test_silver_udfs_non_jcs_json_padding_greatest_least_and_render() -> None:
     rendered = render_sql(
-        "${PROJECT_ID}.${DATASET_ID}.${HANDOFF_SOURCE_REGION_EXPR}", OFFLINE_DEPLOY_SETTINGS
+        "${PROJECT_ID}.${SILVER_OPEN_DATASET}.${HANDOFF_SOURCE_REGION_EXPR}",
+        OFFLINE_DEPLOY_SETTINGS,
     )
-    assert rendered == "showcase-project.agent_eval.'local'"
+    assert rendered == "showcase-project.silver_open.'local'"
 
     conn = sqlite3.connect(":memory:")
     try:

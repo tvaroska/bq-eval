@@ -39,10 +39,29 @@ else
 fi
 
 if [[ $# -eq 0 ]]; then
+  IS_CI=0
+  if [[ "${CI:-}" == "true" || "${CI:-}" == "1" ]] && [[ "${BQ_EVAL_SKIP_EXTERNAL_TOOLS:-0}" != "1" ]]; then
+    IS_CI=1
+  fi
   if command -v node >/dev/null 2>&1; then
     node scripts/verify_jcs_js_parity.mjs | grep -q '"PASS"'
+  elif [[ "${IS_CI}" == "1" ]]; then
+    echo "ERROR: node is required under CI to run scripts/verify_jcs_js_parity.mjs." >&2
+    exit 1
   else
     echo "NOTE: node not found on PATH; skipping scripts/verify_jcs_js_parity.mjs (covered by Cloud Build jcs-js-v8-parity)."
+  fi
+  if command -v terraform >/dev/null 2>&1; then
+    if [[ ! -d terraform/.terraform/providers ]]; then
+      terraform -chdir=terraform init -backend=false -input=false >/dev/null
+    fi
+    terraform -chdir=terraform validate >/dev/null
+    terraform -chdir=terraform test
+  elif [[ "${IS_CI}" == "1" ]]; then
+    echo "ERROR: terraform is required under CI to run terraform validate/test." >&2
+    exit 1
+  else
+    echo "NOTE: terraform not found on PATH; skipping terraform validate/test (covered by Cloud Build terraform-test)."
   fi
   RUN_TMP="$(mktemp -d /tmp/bq_eval_gate.XXXXXX)"
   trap 'rm -rf "${RUN_TMP}"' EXIT

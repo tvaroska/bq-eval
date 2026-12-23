@@ -2,6 +2,40 @@
 -- Outcome roll-up lives in `sql/gold/shared/outcome_rollup.sql`; calibrated summary lives in `sql/gold/shared/calibrated_summary.sql`.
 
 CREATE OR REPLACE VIEW `agent_eval.v_step1_cost_per_outcome` AS
+WITH weighted_traces AS (
+  SELECT
+    apphub_application_id,
+    business_unit,
+    cost_center,
+    trace_id,
+    rule0_pass,
+    tool_error_count,
+    trace_latency_ms,
+    cache_hit_ratio,
+    unpriced_spans,
+    trace_span_cost_usd,
+    sampling_mode,
+    scaled_trace_weight,
+    COALESCE(scaled_trace_weight, 1.0) AS eff_w
+  FROM `agent_eval.v_trace_sql_evaluation`
+),
+ranked_latency AS (
+  -- Inverse-sampling_probability weighted 95th percentile; excludes NULL latency from weights and fails closed on missing sampled weights.
+  SELECT
+    w.*,
+    SUM(IF(w.trace_latency_ms IS NOT NULL, w.eff_w, 0.0)) OVER (
+      PARTITION BY w.apphub_application_id, w.business_unit, w.cost_center
+      ORDER BY IF(w.trace_latency_ms IS NULL, 1, 0) ASC, w.trace_latency_ms ASC, w.trace_id ASC
+      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS cum_w,
+    SUM(IF(w.trace_latency_ms IS NOT NULL, w.eff_w, 0.0)) OVER (
+      PARTITION BY w.apphub_application_id, w.business_unit, w.cost_center
+    ) AS tot_w,
+    COUNTIF(COALESCE(w.sampling_mode, 'sampled') != 'full' AND w.scaled_trace_weight IS NULL) OVER (
+      PARTITION BY w.apphub_application_id, w.business_unit, w.cost_center
+    ) AS missing_weight_cnt
+  FROM weighted_traces AS w
+)
 SELECT
   apphub_application_id,
   business_unit,
@@ -10,13 +44,17 @@ SELECT
   COUNTIF(rule0_pass) AS step1_passing_traces,
   AVG(IF(rule0_pass, 1.0, 0.0)) AS step1_pass_rate,
   AVG(IF(tool_error_count = 0, 1.0, 0.0)) AS tool_success_rate,
-  APPROX_QUANTILES(trace_latency_ms, 100)[OFFSET(95)] AS p95_latency_ms,
+  IF(
+    MAX(missing_weight_cnt) > 0 OR MAX(tot_w) <= 0.0,
+    CAST(NULL AS FLOAT64),
+    MIN(IF(trace_latency_ms IS NOT NULL AND cum_w >= 0.95 * tot_w, trace_latency_ms, NULL))
+  ) AS p95_latency_ms,
   COALESCE(AVG(cache_hit_ratio), 0.0) AS avg_cache_hit_ratio,
   SUM(unpriced_spans) AS unpriced_spans,
   IF(SUM(unpriced_spans) > 0, NULL, SUM(trace_span_cost_usd)) AS total_cost_usd,
   IF(SUM(unpriced_spans) > 0, NULL, SAFE_DIVIDE(SUM(trace_span_cost_usd), COUNT(*))) AS cost_per_trace_usd,
   IF(SUM(unpriced_spans) > 0, NULL, SAFE_DIVIDE(SUM(trace_span_cost_usd), NULLIF(COUNTIF(rule0_pass), 0))) AS step1_cost_per_outcome_usd
-FROM `agent_eval.v_trace_sql_evaluation`
+FROM ranked_latency
 GROUP BY 1, 2, 3;
 
 -- Single authoritative effective outcome-slice TVF shared by live views and regional staging/hand-off.
@@ -44,15 +82,6 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
       linked_outcome_id,
       SAFE_DIVIDE(1.0, COUNT(*) OVER (PARTITION BY primary_outcome_id)) AS lsh
     FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.outcome_links`(from_time, to_time)
-  ),
-  active_wt AS (
-    -- Pick the newest threshold row per app so multiple versions never multiply outcome spans or costs.
-    SELECT apphub_application_id, storage_usd_per_outcome, is_external_counterparty
-    FROM `agent_eval.workload_thresholds`
-    QUALIFY ROW_NUMBER() OVER (
-      PARTITION BY apphub_application_id
-      ORDER BY updated_at DESC, COALESCE(storage_usd_per_outcome, -1.0) DESC, IF(COALESCE(is_external_counterparty, FALSE), 1, 0) DESC, sla_latency_ms DESC
-    ) = 1
   ),
   wft AS (
     SELECT
@@ -102,9 +131,21 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
           ELSE 'O'
         END AS ok
       FROM `agent_eval.gold_trace_waterfall`(from_time, to_time) AS w
-      LEFT JOIN active_wt AS wp
+      LEFT JOIN `agent_eval.workload_thresholds` AS wp
         ON COALESCE(w.outcome_owner, w.apphub_application_id) = wp.apphub_application_id
+        AND (wp.effective_from IS NULL OR wp.effective_from <= w.start_time)
+        AND (wp.effective_to IS NULL OR w.start_time < wp.effective_to)
       WHERE w.outcome_id IS NOT NULL
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY w.trace_id, w.span_id
+        ORDER BY
+          IF(wp.apphub_application_id IS NOT NULL, 0, 1) ASC,
+          COALESCE(wp.effective_from, TIMESTAMP '1970-01-01 00:00:00 UTC') DESC,
+          wp.updated_at DESC,
+          COALESCE(wp.storage_usd_per_outcome, -1.0) DESC,
+          IF(COALESCE(wp.is_external_counterparty, FALSE), 1, 0) DESC,
+          wp.sla_latency_ms DESC
+      ) = 1
     ) AS w0
   ),
   ev_d AS (
@@ -200,7 +241,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
     FROM comb AS c
     LEFT JOIN te AS t ON c.trace_id IS NOT NULL AND c.trace_id = t.trace_id
   ),
-  os0 AS (
+  os_raw AS (
     SELECT
       w.eoid AS outcome_id,
       COALESCE(o.outcome_owner, w.g_fo, w.outcome_owner, w.apphub_application_id, 'unregistered_app') AS apphub_application_id,
@@ -238,17 +279,39 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_effective_outcome_slices`(
         CAST(NULL AS FLOAT64),
         SUM(IF(w.finops_traffic_type = 'autorater_judge', w.span_cost_usd * w.csh, 0.0))
       ) AS span_judge_cost_usd,
-      MAX(wt.storage_usd_per_outcome) AS ast,
       SUM(w.cu) AS scu,
       SUM(w.su) AS ssu,
       SUM(w.ssh) AS sssh,
       LOGICAL_OR(w.hes) AS shes
     FROM ew AS w
     LEFT JOIN ro AS o ON w.eoid = o.outcome_id
-    LEFT JOIN active_wt AS wt
-      ON COALESCE(o.outcome_owner, w.g_fo, w.outcome_owner, w.apphub_application_id, 'unregistered_app') = wt.apphub_application_id
-    WHERE w.is_w AND NOT COALESCE(wt.is_external_counterparty, FALSE)
+    WHERE w.is_w
     GROUP BY 1, 2, 3, 4, 5
+  ),
+  os0 AS (
+    SELECT *
+    FROM (
+      SELECT
+        r.*,
+        wt.storage_usd_per_outcome AS ast,
+        COALESCE(wt.is_external_counterparty, FALSE) AS is_external_counterparty
+      FROM os_raw AS r
+      LEFT JOIN `agent_eval.workload_thresholds` AS wt
+        ON r.apphub_application_id = wt.apphub_application_id
+        AND (wt.effective_from IS NULL OR wt.effective_from <= r.slice_activity_time)
+        AND (wt.effective_to IS NULL OR r.slice_activity_time < wt.effective_to)
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY r.outcome_id, r.apphub_application_id, r.source_mode, r.agent_name, r.outcome_status
+        ORDER BY
+          IF(wt.apphub_application_id IS NOT NULL, 0, 1) ASC,
+          COALESCE(wt.effective_from, TIMESTAMP '1970-01-01 00:00:00 UTC') DESC,
+          wt.updated_at DESC,
+          COALESCE(wt.storage_usd_per_outcome, -1.0) DESC,
+          IF(COALESCE(wt.is_external_counterparty, FALSE), 1, 0) DESC,
+          wt.sla_latency_ms DESC
+      ) = 1
+    )
+    WHERE NOT is_external_counterparty
   ),
   wos AS (
     SELECT

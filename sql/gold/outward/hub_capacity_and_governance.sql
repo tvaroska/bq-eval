@@ -114,9 +114,17 @@ active_wt AS (
     pt_commitment_months,
     spillover_tier
   FROM `${WORKLOAD_THRESHOLDS_RELATION}`
+  WHERE effective_to IS NULL
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id
-    ORDER BY updated_at DESC, COALESCE(autonomy_tier, '') DESC, COALESCE(lifecycle_track_policy, '') DESC, COALESCE(funded_gsus, -1.0) DESC, COALESCE(pt_commitment_months, -1) DESC, COALESCE(spillover_tier, '') DESC
+    ORDER BY
+      COALESCE(effective_from, TIMESTAMP '1970-01-01 00:00:00 UTC') DESC,
+      updated_at DESC,
+      COALESCE(autonomy_tier, '') DESC,
+      COALESCE(lifecycle_track_policy, '') DESC,
+      COALESCE(funded_gsus, -1.0) DESC,
+      COALESCE(pt_commitment_months, -1) DESC,
+      COALESCE(spillover_tier, '') DESC
   ) = 1
 ),
 active_alloc AS (

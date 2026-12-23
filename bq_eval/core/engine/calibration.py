@@ -41,6 +41,10 @@ class AgreementGateVerdict:
     paired_count: int
     required_ac2: float
     required_pairs: int
+    n_pos: int = 0
+    n_neg: int = 0
+    dual_pairs: int = 0
+    required_ref_per_class: int = MIN_CALIBRATED_REF_PER_CLASS
 
 
 _CANONICAL_RISK_TIERS: dict[str, str] = {
@@ -549,6 +553,10 @@ def evaluate_calibration_agreement_gate(  # noqa: PLR0913
         paired_count=len(human_ordinal_scores),
         required_ac2=eff_ac2,
         required_pairs=min_pairs,
+        n_pos=n_pos,
+        n_neg=n_neg,
+        dual_pairs=dual_pairs,
+        required_ref_per_class=MIN_CALIBRATED_REF_PER_CLASS,
     )
 
 

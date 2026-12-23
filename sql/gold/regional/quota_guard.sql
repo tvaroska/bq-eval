@@ -274,12 +274,106 @@ BEGIN
         per_app_default_token_cap
       FROM `agent_eval.v_step2_daily_quota_status`
     ),
+    active_allowlist_state AS (
+      SELECT COUNT(*) > 0 AS has_active_rules
+      FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models`
+      WHERE effective_from <= v_now_utc
+        AND (effective_to IS NULL OR effective_to > v_now_utc)
+    ),
+    active_apps AS (
+      SELECT
+        app_id,
+        environment,
+        business_unit,
+        risk_tier
+      FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`
+      WHERE effective_to IS NULL
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY app_id
+        ORDER BY effective_from DESC, COALESCE(risk_tier, '') DESC, COALESCE(business_unit, '') DESC
+      ) = 1
+    ),
     recent_scored AS (
       SELECT DISTINCT trace_id, rubric_id
       FROM `${PROJECT_ID}.${GOLD_INTERNAL_DATASET}.eval_results`
       WHERE DATE(evaluated_at) >= DATE_SUB(v_quota_date_utc, INTERVAL 7 DAY)
         AND rubric_id = p_rubric_id
         AND NOT COALESCE(is_synthetic, FALSE)
+    ),
+    candidate_allowlist AS (
+      -- Mirror eval_gates.sql scope matching and suffix normalization; NULL ZDR/status fail closed, DENY beats ALLOW.
+      SELECT
+        cand.trace_id,
+        cand.rubric_id,
+        COALESCE(
+          am.is_allowed
+          AND am.zdr_allowed
+          AND am.invokable_status = 'active'
+          AND (am.eol_date IS NULL OR am.eol_date >= v_quota_date_utc),
+          FALSE
+        ) AS rule_permits,
+        am.model IS NOT NULL AS rule_matched,
+        als.has_active_rules
+      FROM `agent_eval.v_step2_trace_rubric_prompts` AS cand
+      CROSS JOIN active_allowlist_state AS als
+      LEFT JOIN active_apps AS ar
+        ON COALESCE(cand.apphub_application_id, 'unregistered_app') = ar.app_id
+      LEFT JOIN `${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models` AS am
+        ON am.model = REGEXP_REPLACE(
+          REGEXP_REPLACE(REGEXP_REPLACE(TRIM(v_rubric_model), r'@.*$', ''), r'^.*/', ''),
+          r'-(?:\d{3}|ga|rc|qcd|preview)$',
+          ''
+        )
+        AND am.effective_from <= v_now_utc
+        AND (am.effective_to IS NULL OR am.effective_to > v_now_utc)
+        AND (
+          am.app_id IS NULL
+          OR am.app_id = '*'
+          OR am.app_id = COALESCE(cand.apphub_application_id, 'unregistered_app')
+        )
+        AND (
+          am.region IS NULL
+          OR am.region = '*'
+          OR LOWER(am.region) = LOWER('${SOURCE_REGION}')
+        )
+        AND (
+          am.environment IS NULL
+          OR am.environment = '*'
+          OR LOWER(am.environment) = LOWER(COALESCE(ar.environment, ''))
+        )
+        AND (
+          am.business_unit IS NULL
+          OR am.business_unit = '*'
+          OR LOWER(am.business_unit) = LOWER(COALESCE(cand.business_unit, ar.business_unit, 'unassigned_bu'))
+        )
+        AND (
+          am.risk_tier IS NULL
+          OR am.risk_tier = '*'
+          OR am.risk_tier = COALESCE(ar.risk_tier, 'RL-1')
+        )
+      WHERE cand.rubric_id = p_rubric_id
+        AND cand.trace_start_time >= TIMESTAMP_SUB(v_now_utc, INTERVAL v_lookback_hours HOUR)
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY cand.trace_id
+        ORDER BY
+          IF(am.app_id = COALESCE(cand.apphub_application_id, 'unregistered_app'), 0, 1) ASC,
+          IF(am.business_unit IS NOT NULL AND am.business_unit != '*', 0, 1) ASC,
+          IF(am.risk_tier IS NOT NULL AND am.risk_tier != '*', 0, 1) ASC,
+          IF(am.environment IS NOT NULL AND am.environment != '*', 0, 1) ASC,
+          IF(am.region IS NOT NULL AND am.region != '*', 0, 1) ASC,
+          am.effective_from DESC,
+          IF(
+            COALESCE(
+              am.is_allowed
+              AND am.zdr_allowed
+              AND am.invokable_status = 'active'
+              AND (am.eol_date IS NULL OR am.eol_date >= v_quota_date_utc),
+              FALSE
+            ),
+            1,
+            0
+          ) ASC
+      ) = 1
     ),
     raw_candidates AS (
       SELECT
@@ -289,7 +383,7 @@ BEGIN
           'ERROR_OR_SLA_TAIL',
           CONCAT(
             'CANARY_',
-            CAST(LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 10))) AS STRING),
+            CAST(LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 5))) AS STRING),
             'PCT'
           )
         ) AS sampling_stratum,
@@ -298,6 +392,9 @@ BEGIN
         gq.global_remaining_today
       FROM `agent_eval.v_step2_trace_rubric_prompts` AS cand
       CROSS JOIN global_quota AS gq
+      INNER JOIN candidate_allowlist AS ca
+        ON cand.trace_id = ca.trace_id
+        AND cand.rubric_id = ca.rubric_id
       LEFT JOIN `agent_eval.v_step2_app_daily_quota_status` AS app_q
         ON cand.apphub_application_id = app_q.apphub_application_id
       LEFT JOIN recent_scored AS existing
@@ -305,9 +402,10 @@ BEGIN
         AND cand.rubric_id = existing.rubric_id
       WHERE cand.rubric_id = p_rubric_id
         AND cand.trace_start_time >= TIMESTAMP_SUB(v_now_utc, INTERVAL v_lookback_hours HOUR)
+        AND IF(ca.rule_matched, ca.rule_permits, NOT ca.has_active_rules)
         AND (
           cand.tail_class IN ('LOOP_OR_ERROR_TAIL', 'HEALTHY_SLOW')
-          OR ABS(MOD(FARM_FINGERPRINT(CONCAT(v_eval_run_id, ':', cand.trace_id)), 100)) < LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 10)))
+          OR ABS(MOD(FARM_FINGERPRINT(CONCAT(v_eval_run_id, ':', cand.trace_id)), 100)) < LEAST(100, GREATEST(0, COALESCE(p_canary_sample_pct, 5)))
         )
         AND existing.trace_id IS NULL
     ),
@@ -316,7 +414,7 @@ BEGIN
         *,
         SUM(est_call_tokens) OVER (
           PARTITION BY apphub_application_id
-          ORDER BY trace_start_time, trace_id
+          ORDER BY IF(sampling_stratum = 'ERROR_OR_SLA_TAIL', 0, 1), trace_start_time, trace_id
         ) AS app_cumulative_tokens
       FROM raw_candidates
     ),
@@ -324,7 +422,7 @@ BEGIN
       SELECT
         *,
         SUM(est_call_tokens) OVER (
-          ORDER BY trace_start_time, apphub_application_id, trace_id
+          ORDER BY IF(sampling_stratum = 'ERROR_OR_SLA_TAIL', 0, 1), trace_start_time, apphub_application_id, trace_id
         ) AS global_cumulative_tokens
       FROM app_budgeted
       WHERE app_cumulative_tokens <= app_remaining_today

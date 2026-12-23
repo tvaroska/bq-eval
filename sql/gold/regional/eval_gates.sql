@@ -486,21 +486,6 @@ active_skills AS (
       COALESCE(protected_block_sha256, '') DESC
   ) = 1
 ),
-active_wt AS (
-  -- Deduplicate threshold history to newest updated_at per app so multiple rows never double traces.
-  SELECT *
-  FROM `agent_eval.workload_thresholds`
-  QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY apphub_application_id
-    ORDER BY
-      updated_at DESC,
-      sla_latency_ms DESC,
-      COALESCE(max_tool_calls, -1) DESC,
-      COALESCE(max_repeated_tool_calls, -1) DESC,
-      COALESCE(cost_center, '') DESC,
-      COALESCE(funded_gsus, -1.0) DESC
-  ) = 1
-),
 base_eval AS (
   SELECT
     t.trace_id,
@@ -512,7 +497,7 @@ base_eval AS (
     t.outcome_id,
     t.multiple_outcome_ids,
     COALESCE(outs.outcome_owner, t.trace_owner_app_id) AS outcome_owner,
-    COALESCE(wf.source_mode, JSON_VALUE(t.labels, '$.workflow_name')) AS source_mode,
+    COALESCE(wf.source_mode, t.workflow_name) AS source_mode,
     t.skill_name AS skill_id,
     COALESCE(wf.skill_version, tgr.tool_skill_version) AS skill_version,
     t.skill_sha256,
@@ -550,11 +535,8 @@ base_eval AS (
     COALESCE(tgr.orphan_commit_cnt, 0) AS orphan_commit_count,
     tgr.sample_args_sha256,
     tgr.sample_approved_args_sha256,
-    JSON_VALUE(t.labels, '$.agent_version') AS agent_version,
-    COALESCE(
-      NULLIF(TRIM(JSON_VALUE(t.labels, '$.context_layer_sha256')), ''),
-      NULLIF(TRIM(JSON_VALUE(t.labels, '$.ontology_version')), '')
-    ) AS context_layer_sha256,
+    t.agent_version,
+    t.context_layer_sha256,
     -- Identity gate fails on user spoofing, unregistered regulated tools, or unattested regulated writes.
     (
       NOT t.identity_spoof_detected
@@ -718,8 +700,23 @@ base_eval AS (
     ON t.trace_id = wf.trace_id
   LEFT JOIN tool_governance AS tgr
     ON t.trace_id = tgr.trace_id
-  LEFT JOIN active_wt AS wt
+  -- Join SCD-2 workload_thresholds as of trace_start_time so historical re-runs preserve prior gates (SQL-018).
+  LEFT JOIN `agent_eval.workload_thresholds` AS wt
     ON COALESCE(t.trace_owner_app_id, 'unregistered_app') = wt.apphub_application_id
+    AND (wt.effective_from IS NULL OR wt.effective_from <= t.trace_start_time)
+    AND (wt.effective_to IS NULL OR t.trace_start_time < wt.effective_to)
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY t.trace_id
+    ORDER BY
+      IF(wt.apphub_application_id IS NOT NULL, 0, 1) ASC,
+      COALESCE(wt.effective_from, TIMESTAMP '1970-01-01 00:00:00 UTC') DESC,
+      wt.updated_at DESC,
+      wt.sla_latency_ms DESC,
+      COALESCE(wt.max_tool_calls, -1) DESC,
+      COALESCE(wt.max_repeated_tool_calls, -1) DESC,
+      COALESCE(wt.cost_center, '') DESC,
+      COALESCE(wt.funded_gsus, -1.0) DESC
+  ) = 1
 ),
 scored_eval AS (
   SELECT

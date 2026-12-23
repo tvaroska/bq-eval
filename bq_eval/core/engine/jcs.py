@@ -100,7 +100,7 @@ def jcs_canonicalize_json(raw_json: str) -> str | None:
         if canon is None or len(canon.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
             return None
         return canon
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, OverflowError, UnicodeEncodeError):
         return None
 
 
@@ -121,7 +121,7 @@ def jcs_tool_args_canonicalize(tool_name: str, arguments: object) -> str | None:
         if canon is None or len(canon.encode("utf-8")) > MAX_JCS_INPUT_BYTES:
             return None
         return canon
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, OverflowError, UnicodeEncodeError):
         return None
 
 

@@ -82,5 +82,9 @@
   {"name": "cache_read_input_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Sum of cache_read_tokens across model_calls in the trace (NULL when model_call_count = 0)."},
   {"name": "cache_write_input_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Sum of cache_write_tokens across model_calls in the trace (NULL when model_call_count = 0)."},
   {"name": "reasoning_output_tokens", "type": "INT64", "mode": "NULLABLE", "description": "Sum of reasoning_tokens across model_calls in the trace (NULL when model_call_count = 0)."},
+  {"name": "service_name", "type": "STRING", "mode": "NULLABLE", "description": "Materialized hot scalar service.name from root span labels to avoid repeated JSON parsing."},
+  {"name": "workflow_name", "type": "STRING", "mode": "NULLABLE", "description": "Materialized hot scalar workflow_name from root or earliest span labels."},
+  {"name": "agent_version", "type": "STRING", "mode": "NULLABLE", "description": "Materialized hot scalar agent_version from root or earliest span labels."},
+  {"name": "context_layer_sha256", "type": "STRING", "mode": "NULLABLE", "description": "Materialized hot scalar context_layer_sha256 or ontology_version from span labels."},
   {"name": "labels", "type": "JSON", "mode": "NULLABLE", "description": "Registered slice-only attributes JSON object."}
 ]

@@ -19,7 +19,7 @@ from bq_eval.core.contract.otel import (
     GenAISpanKind,
     OTelGenAISpanRecord,
 )
-from bq_eval.deploy.engine.bq_client import bq_cli_query_runner
+from bq_eval.deploy.engine.bq_client import bq_cli_query_runner, obtain_gcp_access_token
 
 
 @dataclass(frozen=True)
@@ -31,18 +31,7 @@ class VertexEndpointConfig:
 
 
 def gcloud_access_token() -> str:
-    gcloud_bin = shutil.which("gcloud")
-    if gcloud_bin is None:
-        raise OSError("`gcloud` CLI not found on PATH.")
-    proc = subprocess.run(  # noqa: S603
-        [gcloud_bin, "auth", "print-access-token"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-        raise OSError(f"Failed to obtain gcloud access token: {proc.stderr.strip()}")
-    return proc.stdout.strip()
+    return obtain_gcp_access_token(timeout_s=15.0)
 
 
 def to_int(val: object) -> int:

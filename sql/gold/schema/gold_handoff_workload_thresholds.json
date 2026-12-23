@@ -17,5 +17,7 @@
   {"name": "spillover_tier", "type": "STRING", "mode": "NULLABLE", "description": "Configured PayGo spillover tier."},
   {"name": "pt_commitment_months", "type": "INT64", "mode": "NULLABLE", "description": "Provisioned Throughput commitment term in months."},
   {"name": "updated_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC timestamp when thresholds were last updated."},
+  {"name": "effective_from", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "Optional SCD-2 inclusive UTC validity start timestamp for historical as-of joins."},
+  {"name": "effective_to", "type": "TIMESTAMP", "mode": "NULLABLE", "description": "Optional SCD-2 exclusive UTC validity end timestamp (NULL when currently active)."},
   {"name": "staged_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "UTC watermark timestamp when regional staging published this workload threshold row."}
 ]

@@ -321,6 +321,7 @@ def test_summary_contract_rejects_calibrated_without_rate() -> None:
     base_kwargs: dict[str, object] = {
         "apphub_application_id": "val-app",
         "rubric_id": "groundedness_4pt_v1",
+        "risk_tier": "RL-3b",
         "total_traces": 20,
         "production_traces": 20,
         "rule0_pass_rate": 1.0,
@@ -384,6 +385,49 @@ def test_summary_contract_rejects_calibrated_without_rate() -> None:
             calibrated_ci_95_lower=0.7,
             calibrated_ci_95_upper=0.98,
             passes_irr_gate=True,
+            gwet_ac2=0.85,
+            cost_per_verified_outcome_usd=0.05,
+        )
+
+    # ARCH-003: omitted, None, or blank risk_tier normalizes to strictest RL-1 (min 100 samples, AC2 >= 0.85).
+    no_tier_kwargs = {k: v for k, v in base_kwargs.items() if k != "risk_tier"}
+    for missing_tier in (None, "", "   "):
+        unjudged_default = SQLTraceEvalSummary(
+            **no_tier_kwargs,  # type: ignore[arg-type]
+            risk_tier=missing_tier,  # type: ignore[arg-type]
+            judged_samples=0,
+            calibration_status="UNJUDGED",
+            raw_judge_pass_rate=None,
+            calibrated_pass_rate=None,
+            calibrated_ci_95_lower=None,
+            calibrated_ci_95_upper=None,
+            cost_per_verified_outcome_usd=None,
+        )
+        assert unjudged_default.risk_tier == "RL-1"
+    with pytest.raises(ValidationError, match="judged_samples >= 100"):
+        SQLTraceEvalSummary(
+            **no_tier_kwargs,  # type: ignore[arg-type]
+            judged_samples=15,
+            calibration_status="CALIBRATED",
+            raw_judge_pass_rate=0.9,
+            calibrated_pass_rate=0.88,
+            calibrated_ci_95_lower=0.7,
+            calibrated_ci_95_upper=0.98,
+            passes_irr_gate=True,
+            gwet_ac2=0.90,
+            cost_per_verified_outcome_usd=0.05,
+        )
+    with pytest.raises(ValidationError, match=r"gwet_ac2 >= 0\.85"):
+        SQLTraceEvalSummary(
+            **no_tier_kwargs,  # type: ignore[arg-type]
+            judged_samples=100,
+            calibration_status="CALIBRATED",
+            raw_judge_pass_rate=0.9,
+            calibrated_pass_rate=0.88,
+            calibrated_ci_95_lower=0.7,
+            calibrated_ci_95_upper=0.98,
+            passes_irr_gate=True,
+            gwet_ac2=0.82,
             cost_per_verified_outcome_usd=0.05,
         )
 

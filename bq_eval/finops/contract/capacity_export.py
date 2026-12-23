@@ -98,6 +98,8 @@ class ReservationInput(BaseModel):
     """The reservation being charged back: units bought, its bill and its token capacity.
 
     A missing bill or capacity is filled by the engine from list figures per unit and hour.
+    `reservation_assumed` records when a warehouse export fell back to default units/figures
+    without explicit reservation flags or active `capacity_pools` rows (`AC-11`).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -105,6 +107,7 @@ class ReservationInput(BaseModel):
     provisioned_gsus: int = Field(..., ge=1, le=100_000)
     reserved_pt_fixed_cost_usd: NonNegFloat | None = None
     reserved_pt_capacity_tokens: PosFloat | None = None
+    reservation_assumed: bool = False
 
 
 class CostCenterAssignment(BaseModel):
@@ -136,6 +139,7 @@ class CapacityExportInputs(BaseModel):
     cost_centers: tuple[CostCenterAssignment, ...] = ()
     reservation: ReservationInput
     model: str | None = None
+    paygo_spillover_usd_per_1m_by_app: dict[str, NonNegFloat] | NonNegFloat = 0.15
     safety_headroom_ratio: float = 0.85
     max_hours: int = Field(default=720, ge=1, le=MAX_EXPORT_WINDOW_HOURS)
 
@@ -189,6 +193,7 @@ class CapacityExportEnvelope(BaseModel):
     burst_metrics_1m: tuple[BurstMetric1mRow, ...] = ()
     app_risk_governance: tuple[AppRiskGovernanceRow, ...] = ()
     lob_model_lifecycle: tuple[LobModelLifecycleRow, ...] = ()
+    reservation_assumed: bool = False
 
     @model_validator(mode="after")
     def _validate_region_coverage(self) -> CapacityExportEnvelope:
@@ -219,8 +224,10 @@ class CapacityExportEnvelope(BaseModel):
 
     @model_serializer(mode="wrap")
     def _omit_empty_marker_list(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        # A single-region export stays byte-identical to v1.2 apart from the version.
+        # A single-region export with explicit reservation stays byte-identical to v1.2 apart from version.
         data: dict[str, object] = handler(self)
         if not data.get("regions_without_schedule_request"):
             data.pop("regions_without_schedule_request", None)
+        if not data.get("reservation_assumed"):
+            data.pop("reservation_assumed", None)
         return data

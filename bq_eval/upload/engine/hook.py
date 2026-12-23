@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import re
@@ -23,6 +24,7 @@ from bq_eval.upload.contract.hook import (
 )
 
 _SAFE_RECORD_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_LOGGER = logging.getLogger(__name__)
 
 
 class AuditEnqueueError(RuntimeError):
@@ -36,12 +38,16 @@ class AuditWriteError(RuntimeError):
 class StorageWriter(Protocol):
     """Port for writing one Hive-partitioned Shape-3 record object to storage."""
 
+    supports_parquet: bool
+
     def write_record(self, ref_uri: str, serialized_line: str) -> None:
         """Persist one serialized BigLake row for `ref_uri`."""
 
 
 class LocalDirectoryStorageWriter:
     """Adapter writing Hive-partitioned JSONL files under a local root directory."""
+
+    supports_parquet: bool = False
 
     def __init__(self, root_dir: Path, *, base_path: str) -> None:
         self.root_dir = root_dir
@@ -83,6 +89,8 @@ def hive_partition_uri(
     """Build `(dt, hr, ref_uri)` under Hive `dt=YYYY-MM-DD/hr=HH/` layout (`specs/shapes.md`)."""
     if not _SAFE_RECORD_ID_RE.fullmatch(record_id):
         raise ValueError(f"Unsafe record_id: {record_id!r}")
+    if timestamp_utc.tzinfo is None or timestamp_utc.utcoffset() is None:
+        raise ValueError("timestamp_utc must be timezone-aware (UTC or explicit offset).")
     ts = timestamp_utc.astimezone(UTC)
     dt = ts.strftime("%Y-%m-%d")
     hr = ts.strftime("%H")
@@ -110,7 +118,7 @@ class AsyncReferenceUploadHook:
         start_worker: bool = True,
         on_write_error: Callable[[str, Exception], None] | None = None,
     ) -> None:
-        if config.upload_format == "parquet" and not getattr(writer, "supports_parquet", False):
+        if config.upload_format == "parquet" and not writer.supports_parquet:
             raise ValueError(
                 "upload_format='parquet' requires a Parquet-capable StorageWriter adapter "
                 "(default JSONL writers cannot emit binary Parquet files)."
@@ -164,8 +172,8 @@ class AsyncReferenceUploadHook:
             if self._on_write_error is not None:
                 try:
                     self._on_write_error(item.ref_uri, last_exc)
-                except Exception:  # noqa: BLE001, S110
-                    pass
+                except Exception as cb_exc:  # noqa: BLE001
+                    _LOGGER.debug("on_write_error callback failed for %s: %s", item.ref_uri, cb_exc)
         else:
             with self._lock:
                 self._written += 1
@@ -206,7 +214,13 @@ class AsyncReferenceUploadHook:
             upload_format=self.config.upload_format,
         )
         row_obj = {"ref_uri": ref_uri, "payload": payload}
-        serialized = json.dumps(row_obj, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+        serialized = json.dumps(
+            row_obj,
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
         effective_profile = payload_profile or self.config.payload_profile
         is_regulated = effective_profile == "regulated_worm"
         item = _QueuedItem(ref_uri=ref_uri, serialized_line=serialized, is_regulated=is_regulated)

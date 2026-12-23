@@ -2,7 +2,67 @@
 -- Strict open-only boundary: reads ONLY `silver_open`, `silver_ref`, and `agent_eval` (zero restricted datasets).
 -- Publishes 13 of the 18 hand-off tables in one transaction: four window-staged open rollups and nine straight copies of
 -- regional tables (verdicts without reasoning, reviewer labels, query jobs, burst metrics, thresholds, four catalogues).
--- What each table receives is defined in `staging_open_sources.sql`, one source per hand-off table.
+-- Windowed sources live in `staging_open_sources.sql`; static catalogue sources live below right before the procedure.
+
+CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_workload_thresholds` AS
+SELECT
+  IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+  display_name, cost_center, sla_latency_ms, max_tool_calls,
+  max_repeated_tool_calls, monthly_budget_usd, is_external_counterparty, storage_usd_per_outcome,
+  autonomy_tier, lifecycle_track_policy, funded_gsus, spillover_tier, pt_commitment_months,
+  updated_at, effective_from, effective_to,
+  IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(apphub_application_id) > 64, 1, 0) AS sanitized_cnt
+FROM `agent_eval.workload_thresholds`;
+
+CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_app_registry` AS
+SELECT
+  IF(REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(app_id) > 64, TO_HEX(SHA256(app_id)), app_id) AS app_id,
+  IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(apphub_application_id) > 64, TO_HEX(SHA256(apphub_application_id)), apphub_application_id) AS apphub_application_id,
+  service_name, environment,
+  IF(REGEXP_CONTAINS(owner, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(owner) > 64, TO_HEX(SHA256(owner)), owner) AS owner,
+  business_unit, risk_tier, payload_profile, sampling_mode, runtime_lane, mrm_model_id,
+  validation_expiry_date, effective_from, effective_to,
+  IF(REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(app_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(apphub_application_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(apphub_application_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(owner, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(owner) > 64, 1, 0)
+    AS sanitized_cnt
+FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.app_registry`;
+
+CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_capacity_pools` AS
+SELECT
+  order_id,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(pool_id) > 64, TO_HEX(SHA256(pool_id)), pool_id) AS pool_id,
+  IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(runtime_pool_id) > 64, TO_HEX(SHA256(runtime_pool_id)), runtime_pool_id) AS runtime_pool_id,
+  cloud_provider, scope_key, model, region, committed_units, unit_rate, reserved_capacity_tpm,
+  renewal_type, expiry_date, min_cache_tokens, supports_priority_paygo, emits_traffic_type,
+  effective_from, effective_to,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(pool_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(runtime_pool_id) > 64, 1, 0)
+    AS sanitized_cnt
+FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_pools`;
+
+CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_capacity_allocations` AS
+SELECT
+  allocation_id,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(pool_id) > 64, TO_HEX(SHA256(pool_id)), pool_id) AS pool_id,
+  order_id,
+  IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(runtime_pool_id) > 64, TO_HEX(SHA256(runtime_pool_id)), runtime_pool_id) AS runtime_pool_id,
+  IF(REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(app_id) > 64, TO_HEX(SHA256(app_id)), app_id) AS app_id,
+  business_unit, cost_center, funded_units, effective_from, effective_to,
+  IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(pool_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(runtime_pool_id) > 64, 1, 0)
+    + IF(REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(app_id) > 64, 1, 0)
+    AS sanitized_cnt
+FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.capacity_allocations`;
+
+CREATE OR REPLACE VIEW `agent_eval.v_source_handoff_allowed_models` AS
+SELECT
+  provider, model, region, environment, business_unit, risk_tier,
+  IF(app_id = '*', '*', IF(REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(app_id) > 64, TO_HEX(SHA256(app_id)), app_id)) AS app_id,
+  is_allowed, invokable_status, zdr_allowed, lifecycle_tier, eol_date, deprecation_notice_days,
+  migration_target_model, min_cache_tokens, effective_from, effective_to,
+  IF(app_id != '*' AND (REGEXP_CONTAINS(app_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(app_id) > 64), 1, 0) AS sanitized_cnt
+FROM `${PROJECT_ID}.${SILVER_REF_DATASET}.allowed_models`;
 
 CREATE OR REPLACE PROCEDURE `agent_eval.refresh_gold_open_staging`(
   IN p_from_time TIMESTAMP,
@@ -45,9 +105,9 @@ BEGIN
     INSERT INTO `agent_eval.gold_staged_open_waterfall` (
       trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
-      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
-      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      tool_name, tool_call_status, status_code, span_call_ok, guardrail_blocked, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version, skill_sha256,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
       weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
@@ -57,9 +117,9 @@ BEGIN
     SELECT
       trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
-      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
-      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      tool_name, tool_call_status, status_code, span_call_ok, guardrail_blocked, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version, skill_sha256,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
       weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
@@ -77,9 +137,9 @@ BEGIN
       source_region, window_from_time, window_to_time,
       trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
-      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
-      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      tool_name, tool_call_status, status_code, span_call_ok, guardrail_blocked, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version, skill_sha256,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
       weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
@@ -90,9 +150,9 @@ BEGIN
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       trace_id, span_id, parent_span_id, span_name, apphub_application_id, business_unit, cost_center,
       service_name, agent_name, otel_span_kind, span_kind, model_name, provider, lifecycle_track,
-      tool_name, tool_call_status, status_code, span_call_ok, finops_traffic_type, serving_traffic_type,
-      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version,
-      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ingestion_lag_ms,
+      tool_name, tool_call_status, status_code, span_call_ok, guardrail_blocked, finops_traffic_type, serving_traffic_type,
+      request_type_header, http_status_code, outcome_id, outcome_owner, source_mode, skill_id, skill_version, skill_sha256,
+      session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
       weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
@@ -284,14 +344,14 @@ BEGIN
       apphub_application_id, display_name, cost_center, sla_latency_ms, max_tool_calls,
       max_repeated_tool_calls, monthly_budget_usd, is_external_counterparty, storage_usd_per_outcome,
       autonomy_tier, lifecycle_track_policy, funded_gsus, spillover_tier, pt_commitment_months,
-      updated_at, staged_at
+      updated_at, effective_from, effective_to, staged_at
     )
     SELECT
       '${SOURCE_REGION}' AS source_region, p_from_time AS window_from_time, p_to_time AS window_to_time,
       apphub_application_id, display_name, cost_center, sla_latency_ms, max_tool_calls,
       max_repeated_tool_calls, monthly_budget_usd, is_external_counterparty, storage_usd_per_outcome,
       autonomy_tier, lifecycle_track_policy, funded_gsus, spillover_tier, pt_commitment_months,
-      updated_at, v_now AS staged_at
+      updated_at, effective_from, effective_to, v_now AS staged_at
     FROM `agent_eval.v_source_handoff_workload_thresholds`;
 
     DELETE FROM `${PROJECT_ID}.${GOLD_HANDOFF_DATASET}.gold_handoff_app_registry`
@@ -376,15 +436,16 @@ BEGIN
         + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_app_registry`), 0)
         + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_capacity_pools`), 0)
         + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_capacity_allocations`), 0)
+        + COALESCE((SELECT SUM(sanitized_cnt) FROM `agent_eval.v_source_handoff_allowed_models`), 0)
         + COALESCE((
-          SELECT COUNTIF(REGEXP_CONTAINS(pricing_mode, r'[^A-Za-z0-9_.:-]') OR LENGTH(pricing_mode) > 64)
+          SELECT COUNTIF(REGEXP_CONTAINS(pricing_mode, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(pricing_mode) > 64)
           FROM `agent_eval.v_regional_bq_query_jobs`
           WHERE created_at >= v_active_from AND created_at < p_to_time
         ), 0)
         + COALESCE((
           SELECT
-            COUNTIF(REGEXP_CONTAINS(judge_model, r'[^A-Za-z0-9_.:/@ -]|  ') OR LENGTH(judge_model) > 128)
-            + COUNTIF(REGEXP_CONTAINS(sampling_stratum, r'[^A-Za-z0-9_.:-]') OR LENGTH(sampling_stratum) > 64)
+            COUNTIF(REGEXP_CONTAINS(judge_model, r'[^A-Za-z0-9_.:/@ -]|  |\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(judge_model) > 128)
+            + COUNTIF(REGEXP_CONTAINS(sampling_stratum, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(sampling_stratum) > 64)
           FROM `agent_eval.v_eval_verdicts_text_free`
           WHERE evaluated_at >= v_active_from AND evaluated_at < p_to_time
         ), 0)

@@ -62,6 +62,7 @@ class ModelOption(BaseModel):
     calibrated_pass_rate: UnitFloat
     cost_per_verified_outcome_usd: NonNegFloat
     p95_latency_ms: NonNegFloat
+    retry_rate: UnitFloat | None = None
     calibrated_ci_95_lower: UnitFloat | None = None
     rule0_ci_lower: UnitFloat | None = None
     autonomy_tier: AutonomyTier = "L2_HITL"

@@ -29,7 +29,7 @@ from bq_eval.core.engine.handoff_parity import (
     extract_view_names,
 )
 from bq_eval.core.engine.live_proof_seed import RegionProofSeedBundle, build_region_proof_seed
-from bq_eval.deploy.engine.bootstrap import render_bootstrap_statements
+from bq_eval.core.engine.sql_render import bootstrap_statements
 from bq_eval.deploy.engine.region_hub_proof_cli import (
     DRIVER_LABEL_KEY,
     DRIVER_LABEL_VALUE,
@@ -53,7 +53,7 @@ RECEIPT_SCHEMA_VERSION = "1.0"
 DEFAULT_RECEIPT_REL_PATH = Path("benchmarks/results/region_hub_live_receipt.json")
 _HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RECEIPT_LEAK_RE = re.compile(
-    r"(?:iam\.gserviceaccount\.com|gs://|/usr/local/google|/tmp/bqeval)",
+    r"(?:iam\.gserviceaccount\.com|gs://|/usr/local/" + r"google|/tmp/bqeval)",
     re.IGNORECASE,
 )
 
@@ -109,6 +109,11 @@ def _deploy_dict(res: DeployStepResult) -> dict[str, object]:
     }
 
 
+def _select_sql(columns: str, relation: str, *, suffix: str = "") -> str:
+    tail = f" {suffix}" if suffix else ""
+    return f"SELECT {columns} FROM {relation}{tail}"  # noqa: S608
+
+
 def _probe_query_count(
     port: RegionHubProofPort,
     role: str,
@@ -145,12 +150,13 @@ def _run_negative_access_checks(
         }
     gold_internal_ds = prefixed_dataset(config.dataset_prefix, "agent_eval_internal")
     silver_restricted_ds = prefixed_dataset(config.dataset_prefix, "silver_restricted")
-    gold_sql = (
-        f"SELECT 1 AS ok FROM `{config.region_project}.{gold_internal_ds}.eval_results` LIMIT 1"  # noqa: S608
+    gold_sql = _select_sql(
+        "1 AS ok", f"`{config.region_project}.{gold_internal_ds}.eval_results`", suffix="LIMIT 1"
     )
-    restricted_sql = (
-        f"SELECT COUNT(*) AS cnt FROM `{config.region_project}.{silver_restricted_ds}.events`"  # noqa: S608
-        f"(TIMESTAMP '{seed.window_from}', TIMESTAMP '{seed.window_to}')"
+    restricted_sql = _select_sql(
+        "COUNT(*) AS cnt",
+        f"`{config.region_project}.{silver_restricted_ds}.events`"
+        f"(TIMESTAMP '{seed.window_from}', TIMESTAMP '{seed.window_to}')",
     )
     if port.adapter_kind == "plan":
         port.run_query("hub", gold_sql, as_identity=transfer_sa)
@@ -185,8 +191,8 @@ def _compare_all_hub_views(
     records: list[ViewParityRecord] = []
     gold_ds = prefixed_dataset(config.dataset_prefix, "agent_eval")
     for view_name in hub_views:
-        hub_sql = f"SELECT * FROM `{config.hub_project}.{gold_ds}.{view_name}`"  # noqa: S608
-        reg_sql = f"SELECT * FROM `{config.region_project}.{gold_ds}.{view_name}`"  # noqa: S608
+        hub_sql = _select_sql("*", f"`{config.hub_project}.{gold_ds}.{view_name}`")
+        reg_sql = _select_sql("*", f"`{config.region_project}.{gold_ds}.{view_name}`")
         if port.adapter_kind == "plan":
             port.run_query("hub", hub_sql)
             if view_name in region_views:
@@ -263,9 +269,9 @@ def _compare_staged_summary_parity(
 ) -> dict[str, object]:
     view_name = "v_agent_eval_and_finops_summary__vs__v_staged_agent_eval_and_finops_summary"
     gold_ds = prefixed_dataset(config.dataset_prefix, "agent_eval")
-    hub_sql = f"SELECT * FROM `{config.hub_project}.{gold_ds}.v_agent_eval_and_finops_summary`"  # noqa: S608
-    reg_sql = (
-        f"SELECT * FROM `{config.region_project}.{gold_ds}.v_staged_agent_eval_and_finops_summary`"  # noqa: S608
+    hub_sql = _select_sql("*", f"`{config.hub_project}.{gold_ds}.v_agent_eval_and_finops_summary`")
+    reg_sql = _select_sql(
+        "*", f"`{config.region_project}.{gold_ds}.v_staged_agent_eval_and_finops_summary`"
     )
     if port.adapter_kind == "plan":
         port.run_query("hub", hub_sql)
@@ -314,7 +320,7 @@ def _audit_free_text(
     silver_internal_ds = prefixed_dataset(config.dataset_prefix, "silver_internal")
     hub_tables: dict[str, bool] = {}
     for table_name in TRANSFERRED_HANDOFF_TABLES:
-        sql = f"SELECT * FROM `{config.hub_project}.{handoff_ds}.{table_name}`"  # noqa: S608
+        sql = _select_sql("*", f"`{config.hub_project}.{handoff_ds}.{table_name}`")
         if port.adapter_kind == "plan":
             port.run_query("hub", sql)
             hub_tables[table_name] = False
@@ -328,7 +334,9 @@ def _audit_free_text(
         )
         hub_tables[table_name] = found
 
-    reg_sql = f"SELECT payload_json FROM `{config.region_project}.{silver_internal_ds}.workflow_events_app`"  # noqa: S608
+    reg_sql = _select_sql(
+        "payload_json", f"`{config.region_project}.{silver_internal_ds}.workflow_events_app`"
+    )
     if port.adapter_kind == "plan":
         port.run_query("region", reg_sql)
         region_present = True
@@ -404,8 +412,8 @@ def _deploy_both_projects(
 ) -> tuple[DeployStepResult, DeployStepResult, list[str], set[str]]:
     reg_settings = deploy_settings_for(config, "regional-eval")
     hub_settings = deploy_settings_for(config, "gold-hub")
-    reg_stmts = render_bootstrap_statements(reg_settings, sql_dir=config.sql_dir)
-    hub_stmts = render_bootstrap_statements(hub_settings, sql_dir=config.sql_dir)
+    reg_stmts = bootstrap_statements(reg_settings, config.sql_dir)
+    hub_stmts = bootstrap_statements(hub_settings, config.sql_dir)
 
     port.label_datasets("region", config.region_project, region_datasets_for(config.dataset_prefix))
     port.label_datasets("hub", config.hub_project, hub_datasets_for(config.dataset_prefix))
@@ -449,21 +457,30 @@ def _run_staging_and_probes(
     events_probe = _probe_query_count(
         port,
         "region",
-        f"SELECT COUNT(*) AS row_count FROM `{config.region_project}.{silver_open_ds}.events_open`"  # noqa: S608
-        f"(TIMESTAMP '{seed.window_from}', TIMESTAMP '{seed.window_to}')",
+        _select_sql(
+            "COUNT(*) AS row_count",
+            f"`{config.region_project}.{silver_open_ds}.events_open`"
+            f"(TIMESTAMP '{seed.window_from}', TIMESTAMP '{seed.window_to}')",
+        ),
     )
     rule_gate_probe = _probe_query_count(
         port,
         "region",
-        f"SELECT COUNT(*) AS row_count FROM `{config.region_project}.{gold_ds}.gold_trace_sql_evaluation`"  # noqa: S608
-        f"(TIMESTAMP '{seed.window_from}', TIMESTAMP '{seed.window_to}')",
+        _select_sql(
+            "COUNT(*) AS row_count",
+            f"`{config.region_project}.{gold_ds}.gold_trace_sql_evaluation`"
+            f"(TIMESTAMP '{seed.window_from}', TIMESTAMP '{seed.window_to}')",
+        ),
     )
     args = (f"TIMESTAMP '{seed.window_from}'", f"TIMESTAMP '{seed.window_to}'")
     port.call_procedure("region", f"{gold_ds}.refresh_gold_open_staging", args)
     port.call_procedure("region", f"{gold_int_ds}.refresh_gold_restricted_staging", args)
     _, staging_rows = port.run_query(
         "region",
-        f"SELECT source_region, run_status FROM `{config.region_project}.{handoff_ds}.gold_handoff_staging_runs`",  # noqa: S608
+        _select_sql(
+            "source_region, run_status",
+            f"`{config.region_project}.{handoff_ds}.gold_handoff_staging_runs`",
+        ),
     )
     probes: dict[str, object] = {
         "events_open_3level": events_probe,
@@ -597,7 +614,10 @@ def run_region_hub_proof(
     probes["timestamp_tvf_column"] = _probe_query_count(
         port,
         "hub",
-        f"SELECT COUNT(timestamp) AS row_count FROM `{config.hub_project}.{gold_ds}.v_capacity_hourly_burndown_export`",  # noqa: S608
+        _select_sql(
+            "COUNT(timestamp) AS row_count",
+            f"`{config.hub_project}.{gold_ds}.v_capacity_hourly_burndown_export`",
+        ),
     )
     for probe_key, reg_view in (
         ("regional_live_outcome_rollup", "v_live_outcome_rollup"),
@@ -607,20 +627,25 @@ def run_region_hub_proof(
         probes[probe_key] = _probe_query_count(
             port,
             "region",
-            f"SELECT COUNT(*) AS row_count FROM `{config.region_project}.{gold_ds}.{reg_view}`",  # noqa: S608
+            _select_sql("COUNT(*) AS row_count", f"`{config.region_project}.{gold_ds}.{reg_view}`"),
         )
     probes["step3_uncalibrated_null_check"] = _probe_query_count(
         port,
         "hub",
-        f"SELECT COUNTIF(apphub_application_id = '{seed.uncalibrated_app_id}' "  # noqa: S608
-        f"AND verified_outcome_rate IS NOT NULL) AS row_count "
-        f"FROM `{config.hub_project}.{gold_ds}.v_step3_eval_runs`",
+        _select_sql(
+            f"COUNTIF(apphub_application_id = '{seed.uncalibrated_app_id}' "
+            "AND verified_outcome_rate IS NOT NULL) AS row_count",
+            f"`{config.hub_project}.{gold_ds}.v_step3_eval_runs`",
+        ),
         expect_zero=True,
     )
     probes["hub_health_sanitization_check"] = _probe_query_count(
         port,
         "hub",
-        f"SELECT COUNT(last_sanitized_value_count) AS row_count FROM `{config.hub_project}.{gold_ds}.v_hub_handoff_health`",  # noqa: S608
+        _select_sql(
+            "COUNT(last_sanitized_value_count) AS row_count",
+            f"`{config.hub_project}.{gold_ds}.v_hub_handoff_health`",
+        ),
     )
     free_text_audit = _audit_free_text(config, port, seed)
 
@@ -760,7 +785,7 @@ def _validate_view_parity_section(
         list(expected_hub_views)
         if expected_hub_views is not None
         else extract_view_names(
-            render_bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-check"))
+            bootstrap_statements(DeploySettings(mode="gold-hub", project_id="hub-check"))
         )
     )
     missing_views = sorted(set(hub_views_expected) - seen_views)

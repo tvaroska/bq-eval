@@ -29,7 +29,7 @@ def _json_array_agg_elem(raw: object) -> object:
 class _DescOrderVal:
     __slots__ = ("val",)
 
-    def __init__(self, val: object) -> None:
+    def __init__(self, val: int | float | str) -> None:
         self.val = val
 
     def __eq__(self, other: object) -> bool:
@@ -38,7 +38,11 @@ class _DescOrderVal:
     def __lt__(self, other: object) -> bool:
         if not isinstance(other, _DescOrderVal):
             return NotImplemented
-        return bool(self.val > other.val)  # type: ignore[operator]
+        if isinstance(self.val, str) and isinstance(other.val, str):
+            return self.val > other.val
+        if isinstance(self.val, (int, float)) and isinstance(other.val, (int, float)):
+            return self.val > other.val
+        return str(self.val) > str(other.val)
 
 
 def _typed_order_key(

@@ -1,4 +1,5 @@
--- Hub Region-Keyed FinOps Monitoring, Reconciliation, 3-Pool FOCUS 1.2, Session & SLO Views (`ADR-001`, `ADR-048`, `ADR-056`, `ADR-057`).
+-- Hub Region-Keyed FinOps Monitoring, Reconciliation, Session, SLO Burn & Hygiene Views (`ADR-001`, `ADR-048`, `ADR-056`, `ADR-057`, `H-3`).
+-- 3-Pool FOCUS 1.2 chargeback lives in `sql/gold/hub/finops_cost.sql`.
 -- Deployed in `gold-hub` and colocated `gold` modes; every view carries `source_region` so multi-region rows never pool.
 -- Outward capacity (live & staged), governance, and lifecycle contract views live in `sql/gold/outward/hub_capacity_and_governance.sql`.
 
@@ -46,414 +47,6 @@ SELECT
   END AS reconciliation_status
 FROM `${REQUEST_RECONCILIATION_RELATION}`
 GROUP BY 1, 2, 3, 4;
-
-CREATE OR REPLACE VIEW `agent_eval.v_focus_three_pool_hourly_chargeback` AS
-WITH lane_raw AS (
-  SELECT
-    TIMESTAMP_TRUNC(w.start_time, HOUR) AS usage_hour,
-    w.source_region,
-    w.apphub_application_id,
-    CASE
-      WHEN w.finops_traffic_type IN ('production_inference', 'conflict_escalation') THEN 'prod'
-      WHEN w.finops_traffic_type IN ('agent_gym_eval', 'autorater_judge', 'shadow_eval') THEN 'eval'
-      WHEN w.finops_traffic_type = 'optimize' THEN 'optimize'
-      ELSE 'prod'
-    END AS traffic_lane,
-    SUM(IF(UPPER(w.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0)) AS raw_pt_burndown_tokens,
-    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0)) AS raw_paygo_burndown_tokens,
-    COUNTIF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND w.span_cost_usd IS NULL) AS unpriced_paygo_spans,
-    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(w.span_cost_usd, 0.0), 0.0)) AS raw_paygo_spillover_usd,
-    SUM(w.weighted_burndown_tokens) AS raw_total_weighted_burndown_tokens,
-    COUNTIF(w.span_cost_usd IS NULL) AS unpriced_spans,
-    SUM(COALESCE(w.span_cost_usd, 0.0)) AS raw_list_equivalent_cost_usd
-  FROM `agent_eval.v_trace_waterfall` AS w
-  WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
-  GROUP BY 1, 2, 3, 4
-),
-region_bounds AS (
-  SELECT
-    source_region,
-    MIN(usage_hour) AS min_hour,
-    MAX(usage_hour) AS max_hour
-  FROM lane_raw
-  GROUP BY 1
-),
-active_hours AS (
-  SELECT
-    b.source_region,
-    usage_hour
-  FROM region_bounds AS b
-  CROSS JOIN UNNEST(GENERATE_TIMESTAMP_ARRAY(b.min_hour, b.max_hour, INTERVAL 1 HOUR)) AS usage_hour
-),
-reg_rows AS (
-  SELECT
-    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
-    app_id,
-    apphub_application_id,
-    service_name,
-    environment,
-    effective_from,
-    effective_to
-  FROM `${APP_REGISTRY_RELATION}`
-),
--- Join SCD-2 app_registry, capacity_allocations, and capacity_pools as of usage_hour so re-runs keep historical pool shares (`specs/capacity.md`).
-active_apps AS (
-  SELECT h.source_region, h.usage_hour, r.app_id
-  FROM active_hours AS h
-  INNER JOIN reg_rows AS r
-    ON h.source_region = r.source_region
-    AND r.effective_from <= h.usage_hour
-    AND (r.effective_to IS NULL OR h.usage_hour < r.effective_to)
-  QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY h.source_region, h.usage_hour, r.app_id
-    ORDER BY r.effective_from DESC, COALESCE(r.apphub_application_id, '') DESC, COALESCE(r.service_name, '') DESC, COALESCE(r.environment, '') DESC
-  ) = 1
-),
-active_wt AS (
-  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, cost_center, funded_gsus
-  FROM `${WORKLOAD_THRESHOLDS_RELATION}`
-  QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id
-    ORDER BY updated_at DESC, COALESCE(cost_center, '') DESC, COALESCE(funded_gsus, -1.0) DESC, sla_latency_ms DESC
-  ) = 1
-),
-alloc_rows AS (
-  SELECT
-    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
-    app_id,
-    cost_center,
-    runtime_pool_id,
-    funded_units,
-    effective_from,
-    effective_to
-  FROM `${CAPACITY_ALLOCATIONS_RELATION}`
-  WHERE app_id IS NOT NULL
-),
-active_alloc AS (
-  SELECT
-    h.source_region,
-    h.usage_hour,
-    ca.app_id,
-    MAX(ca.cost_center) AS cost_center,
-    ca.runtime_pool_id,
-    COALESCE(ca.runtime_pool_id, '__unpooled__') AS pool_key,
-    SUM(ca.funded_units) AS funded_gsus
-  FROM active_hours AS h
-  INNER JOIN alloc_rows AS ca
-    ON h.source_region = ca.source_region
-    AND ca.effective_from <= h.usage_hour
-    AND (ca.effective_to IS NULL OR h.usage_hour < ca.effective_to)
-  GROUP BY 1, 2, 3, 5, 6
-),
-app_funding AS (
-  SELECT
-    a.source_region,
-    a.usage_hour,
-    a.app_id AS apphub_application_id,
-    COALESCE(ca.cost_center, wt.cost_center, 'UNASSIGNED') AS cost_center,
-    ca.runtime_pool_id,
-    COALESCE(ca.pool_key, '__unpooled__') AS pool_key,
-    COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0) AS funded_gsus,
-    COALESCE(
-      SAFE_DIVIDE(
-        COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0),
-        NULLIF(SUM(COALESCE(ca.funded_gsus, wt.funded_gsus, 0.0)) OVER (PARTITION BY a.source_region, a.usage_hour, a.app_id), 0.0)
-      ),
-      SAFE_DIVIDE(1.0, CAST(COUNT(*) OVER (PARTITION BY a.source_region, a.usage_hour, a.app_id) AS FLOAT64))
-    ) AS app_pool_share
-  FROM active_apps AS a
-  LEFT JOIN active_alloc AS ca ON a.source_region = ca.source_region AND a.usage_hour = ca.usage_hour AND a.app_id = ca.app_id
-  LEFT JOIN active_wt AS wt ON a.source_region = wt.source_region AND a.app_id = wt.apphub_application_id
-),
-pool_rows AS (
-  SELECT
-    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
-    runtime_pool_id,
-    renewal_type,
-    committed_units,
-    unit_rate,
-    reserved_capacity_tpm,
-    effective_from,
-    effective_to
-  FROM `${CAPACITY_POOLS_RELATION}`
-),
-pool_orders AS (
-  SELECT
-    h.source_region,
-    h.usage_hour,
-    cp.runtime_pool_id,
-    COALESCE(SUM(cp.committed_units), 0.0) AS pool_committed_units,
-    COALESCE(SUM(cp.committed_units * COALESCE(cp.unit_rate, 0.0)), 0.0) AS pool_hourly_fixed_cost_usd,
-    IF(
-      COUNTIF(cp.reserved_capacity_tpm IS NULL) = 0 AND SUM(cp.reserved_capacity_tpm) > 0.0,
-      SUM(cp.reserved_capacity_tpm) * 60.0,
-      CAST(NULL AS FLOAT64)
-    ) AS pool_reserved_capacity_tokens,
-    SAFE_DIVIDE(
-      SUM(IF(cp.renewal_type = 'FIXED_TERM', cp.committed_units, 0.0)),
-      NULLIF(SUM(cp.committed_units), 0.0)
-    ) AS fixed_term_order_share,
-    SAFE_DIVIDE(
-      SUM(IF(cp.renewal_type = 'AUTO_RENEW', cp.committed_units, 0.0)),
-      NULLIF(SUM(cp.committed_units), 0.0)
-    ) AS auto_renew_order_share
-  FROM active_hours AS h
-  INNER JOIN pool_rows AS cp
-    ON h.source_region = cp.source_region
-    AND cp.effective_from <= h.usage_hour
-    AND (cp.effective_to IS NULL OR h.usage_hour < cp.effective_to)
-  GROUP BY 1, 2, 3
-),
-pool_funding AS (
-  SELECT
-    source_region,
-    usage_hour,
-    pool_key,
-    COALESCE(SUM(funded_gsus), 0.0) AS pool_total_funded_gsus
-  FROM app_funding
-  GROUP BY 1, 2, 3
-),
-lane_hourly AS (
-  SELECT
-    lr.usage_hour,
-    lr.source_region,
-    lr.apphub_application_id,
-    COALESCE(af.cost_center, 'UNASSIGNED') AS cost_center,
-    af.runtime_pool_id,
-    COALESCE(af.pool_key, '__unpooled__') AS pool_key,
-    COALESCE(af.funded_gsus, 0.0) AS funded_gsus,
-    lr.traffic_lane,
-    lr.raw_pt_burndown_tokens * COALESCE(af.app_pool_share, 1.0) AS pt_burndown_tokens,
-    lr.raw_paygo_burndown_tokens * COALESCE(af.app_pool_share, 1.0) AS paygo_burndown_tokens,
-    IF(lr.unpriced_paygo_spans > 0, CAST(NULL AS FLOAT64), lr.raw_paygo_spillover_usd * COALESCE(af.app_pool_share, 1.0)) AS paygo_spillover_usd,
-    lr.raw_total_weighted_burndown_tokens * COALESCE(af.app_pool_share, 1.0) AS total_weighted_burndown_tokens,
-    IF(lr.unpriced_spans > 0, CAST(NULL AS FLOAT64), lr.raw_list_equivalent_cost_usd * COALESCE(af.app_pool_share, 1.0)) AS list_equivalent_cost_usd
-  FROM lane_raw AS lr
-  LEFT JOIN app_funding AS af
-    ON lr.source_region = af.source_region
-    AND lr.usage_hour = af.usage_hour
-    AND lr.apphub_application_id = af.apphub_application_id
-),
-hourly_totals AS (
-  SELECT
-    lh.*,
-    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key, lh.apphub_application_id) AS app_hour_burndown_tokens,
-    SUM(lh.total_weighted_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key) AS hour_total_burndown_tokens,
-    SUM(lh.pt_burndown_tokens) OVER (PARTITION BY lh.usage_hour, lh.source_region, lh.pool_key) AS hour_pt_burndown_tokens,
-    COALESCE(pf.pool_total_funded_gsus, 0.0) AS pool_total_funded_gsus,
-    COALESCE(po.pool_hourly_fixed_cost_usd, 0.0) AS pool_hourly_fixed_cost_usd,
-    po.pool_reserved_capacity_tokens,
-    COALESCE(po.fixed_term_order_share, 0.0) AS fixed_term_order_share,
-    COALESCE(po.auto_renew_order_share, 0.0) AS auto_renew_order_share
-  FROM lane_hourly AS lh
-  LEFT JOIN pool_funding AS pf ON lh.source_region = pf.source_region AND lh.usage_hour = pf.usage_hour AND lh.pool_key = pf.pool_key
-  LEFT JOIN pool_orders AS po ON lh.source_region = po.source_region AND lh.usage_hour = po.usage_hour AND lh.runtime_pool_id = po.runtime_pool_id
-),
-pool_hour_usage AS (
-  SELECT
-    source_region,
-    usage_hour,
-    runtime_pool_id,
-    SUM(pt_burndown_tokens) AS hour_pt_burndown_tokens
-  FROM lane_hourly
-  WHERE runtime_pool_id IS NOT NULL
-  GROUP BY 1, 2, 3
-),
-idle_by_pool AS (
-  SELECT
-    po.source_region,
-    po.usage_hour,
-    po.runtime_pool_id,
-    po.pool_committed_units,
-    po.pool_hourly_fixed_cost_usd,
-    po.pool_reserved_capacity_tokens,
-    COALESCE(po.fixed_term_order_share, 0.0) AS fixed_term_order_share,
-    COALESCE(po.auto_renew_order_share, 0.0) AS auto_renew_order_share,
-    IF(
-      po.pool_reserved_capacity_tokens IS NOT NULL
-        AND po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0) > 1e-6,
-      po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0),
-      0.0
-    ) AS idle_tokens,
-    CASE
-      WHEN po.pool_reserved_capacity_tokens IS NOT NULL AND po.pool_reserved_capacity_tokens > 0.0
-        THEN IF(
-          po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0) > 1e-6,
-          po.pool_hourly_fixed_cost_usd * SAFE_DIVIDE(
-            po.pool_reserved_capacity_tokens - COALESCE(pu.hour_pt_burndown_tokens, 0.0),
-            po.pool_reserved_capacity_tokens
-          ),
-          0.0
-        )
-      WHEN COALESCE(pu.hour_pt_burndown_tokens, 0.0) <= 0.0
-        THEN po.pool_hourly_fixed_cost_usd
-      ELSE 0.0
-    END AS idle_usd
-  FROM pool_orders AS po
-  LEFT JOIN pool_hour_usage AS pu
-    ON po.source_region = pu.source_region
-    AND po.usage_hour = pu.usage_hour
-    AND po.runtime_pool_id = pu.runtime_pool_id
-  WHERE po.pool_hourly_fixed_cost_usd > 0.0
-),
-idle_rows AS (
-  SELECT
-    source_region,
-    usage_hour,
-    'platform-shared-reservation' AS apphub_application_id,
-    'CC-PLATFORM-IDLE' AS cost_center,
-    'platform_idle' AS traffic_lane,
-    0.0 AS funded_gsus,
-    0.0 AS pt_burndown_tokens,
-    0.0 AS paygo_burndown_tokens,
-    SUM(idle_tokens) AS total_weighted_burndown_tokens,
-    COALESCE(
-      SAFE_DIVIDE(SUM(fixed_term_order_share * pool_committed_units), NULLIF(SUM(pool_committed_units), 0.0)),
-      0.0
-    ) AS fixed_term_order_share,
-    COALESCE(
-      SAFE_DIVIDE(SUM(auto_renew_order_share * pool_committed_units), NULLIF(SUM(pool_committed_units), 0.0)),
-      0.0
-    ) AS auto_renew_order_share,
-    FALSE AS daytime_pt_eval_optimize_violation,
-    0.0 AS funded_gsu_share,
-    0.0 AS demand_share,
-    0.0 AS pool3_tenant_burst_spillover_usd,
-    0.0 AS pool3_involuntary_spillover_usd,
-    0.0 AS list_equivalent_cost_usd,
-    SUM(pool_hourly_fixed_cost_usd) AS pool_hourly_fixed_cost_usd,
-    0.0 AS pool1_active_pt_usd,
-    0.0 AS pool2_waterfill_pt_usd,
-    SUM(idle_usd) AS pool2_unutilized_idle_usd,
-    IF(
-      COUNTIF(pool_reserved_capacity_tokens IS NOT NULL) > 0,
-      SUM(pool_reserved_capacity_tokens),
-      CAST(NULL AS FLOAT64)
-    ) AS pool_reserved_capacity_tokens
-  FROM idle_by_pool
-  WHERE idle_usd > 1e-9
-  GROUP BY 1, 2
-)
-SELECT
-  source_region,
-  usage_hour,
-  apphub_application_id,
-  cost_center,
-  traffic_lane,
-  funded_gsus,
-  pt_burndown_tokens,
-  paygo_burndown_tokens,
-  total_weighted_burndown_tokens,
-  fixed_term_order_share,
-  auto_renew_order_share,
-  -- Flag eval and optimize traffic consuming Provisioned Throughput during regional daytime hours (`specs/capacity.md`, `SQL-009`).
-  (
-    traffic_lane IN ('eval', 'optimize')
-    AND pt_burndown_tokens > 0.0
-    AND (
-      CASE
-        WHEN LOWER(source_region) LIKE 'europe-%' OR LOWER(source_region) LIKE 'eu-%'
-          THEN CAST(FORMAT_TIMESTAMP('%H', usage_hour) AS INT64) BETWEEN 7 AND 17
-        WHEN LOWER(source_region) LIKE 'asia-%'
-          OR LOWER(source_region) LIKE 'australia-%'
-          OR LOWER(source_region) LIKE 'me-%'
-          THEN CAST(FORMAT_TIMESTAMP('%H', usage_hour) AS INT64) BETWEEN 0 AND 10
-        ELSE CAST(FORMAT_TIMESTAMP('%H', usage_hour) AS INT64) BETWEEN 13 AND 23
-      END
-    )
-  ) AS daytime_pt_eval_optimize_violation,
-  COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) AS funded_gsu_share,
-  COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0) AS demand_share,
-  -- Match `chargeback_three_pool.py` capacity-entitlement rule against reserved capacity (or observed PT when capacity is omitted); fall back to demand share on PayGo-only telemetry (`SQL-009`, `M0-1`).
-  CASE
-    WHEN paygo_spillover_usd IS NULL THEN CAST(NULL AS FLOAT64)
-    WHEN paygo_spillover_usd <= 0.0 THEN 0.0
-    WHEN funded_gsus <= 0.0 THEN paygo_spillover_usd
-    WHEN COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NOT NULL
-      AND app_hour_burndown_tokens
-        > COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0)
-          * COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) + 1e-9
-      THEN paygo_spillover_usd
-    WHEN COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NULL
-      AND COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0)
-        > COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) + 1e-9
-      THEN paygo_spillover_usd
-    ELSE 0.0
-  END AS pool3_tenant_burst_spillover_usd,
-  CASE
-    WHEN paygo_spillover_usd IS NULL THEN CAST(NULL AS FLOAT64)
-    WHEN paygo_spillover_usd <= 0.0 THEN 0.0
-    WHEN funded_gsus > 0.0
-      AND (
-        (
-          COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NOT NULL
-          AND app_hour_burndown_tokens
-            <= COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0)
-              * COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) + 1e-9
-        )
-        OR (
-          COALESCE(pool_reserved_capacity_tokens, NULLIF(hour_pt_burndown_tokens, 0.0)) IS NULL
-          AND COALESCE(SAFE_DIVIDE(app_hour_burndown_tokens, NULLIF(hour_total_burndown_tokens, 0.0)), 0.0)
-            <= COALESCE(SAFE_DIVIDE(funded_gsus, NULLIF(pool_total_funded_gsus, 0.0)), 0.0) + 1e-9
-        )
-      )
-      THEN paygo_spillover_usd
-    ELSE 0.0
-  END AS pool3_involuntary_spillover_usd,
-  list_equivalent_cost_usd,
-  pool_hourly_fixed_cost_usd,
-  IF(
-    traffic_lane = 'prod' AND pt_burndown_tokens > 0.0,
-    pool_hourly_fixed_cost_usd * SAFE_DIVIDE(
-      pt_burndown_tokens,
-      IF(
-        pool_reserved_capacity_tokens IS NOT NULL,
-        GREATEST(pool_reserved_capacity_tokens, hour_pt_burndown_tokens),
-        NULLIF(hour_pt_burndown_tokens, 0.0)
-      )
-    ),
-    0.0
-  ) AS pool1_active_pt_usd,
-  IF(
-    traffic_lane IN ('eval', 'optimize') AND pt_burndown_tokens > 0.0,
-    pool_hourly_fixed_cost_usd * SAFE_DIVIDE(
-      pt_burndown_tokens,
-      IF(
-        pool_reserved_capacity_tokens IS NOT NULL,
-        GREATEST(pool_reserved_capacity_tokens, hour_pt_burndown_tokens),
-        NULLIF(hour_pt_burndown_tokens, 0.0)
-      )
-    ),
-    0.0
-  ) AS pool2_waterfill_pt_usd,
-  0.0 AS pool2_unutilized_idle_usd,
-  pool_reserved_capacity_tokens
-FROM hourly_totals
-UNION ALL
-SELECT
-  source_region,
-  usage_hour,
-  apphub_application_id,
-  cost_center,
-  traffic_lane,
-  funded_gsus,
-  pt_burndown_tokens,
-  paygo_burndown_tokens,
-  total_weighted_burndown_tokens,
-  fixed_term_order_share,
-  auto_renew_order_share,
-  daytime_pt_eval_optimize_violation,
-  funded_gsu_share,
-  demand_share,
-  pool3_tenant_burst_spillover_usd,
-  pool3_involuntary_spillover_usd,
-  list_equivalent_cost_usd,
-  pool_hourly_fixed_cost_usd,
-  pool1_active_pt_usd,
-  pool2_waterfill_pt_usd,
-  pool2_unutilized_idle_usd,
-  pool_reserved_capacity_tokens
-FROM idle_rows;
 
 CREATE OR REPLACE VIEW `agent_eval.v_interaction_session_lineage` AS
 WITH session_traces AS (
@@ -538,13 +131,16 @@ WHERE nudge_id IS NOT NULL
 GROUP BY 1, 2, 3;
 
 CREATE OR REPLACE VIEW `agent_eval.v_live_slo_and_429_breaches` AS
-WITH active_wt AS (
-  SELECT ${HANDOFF_SOURCE_REGION_EXPR} AS source_region, apphub_application_id, sla_latency_ms
+WITH wt_rows AS (
+  SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
+    apphub_application_id,
+    sla_latency_ms,
+    cost_center,
+    updated_at,
+    effective_from,
+    effective_to
   FROM `${WORKLOAD_THRESHOLDS_RELATION}`
-  QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY ${HANDOFF_SOURCE_REGION_EXPR}, apphub_application_id
-    ORDER BY updated_at DESC, sla_latency_ms DESC, COALESCE(cost_center, '') DESC
-  ) = 1
 ),
 bucketed AS (
   SELECT
@@ -555,12 +151,29 @@ bucketed AS (
     COUNT(*) AS span_count,
     COUNTIF(w.http_status_code = 429) AS http_429_count,
     COUNTIF(NOT w.span_call_ok OR w.status_code = 'ERROR') AS rule0_fail_count,
+    COUNTIF(w.http_status_code = 429 OR NOT w.span_call_ok OR w.status_code = 'ERROR') AS bad_span_count,
     APPROX_QUANTILES(w.latency_ms, 100)[OFFSET(95)] AS p95_latency_ms
   FROM `agent_eval.v_trace_waterfall` AS w
   WHERE w.model_name IS NOT NULL
     AND w.model_name != 'none'
     AND COALESCE(w.span_kind, 'chat') NOT IN ('execute_tool', 'retrieval')
   GROUP BY window_5m_start, w.source_region, w.apphub_application_id
+),
+-- Multi-window error-budget burn (5m short window vs 20m long window; lookbackRatio = 4 <= 4).
+burn_20m AS (
+  SELECT
+    b.source_region,
+    b.window_5m_start,
+    b.apphub_application_id,
+    SUM(b2.span_count) AS span_count_20m,
+    SUM(b2.bad_span_count) AS bad_span_count_20m
+  FROM bucketed AS b
+  INNER JOIN bucketed AS b2
+    ON b.source_region = b2.source_region
+    AND b.apphub_application_id = b2.apphub_application_id
+    AND b2.window_5m_start >= TIMESTAMP_SUB(b.window_5m_start, INTERVAL 15 MINUTE)
+    AND b2.window_5m_start <= b.window_5m_start
+  GROUP BY 1, 2, 3
 ),
 burst_5m AS (
   SELECT
@@ -574,36 +187,124 @@ burst_5m AS (
     SUM(caller_retry_count) AS burst_caller_retry_count
   FROM `${BURST_METRICS_RELATION}`
   GROUP BY 1, 2, 3
+),
+joined AS (
+  SELECT
+    b.source_region,
+    b.window_5m_start,
+    b.apphub_application_id,
+    b.span_count,
+    b.http_429_count,
+    b.rule0_fail_count,
+    b.bad_span_count,
+    b.p95_latency_ms,
+    COALESCE(wt.sla_latency_ms, 5000.0) AS sla_latency_ms,
+    COALESCE(bm.rate_limit_429_count, 0) AS rate_limit_429_count,
+    COALESCE(bm.capacity_contention_429_count, 0) AS capacity_contention_429_count,
+    COALESCE(bm.peak_burst_ratio, 0.0) AS peak_burst_ratio,
+    COALESCE(bm.gateway_failover_count, 0) AS gateway_failover_count,
+    COALESCE(bm.burst_caller_retry_count, 0) AS burst_caller_retry_count,
+    COALESCE(SAFE_DIVIDE(CAST(b.bad_span_count AS FLOAT64), NULLIF(CAST(b.span_count AS FLOAT64), 0.0)) / 0.01, 0.0) AS burn_rate_5m,
+    COALESCE(SAFE_DIVIDE(CAST(b20.bad_span_count_20m AS FLOAT64), NULLIF(CAST(b20.span_count_20m AS FLOAT64), 0.0)) / 0.01, 0.0) AS burn_rate_20m
+  FROM bucketed AS b
+  LEFT JOIN burn_20m AS b20
+    ON b.source_region = b20.source_region
+    AND b.window_5m_start = b20.window_5m_start
+    AND b.apphub_application_id = b20.apphub_application_id
+  LEFT JOIN wt_rows AS wt
+    ON b.source_region = wt.source_region
+    AND b.apphub_application_id = wt.apphub_application_id
+    AND (wt.effective_from IS NULL OR wt.effective_from <= b.window_5m_start)
+    AND (wt.effective_to IS NULL OR b.window_5m_start < wt.effective_to)
+  LEFT JOIN burst_5m AS bm
+    ON b.window_5m_start = bm.window_5m_start
+    AND b.source_region = bm.source_region
+    AND b.apphub_application_id = bm.apphub_application_id
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY b.source_region, b.window_5m_start, b.apphub_application_id
+    ORDER BY
+      IF(wt.apphub_application_id IS NOT NULL, 0, 1) ASC,
+      COALESCE(wt.effective_from, TIMESTAMP '1970-01-01 00:00:00 UTC') DESC,
+      wt.updated_at DESC,
+      wt.sla_latency_ms DESC,
+      COALESCE(wt.cost_center, '') DESC
+  ) = 1
 )
 SELECT
-  b.source_region,
-  b.window_5m_start,
-  b.apphub_application_id,
-  b.span_count,
-  b.http_429_count,
-  COALESCE(bm.rate_limit_429_count, 0) AS rate_limit_429_count,
-  COALESCE(bm.capacity_contention_429_count, 0) AS capacity_contention_429_count,
-  100.0 * SAFE_DIVIDE(b.http_429_count, NULLIF(b.span_count, 0)) AS http_429_rate_pct,
-  100.0 * SAFE_DIVIDE(b.rule0_fail_count, NULLIF(b.span_count, 0)) AS rule0_fail_rate_pct,
-  b.p95_latency_ms,
-  COALESCE(wt.sla_latency_ms, 5000.0) AS sla_latency_ms,
-  COALESCE(bm.peak_burst_ratio, 0.0) AS peak_burst_ratio,
-  COALESCE(bm.gateway_failover_count, 0) AS gateway_failover_count,
-  COALESCE(bm.burst_caller_retry_count, 0) AS burst_caller_retry_count,
+  source_region,
+  window_5m_start,
+  apphub_application_id,
+  span_count,
+  http_429_count,
+  rate_limit_429_count,
+  capacity_contention_429_count,
+  100.0 * SAFE_DIVIDE(http_429_count, NULLIF(span_count, 0)) AS http_429_rate_pct,
+  100.0 * SAFE_DIVIDE(rule0_fail_count, NULLIF(span_count, 0)) AS rule0_fail_rate_pct,
+  p95_latency_ms,
+  sla_latency_ms,
+  peak_burst_ratio,
+  gateway_failover_count,
+  burst_caller_retry_count,
+  4.0 AS burn_lookback_ratio,
+  burn_rate_5m,
+  burn_rate_20m,
+  (burn_rate_5m >= 14.4 AND burn_rate_20m >= 6.0) AS predictive_burn_alert,
+  CASE
+    WHEN burn_rate_5m >= 14.4 AND burn_rate_20m >= 14.4 THEN 'PAGE_FAST_BURN'
+    WHEN burn_rate_5m >= 6.0 AND burn_rate_20m >= 6.0 THEN 'TICKET_SLOW_BURN'
+    ELSE 'OK'
+  END AS burn_severity,
   (
-    b.p95_latency_ms > COALESCE(wt.sla_latency_ms, 5000.0)
-    OR 100.0 * SAFE_DIVIDE(b.http_429_count, NULLIF(b.span_count, 0)) >= 1.0
-    OR 100.0 * SAFE_DIVIDE(b.rule0_fail_count, NULLIF(b.span_count, 0)) >= 5.0
+    p95_latency_ms > sla_latency_ms
+    OR 100.0 * SAFE_DIVIDE(http_429_count, NULLIF(span_count, 0)) >= 1.0
+    OR 100.0 * SAFE_DIVIDE(rule0_fail_count, NULLIF(span_count, 0)) >= 5.0
   ) AS is_breach,
   CASE
-    WHEN 100.0 * SAFE_DIVIDE(b.http_429_count, NULLIF(b.span_count, 0)) >= 1.0 THEN 'HTTP_429_STORM'
-    WHEN b.p95_latency_ms > COALESCE(wt.sla_latency_ms, 5000.0) THEN 'SLA_LATENCY'
-    WHEN 100.0 * SAFE_DIVIDE(b.rule0_fail_count, NULLIF(b.span_count, 0)) >= 5.0 THEN 'RULE0_SPIKE'
+    WHEN 100.0 * SAFE_DIVIDE(http_429_count, NULLIF(span_count, 0)) >= 1.0 THEN 'HTTP_429_STORM'
+    WHEN p95_latency_ms > sla_latency_ms THEN 'SLA_LATENCY'
+    WHEN 100.0 * SAFE_DIVIDE(rule0_fail_count, NULLIF(span_count, 0)) >= 5.0 THEN 'RULE0_SPIKE'
     ELSE 'OK'
   END AS breach_reason
-FROM bucketed AS b
-LEFT JOIN active_wt AS wt ON b.source_region = wt.source_region AND b.apphub_application_id = wt.apphub_application_id
-LEFT JOIN burst_5m AS bm
-  ON b.window_5m_start = bm.window_5m_start
-  AND b.source_region = bm.source_region
-  AND b.apphub_application_id = bm.apphub_application_id;
+FROM joined;
+
+-- Hub monitoring hygiene: dark agents (unregistered apps), missing-identity traces, and remote_fragment_pending (>= 300 s lag).
+CREATE OR REPLACE VIEW `agent_eval.v_hub_monitoring_hygiene` AS
+WITH active_apps AS (
+  SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
+    app_id
+  FROM `${APP_REGISTRY_RELATION}`
+  WHERE effective_to IS NULL
+  GROUP BY 1, 2
+),
+trace_rollup AS (
+  SELECT
+    w.source_region,
+    w.apphub_application_id,
+    w.trace_id,
+    (w.apphub_application_id = 'unregistered_app' OR MAX(IF(ar.app_id IS NOT NULL, 1, 0)) = 0) AS is_dark_agent,
+    (
+      w.apphub_application_id = 'unregistered_app'
+      OR COUNTIF(w.outcome_id IS NOT NULL AND w.outcome_id != '') = 0
+      OR COUNTIF(w.service_name IS NOT NULL AND w.service_name != '') = 0
+    ) AS missing_identity,
+    LOGICAL_OR(COALESCE(w.ingestion_lag_ms, 0) >= 300000 OR w.end_time IS NULL) AS remote_fragment_pending,
+    MAX(COALESCE(w.ingestion_lag_ms, 0)) AS max_ingestion_lag_ms
+  FROM `agent_eval.v_trace_waterfall` AS w
+  LEFT JOIN active_apps AS ar
+    ON w.source_region = ar.source_region
+    AND w.apphub_application_id = ar.app_id
+  GROUP BY 1, 2, 3
+)
+SELECT
+  source_region,
+  apphub_application_id,
+  COUNT(*) AS total_traces,
+  COUNTIF(is_dark_agent) AS dark_agent_traces,
+  COUNTIF(missing_identity) AS missing_identity_traces,
+  COUNTIF(remote_fragment_pending) AS remote_fragment_pending_traces,
+  LOGICAL_OR(is_dark_agent) AS is_dark_agent,
+  LOGICAL_OR(remote_fragment_pending) AS remote_fragment_pending,
+  MAX(max_ingestion_lag_ms) AS max_ingestion_lag_ms
+FROM trace_rollup
+GROUP BY 1, 2;

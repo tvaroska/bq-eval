@@ -32,7 +32,9 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
   call_attempts AS (
     SELECT
       mc.trace_id, mc.span_id, mc.parent_span_id, mc.outcome_id, mc.trace_owner_app_id, mc.operation_name,
-      mc.start_time, mc.end_time, mc.latency_ms, mc.agent_id, mc.agent_name, mc.skill_name, mc.skill_version, mc.skill_sha256,
+      mc.start_time, mc.end_time, mc.latency_ms,
+      IF(mc.time_to_first_chunk IS NOT NULL, CAST(mc.time_to_first_chunk AS FLOAT64) * 1000.0, CAST(NULL AS FLOAT64)) AS ttft_ms,
+      mc.agent_id, mc.agent_name, mc.skill_name, mc.skill_version, mc.skill_sha256,
       COALESCE(ra.response_model, ra.request_model, mc.response_model, mc.request_model, 'none') AS model_name,
       IF(
         STARTS_WITH(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ra.response_model, ra.request_model, mc.response_model, mc.request_model, 'none')), r'@.*$', ''), r'^.*/', ''), 'text-embedding-'),
@@ -178,6 +180,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
     ANY_VALUE(r.trace_id) AS trace_id, ANY_VALUE(r.span_id) AS span_id, ANY_VALUE(r.parent_span_id) AS parent_span_id,
     ANY_VALUE(r.outcome_id) AS outcome_id, ANY_VALUE(r.trace_owner_app_id) AS trace_owner_app_id, ANY_VALUE(r.operation_name) AS operation_name,
     ANY_VALUE(r.start_time) AS start_time, ANY_VALUE(r.end_time) AS end_time, ANY_VALUE(r.latency_ms) AS latency_ms,
+    ANY_VALUE(r.ttft_ms) AS ttft_ms,
     ANY_VALUE(r.agent_id) AS agent_id, ANY_VALUE(r.agent_name) AS agent_name, ANY_VALUE(r.skill_name) AS skill_name,
     ANY_VALUE(r.skill_version) AS skill_version, ANY_VALUE(r.skill_sha256) AS skill_sha256,
     MAX(IF(r.last_rn = 1, r.model_name, NULL)) AS model_name,

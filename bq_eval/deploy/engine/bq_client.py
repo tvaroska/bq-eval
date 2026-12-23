@@ -17,7 +17,7 @@ from pathlib import Path
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import SQLTraceEvalSummary
-from bq_eval.core.contract.sql_manifest import manifest_stage_for_path
+from bq_eval.core.contract.sql_manifest import BootstrapMode, manifest_stage_for_path
 from bq_eval.core.engine.ports import QueryRunner, SummaryKey
 from bq_eval.core.engine.sql_eval import validate_sql_identifier
 from bq_eval.core.engine.summary_rows import mapping_to_summary
@@ -53,6 +53,9 @@ class CliProcessHooks:
     run_cmd: SubprocessRunner = subprocess.run
 
 
+_DEFAULT_CLI_HOOKS = CliProcessHooks()
+
+
 @dataclass(frozen=True)
 class BootstrapApplyOptions:
     """Runtime execution options for `apply_bootstrap_statements`."""
@@ -60,7 +63,43 @@ class BootstrapApplyOptions:
     ensure_traces_link: bool = False
     apply_silver_routine_auth: bool = True
     labels: Mapping[str, str] | None = None
-    hooks: CliProcessHooks = CliProcessHooks()
+    hooks: CliProcessHooks = _DEFAULT_CLI_HOOKS
+
+
+def obtain_gcp_access_token(
+    *,
+    timeout_s: float = 15.0,
+    hooks: CliProcessHooks = _DEFAULT_CLI_HOOKS,
+) -> str:
+    """Obtain an OAuth2 access token via `google-auth` ADC first, falling back to timed `gcloud`."""
+    try:
+        import google.auth  # type: ignore[import-not-found]
+        from google.auth.transport.requests import Request  # type: ignore[import-not-found]
+
+        creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        creds.refresh(Request())
+        token = getattr(creds, "token", None)
+        if isinstance(token, str) and token.strip():
+            return token.strip()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
+
+    gcloud_bin = hooks.which_fn("gcloud")
+    if gcloud_bin is None:
+        raise OSError("`gcloud` CLI not found on PATH and google-auth ADC unavailable.")
+    try:
+        proc = hooks.run_cmd(
+            [gcloud_bin, "auth", "print-access-token"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError(f"Timed out after {timeout_s:g}s obtaining gcloud access token.") from exc
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise OSError(f"Failed to obtain gcloud access token: {proc.stderr.strip()}")
+    return proc.stdout.strip()
 
 
 def _clean_cli_detail(stdout: str, stderr: str) -> str:
@@ -365,6 +404,77 @@ def _merge_dataset_access_entries(
     return filtered
 
 
+def _apply_single_dataset_access(
+    bq_bin: str,
+    target: tuple[str, str],
+    routines: Sequence[tuple[str, str, str]],
+    views: Sequence[tuple[str, str, str]],
+    run_cmd: SubprocessRunner,
+) -> str | None:
+    valid_project, target_dataset = target
+    if "." in target_dataset:
+        return (
+            f"routine-auth unsupported for dotted BigLake catalog path {target_dataset!r}: "
+            "grant BigLake IAM on the catalog/connection directly."
+        )
+    valid_target = validate_sql_identifier(target_dataset, "target_dataset")
+    validated_routines = tuple(
+        (
+            validate_sql_identifier(rp, "routine_project", allow_hyphen=True),
+            validate_sql_identifier(rd, "routine_dataset"),
+            validate_sql_identifier(rn, "routine_id"),
+        )
+        for rp, rd, rn in routines
+    )
+    validated_views = tuple(
+        (
+            validate_sql_identifier(vp, "view_project", allow_hyphen=True),
+            validate_sql_identifier(vd, "view_dataset"),
+            validate_sql_identifier(vt, "table_id"),
+        )
+        for vp, vd, vt in views
+    )
+    show = run_cmd(
+        [bq_bin, "show", "--format=prettyjson", f"{valid_project}:{valid_target}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if show.returncode != 0:
+        detail = _clean_cli_detail(show.stdout, show.stderr)
+        return f"routine-auth show {valid_target} failed: {detail[:240]}"
+    try:
+        meta = json.loads(show.stdout)
+    except json.JSONDecodeError as exc:
+        return f"routine-auth show {valid_target} returned invalid JSON: {exc}"
+    if not isinstance(meta, dict):
+        return f"routine-auth show {valid_target} returned non-object JSON payload."
+    merged_access = _merge_dataset_access_entries(
+        list(meta.get("access", [])), validated_routines, validated_views
+    )
+    update_payload: dict[str, object] = {"access": merged_access}
+    if isinstance(meta.get("etag"), str) and meta["etag"]:
+        update_payload["etag"] = meta["etag"]
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".json", encoding="utf-8", delete=False
+    ) as tmp:
+        json.dump(update_payload, tmp)
+        tmp_path = Path(tmp.name)
+    try:
+        upd = run_cmd(
+            [bq_bin, "update", f"--source={tmp_path}", f"{valid_project}:{valid_target}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    if upd.returncode != 0:
+        detail = _clean_cli_detail(upd.stdout, upd.stderr)
+        return f"routine-auth update {valid_target} failed: {detail[:240]}"
+    return None
+
+
 def _apply_dataset_routine_authorizations(
     project_id: str,
     authorizations: Mapping[str, Sequence[tuple[str, str, str]]],
@@ -385,61 +495,11 @@ def _apply_dataset_routine_authorizations(
         views = view_map.get(target_dataset, ())
         if not routines and not views:
             continue
-        valid_target = validate_sql_identifier(target_dataset, "target_dataset")
-        validated_routines = tuple(
-            (
-                validate_sql_identifier(rp, "routine_project", allow_hyphen=True),
-                validate_sql_identifier(rd, "routine_dataset"),
-                validate_sql_identifier(rn, "routine_id"),
-            )
-            for rp, rd, rn in routines
+        err = _apply_single_dataset_access(
+            bq_bin, (valid_project, target_dataset), routines, views, run_cmd
         )
-        validated_views = tuple(
-            (
-                validate_sql_identifier(vp, "view_project", allow_hyphen=True),
-                validate_sql_identifier(vd, "view_dataset"),
-                validate_sql_identifier(vt, "table_id"),
-            )
-            for vp, vd, vt in views
-        )
-        show = run_cmd(
-            [bq_bin, "show", "--format=prettyjson", f"{valid_project}:{valid_target}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if show.returncode != 0:
-            detail = _clean_cli_detail(show.stdout, show.stderr)
-            return [f"routine-auth show {valid_target} failed: {detail[:240]}"]
-        try:
-            meta = json.loads(show.stdout)
-        except json.JSONDecodeError as exc:
-            return [f"routine-auth show {valid_target} returned invalid JSON: {exc}"]
-        if not isinstance(meta, dict):
-            return [f"routine-auth show {valid_target} returned non-object JSON payload."]
-        merged_access = _merge_dataset_access_entries(
-            list(meta.get("access", [])), validated_routines, validated_views
-        )
-        update_payload: dict[str, object] = {"access": merged_access}
-        if isinstance(meta.get("etag"), str) and meta["etag"]:
-            update_payload["etag"] = meta["etag"]
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", encoding="utf-8", delete=False
-        ) as tmp:
-            json.dump(update_payload, tmp)
-            tmp_path = Path(tmp.name)
-        try:
-            upd = run_cmd(
-                [bq_bin, "update", f"--source={tmp_path}", f"{valid_project}:{valid_target}"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        if upd.returncode != 0:
-            detail = _clean_cli_detail(upd.stdout, upd.stderr)
-            return [f"routine-auth update {valid_target} failed: {detail[:240]}"]
+        if err is not None:
+            return [err]
     return []
 
 
@@ -613,10 +673,12 @@ class BigQueryEvalBackend:
         *,
         project_id: str,
         dataset_id: str = "agent_eval",
+        mode: BootstrapMode | None = None,
         query_runner: QueryRunner | None = None,
     ) -> None:
         self.project_id = validate_sql_identifier(project_id, "project_id", allow_hyphen=True)
         self.dataset_id = validate_sql_identifier(dataset_id, "dataset_id")
+        self.mode: BootstrapMode | None = mode
         self._query_runner = query_runner
 
     def run_query(self, sql: str) -> Sequence[Mapping[str, object]]:
@@ -632,15 +694,25 @@ class BigQueryEvalBackend:
         self,
         *,
         rubric_id: str = "groundedness_4pt_v1",
-        summary_view: str = "v_staged_agent_eval_and_finops_summary",
+        summary_view: str | None = None,
     ) -> dict[SummaryKey, SQLTraceEvalSummary]:
         """Read `(source_region, app_id)` evaluation & FinOps summaries from BigQuery views.
 
-        Defaults to `v_staged_agent_eval_and_finops_summary` so BigQuery queries never hit
-        unmaterialized view planner limits. Always keys rows by `(source_region, apphub_application_id)`.
+        Defaults to `v_agent_eval_and_finops_summary` in `gold-hub` mode and
+        `v_staged_agent_eval_and_finops_summary` otherwise so BigQuery queries never hit
+        unmaterialized view planner limits (`ARCH-017`). Always keys rows by `(source_region, apphub_application_id)`.
         """
         valid_rubric = validate_sql_identifier(rubric_id, "rubric_id")
-        valid_view = validate_sql_identifier(summary_view, "summary_view")
+        resolved_view = (
+            summary_view
+            if summary_view is not None
+            else (
+                "v_agent_eval_and_finops_summary"
+                if self.mode == "gold-hub"
+                else "v_staged_agent_eval_and_finops_summary"
+            )
+        )
+        valid_view = validate_sql_identifier(resolved_view, "summary_view")
         sql = (
             f"SELECT * FROM `{self.project_id}.{self.dataset_id}.{valid_view}` "  # noqa: S608
             f"WHERE rubric_id = '{valid_rubric}' OR calibration_status = 'UNJUDGED' "

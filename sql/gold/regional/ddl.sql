@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS `agent_eval.workload_thresholds` (
   funded_gsus FLOAT64 OPTIONS (description = 'Fallback contracted GSU entitlement when capacity_allocations has no active row.'),
   spillover_tier STRING OPTIONS (description = 'Configured PayGo spillover tier (priority, standard, flex).'),
   pt_commitment_months INT64 OPTIONS (description = 'Provisioned Throughput commitment term in months.'),
-  updated_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC last threshold update timestamp.')
+  updated_at TIMESTAMP NOT NULL OPTIONS (description = 'UTC last threshold update timestamp.'),
+  effective_from TIMESTAMP OPTIONS (description = 'Optional SCD-2 inclusive UTC validity start timestamp (NULL applies retroactively).'),
+  effective_to TIMESTAMP OPTIONS (description = 'Optional SCD-2 exclusive UTC validity end timestamp (NULL means currently active).')
 )
 CLUSTER BY apphub_application_id
 OPTIONS (
@@ -42,7 +44,9 @@ OPTIONS (
 );
 
 ALTER TABLE `agent_eval.workload_thresholds`
-  ADD COLUMN IF NOT EXISTS max_repeated_tool_calls INT64 OPTIONS (description = 'Gold per-turn identical (tool_name, args_sha256) repeat cap (defaults to 0 when NULL).');
+  ADD COLUMN IF NOT EXISTS max_repeated_tool_calls INT64 OPTIONS (description = 'Gold per-turn identical (tool_name, args_sha256) repeat cap (defaults to 0 when NULL).'),
+  ADD COLUMN IF NOT EXISTS effective_from TIMESTAMP OPTIONS (description = 'Optional SCD-2 inclusive UTC validity start timestamp (NULL applies retroactively).'),
+  ADD COLUMN IF NOT EXISTS effective_to TIMESTAMP OPTIONS (description = 'Optional SCD-2 exclusive UTC validity end timestamp (NULL means currently active).');
 
 CREATE TABLE IF NOT EXISTS `agent_eval.sme_labels` (
   label_id STRING NOT NULL OPTIONS (description = 'Unique SME calibration label identifier.'),

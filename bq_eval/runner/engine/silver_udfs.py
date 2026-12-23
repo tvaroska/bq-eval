@@ -266,13 +266,26 @@ def _sqlite_json_ensure_array(raw: object) -> str:
     return "[]"
 
 
+def _comparable_scalar(value: object) -> tuple[int, float | str | bytes]:
+    if isinstance(value, bool):
+        return (0, float(int(value)))
+    if isinstance(value, (int, float)):
+        return (0, float(value))
+    if isinstance(value, bytes):
+        return (2, value)
+    return (1, str(value))
+
+
 def _sqlite_greatest(*args: object) -> str | int | float | bytes | None:
     if not args or any(a is None for a in args):
         return None
     best = args[0]
+    best_key = _comparable_scalar(best)
     for item in args[1:]:
-        if item > best:  # type: ignore[operator]
+        item_key = _comparable_scalar(item)
+        if item_key > best_key:
             best = item
+            best_key = item_key
     return best if isinstance(best, (str, int, float, bytes)) else str(best)
 
 
@@ -280,9 +293,12 @@ def _sqlite_least(*args: object) -> str | int | float | bytes | None:
     if not args or any(a is None for a in args):
         return None
     best = args[0]
+    best_key = _comparable_scalar(best)
     for item in args[1:]:
-        if item < best:  # type: ignore[operator]
+        item_key = _comparable_scalar(item)
+        if item_key < best_key:
             best = item
+            best_key = item_key
     return best if isinstance(best, (str, int, float, bytes)) else str(best)
 
 
@@ -297,11 +313,15 @@ def _sqlite_lpad(value: object, length: object, pad: object = " ") -> str | None
         return None
     text = str(value)
     target_len = int(str(length))
-    if target_len <= 0:
+    if target_len < 0:
+        raise ValueError(f"LPAD target length must be >= 0, got {target_len}")
+    pad_str = str(pad)
+    if not pad_str:
+        raise ValueError("LPAD pattern must be non-empty")
+    if target_len == 0:
         return ""
     if len(text) >= target_len:
         return text[:target_len]
-    pad_str = str(pad) or " "
     needed = target_len - len(text)
     repeats = (needed // len(pad_str)) + 1
     return (pad_str * repeats)[:needed] + text
@@ -312,11 +332,15 @@ def _sqlite_rpad(value: object, length: object, pad: object = " ") -> str | None
         return None
     text = str(value)
     target_len = int(str(length))
-    if target_len <= 0:
+    if target_len < 0:
+        raise ValueError(f"RPAD target length must be >= 0, got {target_len}")
+    pad_str = str(pad)
+    if not pad_str:
+        raise ValueError("RPAD pattern must be non-empty")
+    if target_len == 0:
         return ""
     if len(text) >= target_len:
         return text[:target_len]
-    pad_str = str(pad) or " "
     needed = target_len - len(text)
     repeats = (needed // len(pad_str)) + 1
     return text + (pad_str * repeats)[:needed]

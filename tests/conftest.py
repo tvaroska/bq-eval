@@ -434,7 +434,7 @@ def seed_sme_confusion(  # noqa: PLR0913
                     "rubric_id": rubric_id,
                     "rubric_version": rubric_version,
                     "rater_id": (
-                        f"{rater_a_id}+{rater_b_id}"
+                        f"{rater_a_id}:{rater_b_id}"
                         if rater_a_id and rater_b_id
                         else (rater_a_id or "sme_alice")
                     ),

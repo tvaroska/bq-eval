@@ -126,7 +126,7 @@ trace_meta AS (
   FROM (
     SELECT
       outcome_id,
-      JSON_VALUE(labels, '$.workflow_name') AS sm,
+      workflow_name AS sm,
       skill_name AS si,
       CAST(NULL AS STRING) AS sv,
       COALESCE(trace_owner_app_id, 'unregistered_app') AS fo

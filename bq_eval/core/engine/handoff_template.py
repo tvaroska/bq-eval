@@ -262,6 +262,8 @@ MANIFEST_CONTENT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("is_external_counterparty", "b"),
         ("funded_gsus", "f"),
         ("lifecycle_track_policy", "s"),
+        ("effective_from", "t"),
+        ("effective_to", "t"),
     ),
 }
 

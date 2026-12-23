@@ -215,7 +215,7 @@ class SQLTraceEvalSummary(BaseModel):
     source_region: str = "local"
     apphub_application_id: str
     rubric_id: str
-    risk_tier: RiskTier | None = None
+    risk_tier: RiskTier = "RL-1"
     total_traces: int = Field(..., ge=0)
     production_traces: int = Field(..., ge=0)
     rule0_pass_rate: UnitFloat
@@ -250,12 +250,12 @@ class SQLTraceEvalSummary(BaseModel):
 
     @field_validator("risk_tier", mode="before")
     @classmethod
-    def _normalize_risk_tier_field(cls, value: object) -> RiskTier | None:
+    def _normalize_risk_tier_field(cls, value: object) -> RiskTier:
         if value is None:
-            return None
+            return "RL-1"
         text = str(value).strip()
         if not text:
-            return None
+            return "RL-1"
         compact = text.upper().replace("_", "-")
         return _CANONICAL_RISK_TIERS.get(compact, "RL-1")
 
@@ -284,7 +284,7 @@ class SQLTraceEvalSummary(BaseModel):
             raise ValueError(
                 "CALIBRATED summary requires non-null gwet_ac2 (non-empty ADR-049 agreement gate)."
             )
-        if self.risk_tier is not None and self.gwet_ac2 < _RISK_TIER_AC2_MIN[self.risk_tier]:
+        if self.gwet_ac2 < _RISK_TIER_AC2_MIN[self.risk_tier]:
             raise ValueError(
                 f"CALIBRATED summary for {self.risk_tier} requires gwet_ac2 >= {_RISK_TIER_AC2_MIN[self.risk_tier]:.2f}."
             )

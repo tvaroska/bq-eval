@@ -11,6 +11,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -22,8 +23,8 @@ from bq_eval.cli.app import main as cli_main
 from bq_eval.core.contract.deploy_settings import DeploySettings
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.engine.ports import QueryRunner
+from bq_eval.core.engine.sql_render import render_sql
 from bq_eval.core.engine.sql_text import split_sql_statements
-from bq_eval.deploy.engine.bootstrap import substitute_sql_parameters
 from bq_eval.deploy.engine.bq_client import bq_cli_query_runner, format_bq_job_labels
 from scripts.empirical_proof import (
     analyze_unconfounded_context_cliff_arms,
@@ -187,6 +188,7 @@ def _wait_for_live_traces(
     min_spans: int,
     timeout_s: int = 90,
 ) -> dict[str, int]:
+    settings = DeploySettings(project_id=project_id, dataset_id=dataset_id)
     runner = bq_cli_query_runner(
         project_id, labels={"apphub_application_id": "cliff-benchmark-app"}
     )
@@ -196,10 +198,12 @@ def _wait_for_live_traces(
     while time.monotonic() < deadline:
         rows = runner(
             f"SELECT "  # noqa: S608
-            f"(SELECT COUNT(*) FROM `{project_id}.{dataset_id}.otel_spans` "
-            f"WHERE gcp_apphub_application_id = 'cliff-benchmark-app') AS span_cnt, "
-            f"(SELECT COUNT(*) FROM `{project_id}.{dataset_id}.trace_payloads` "
-            f"WHERE apphub_application_id = 'cliff-benchmark-app') AS payload_cnt"
+            f"(SELECT COUNT(*) FROM `{project_id}.{settings.silver_open_dataset}.traces_open`"
+            f"(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR), CURRENT_TIMESTAMP()) "
+            f"WHERE trace_owner_app_id = 'cliff-benchmark-app') AS span_cnt, "
+            f"(SELECT COUNT(*) FROM `{project_id}.{settings.silver_restricted_dataset}.trace_payloads`"
+            f"(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR), CURRENT_TIMESTAMP()) "
+            f"WHERE trace_owner_app_id = 'cliff-benchmark-app') AS payload_cnt"
         )
         if rows:
             last_spans = to_int(rows[0].get("span_cnt"))
@@ -218,7 +222,7 @@ def verify_concurrent_quota_lock_live(project_id: str, dataset_id: str) -> dict[
     runner = bq_cli_query_runner(
         project_id, labels={"apphub_application_id": "cliff-benchmark-app"}
     )
-    quota_sql = substitute_sql_parameters(
+    quota_sql = render_sql(
         (REPO_ROOT / "sql" / "gold" / "regional" / "quota_guard.sql").read_text(encoding="utf-8"),
         DeploySettings(project_id=project_id, dataset_id=dataset_id),
     )
@@ -514,7 +518,7 @@ def export_apphub_traces_and_sme_candidates(
     eff_sealed_out = (
         sealed_map_out
         if sealed_map_out is not None
-        else Path(f"/tmp/bq_eval_m16_{source_project_id}_sealed_map.json")  # noqa: S108
+        else Path(tempfile.mkdtemp(prefix=f"bq_eval_m16_{source_project_id}_")) / "sealed_map.json"
     )
     blind_rows = redact_and_shuffle_traces(clean_rows, sealed_map_out=eff_sealed_out)
     anon_lines = [json.dumps(item, sort_keys=True) for item in blind_rows]
@@ -551,7 +555,8 @@ def apply_terraform_and_bootstrap(
         raise OSError("`terraform` CLI not found on PATH.")
     token = gcloud_access_token()
     tf_dir = REPO_ROOT / "terraform"
-    state_path = Path(f"/tmp/bq_eval_m16_{project_id}.tfstate")  # noqa: S108
+    state_dir = Path(tempfile.mkdtemp(prefix=f"bq_eval_m16_tf_{project_id}_"))
+    state_path = state_dir / "terraform.tfstate"
     env = {**os.environ, "GOOGLE_OAUTH_ACCESS_TOKEN": token}
 
     proc = subprocess.run(  # noqa: S603

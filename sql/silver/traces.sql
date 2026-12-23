@@ -141,29 +141,27 @@ core AS (
     ) AS th_hex,
     JSON_STRIP_NULLS(JSON_OBJECT(
       'apphub_service_id', JSON_VALUE(sa.r_lbl, '$.apphub_service_id'), 'apphub_workload_id', JSON_VALUE(sa.r_lbl, '$.apphub_workload_id'),
-      'service_name', JSON_VALUE(sa.r_lbl, '$.service_name'), 'telemetry_environment', JSON_VALUE(sa.r_lbl, '$.telemetry_environment'),
+      'telemetry_environment', JSON_VALUE(sa.r_lbl, '$.telemetry_environment'),
       'cloud_provider', JSON_VALUE(sa.r_lbl, '$.cloud_provider'), 'cloud_region', JSON_VALUE(sa.r_lbl, '$.cloud_region'),
       'cloud_account_id', JSON_VALUE(sa.r_lbl, '$.cloud_account_id'),
-      'agent_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.agent_version'), sa.e_av), 'agent_description', COALESCE(JSON_VALUE(sa.r_lbl, '$.agent_description'), sa.e_ad),
-      'workflow_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.workflow_name'), sa.e_wf), 'prompt_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_name'), sa.e_pn),
+      'agent_description', COALESCE(JSON_VALUE(sa.r_lbl, '$.agent_description'), sa.e_ad),
+      'prompt_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_name'), sa.e_pn),
       'prompt_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_version'), sa.e_pv), 'mcp_method_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.mcp_method_name'), sa.e_mcp),
       'a2a_task_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_id'), sa.e_a2i), 'a2a_task_state', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_state'), sa.e_a2s),
       'adk_invocation_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.adk_invocation_id'), sa.e_adk),
       'telemetry_sdk_name', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_name'), 'telemetry_sdk_version', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_version'),
-      'context_layer_sha256', COALESCE(JSON_VALUE(sa.r_lbl, '$.context_layer_sha256'), sa.e_cls),
       'ontology_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.ontology_version'), sa.e_ont)
     )) AS rl,
     JSON_STRIP_NULLS(JSON_OBJECT(
       'apphub_service_id', JSON_VALUE(sa.r_lbl, '$.apphub_service_id'), 'apphub_workload_id', JSON_VALUE(sa.r_lbl, '$.apphub_workload_id'),
-      'service_name', JSON_VALUE(sa.r_lbl, '$.service_name'), 'telemetry_environment', JSON_VALUE(sa.r_lbl, '$.telemetry_environment'),
+      'telemetry_environment', JSON_VALUE(sa.r_lbl, '$.telemetry_environment'),
       'cloud_provider', JSON_VALUE(sa.r_lbl, '$.cloud_provider'), 'cloud_region', JSON_VALUE(sa.r_lbl, '$.cloud_region'),
-      'agent_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.agent_version'), sa.e_av), 'agent_description', COALESCE(JSON_VALUE(sa.r_lbl, '$.agent_description'), sa.e_ad),
-      'workflow_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.workflow_name'), sa.e_wf), 'prompt_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_name'), sa.e_pn),
+      'agent_description', COALESCE(JSON_VALUE(sa.r_lbl, '$.agent_description'), sa.e_ad),
+      'prompt_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_name'), sa.e_pn),
       'prompt_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.prompt_version'), sa.e_pv), 'mcp_method_name', COALESCE(JSON_VALUE(sa.r_lbl, '$.mcp_method_name'), sa.e_mcp),
       'a2a_task_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_id'), sa.e_a2i), 'a2a_task_state', COALESCE(JSON_VALUE(sa.r_lbl, '$.a2a_task_state'), sa.e_a2s),
       'adk_invocation_id', COALESCE(JSON_VALUE(sa.r_lbl, '$.adk_invocation_id'), sa.e_adk),
       'telemetry_sdk_name', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_name'), 'telemetry_sdk_version', JSON_VALUE(sa.r_lbl, '$.telemetry_sdk_version'),
-      'context_layer_sha256', COALESCE(JSON_VALUE(sa.r_lbl, '$.context_layer_sha256'), sa.e_cls),
       'ontology_version', COALESCE(JSON_VALUE(sa.r_lbl, '$.ontology_version'), sa.e_ont)
     )) AS ol,
     ROW_NUMBER() OVER (PARTITION BY sa.trace_id ORDER BY gc_r.effective_from DESC, r.effective_from DESC, COALESCE(r.business_unit, '') ASC, COALESCE(r.risk_tier, '') ASC, COALESCE(r.service_name, '') ASC) AS oreg_rn
@@ -230,6 +228,15 @@ SELECT
   IF(c.model_call_count = 0, CAST(NULL AS INT64), c.sum_cr_tok) AS cache_read_input_tokens,
   IF(c.model_call_count = 0, CAST(NULL AS INT64), c.sum_cw_tok) AS cache_write_input_tokens,
   IF(c.model_call_count = 0, CAST(NULL AS INT64), c.sum_rs_tok) AS reasoning_output_tokens,
+  JSON_VALUE(c.r_lbl, '$.service_name') AS service_name,
+  COALESCE(JSON_VALUE(c.r_lbl, '$.workflow_name'), c.e_wf) AS workflow_name,
+  COALESCE(JSON_VALUE(c.r_lbl, '$.agent_version'), c.e_av) AS agent_version,
+  COALESCE(
+    NULLIF(TRIM(JSON_VALUE(c.r_lbl, '$.context_layer_sha256')), ''),
+    NULLIF(TRIM(c.e_cls), ''),
+    NULLIF(TRIM(JSON_VALUE(c.r_lbl, '$.ontology_version')), ''),
+    NULLIF(TRIM(c.e_ont), '')
+  ) AS context_layer_sha256,
   IF(TO_JSON_STRING(c.rl) = '{}', CAST(NULL AS JSON), c.rl) AS restricted_labels,
   IF(TO_JSON_STRING(c.ol) = '{}', CAST(NULL AS JSON), c.ol) AS open_labels
 FROM core_sk AS c
@@ -259,7 +266,8 @@ SELECT
   t.user_turn_count, t.duplicate_span_count, t.repeated_tool_call_count, t.error_count, t.throttle_count,
   t.missing_user_id_span_count, t.missing_outcome_id_span_count, t.missing_conversation_id_span_count,
   t.input_tokens, t.output_tokens, t.cache_read_input_tokens, t.cache_write_input_tokens,
-  t.reasoning_output_tokens, t.restricted_labels AS labels
+  t.reasoning_output_tokens, t.service_name, t.workflow_name, t.agent_version,
+  t.context_layer_sha256, t.restricted_labels AS labels
 FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.traces_base`(from_time, to_time) AS t
 WHERE EXISTS (
   SELECT 1 FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.unit_entitlements` AS ue
@@ -287,7 +295,8 @@ SELECT
   guardrail_intervention_count, content_missing_call_count, user_turn_count, duplicate_span_count,
   repeated_tool_call_count, error_count, throttle_count, missing_user_id_span_count,
   missing_outcome_id_span_count, missing_conversation_id_span_count, input_tokens, output_tokens,
-  cache_read_input_tokens, cache_write_input_tokens, reasoning_output_tokens, open_labels AS labels
+  cache_read_input_tokens, cache_write_input_tokens, reasoning_output_tokens, service_name,
+  workflow_name, agent_version, context_layer_sha256, open_labels AS labels
 FROM `${PROJECT_ID}.${SILVER_INTERNAL_DATASET}.traces_base`(from_time, to_time)
 );
 

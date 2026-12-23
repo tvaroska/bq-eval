@@ -80,8 +80,14 @@ SELECT
   IF(
     e.judge_input_tokens IS NULL OR e.judge_output_tokens IS NULL OR (m.model_name IS NULL AND d.model_name IS NULL),
     CAST(NULL AS FLOAT64),
-    ((e.judge_input_tokens / 1e6) * COALESCE(m.input_usd_per_1m, d.input_usd_per_1m))
-      + (((e.judge_output_tokens + COALESCE(e.judge_thinking_tokens, 0)) / 1e6) * COALESCE(m.output_usd_per_1m, d.output_usd_per_1m))
+    IF(
+      IF(m.model_name IS NOT NULL, m.long_context_threshold_tokens, d.long_context_threshold_tokens) IS NOT NULL
+      AND e.judge_input_tokens > IF(m.model_name IS NOT NULL, m.long_context_threshold_tokens, d.long_context_threshold_tokens),
+      ((e.judge_input_tokens / 1e6) * COALESCE(IF(m.model_name IS NOT NULL, m.long_context_input_usd_per_1m, d.long_context_input_usd_per_1m), m.input_usd_per_1m, d.input_usd_per_1m))
+        + (((e.judge_output_tokens + COALESCE(e.judge_thinking_tokens, 0)) / 1e6) * COALESCE(IF(m.model_name IS NOT NULL, m.long_context_output_usd_per_1m, d.long_context_output_usd_per_1m), m.output_usd_per_1m, d.output_usd_per_1m)),
+      ((e.judge_input_tokens / 1e6) * COALESCE(m.input_usd_per_1m, d.input_usd_per_1m))
+        + (((e.judge_output_tokens + COALESCE(e.judge_thinking_tokens, 0)) / 1e6) * COALESCE(m.output_usd_per_1m, d.output_usd_per_1m))
+    )
   ) AS jc
 FROM deduplicated_verdicts AS e
 LEFT JOIN `agent_eval.model_pricing_catalog` AS m

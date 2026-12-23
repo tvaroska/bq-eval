@@ -13,7 +13,7 @@ from bq_eval.core.contract.sql_manifest import BootstrapMode
 
 _PROJECT_RE = re.compile(r"^[a-zA-Z0-9_-]{2,64}$")
 _IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
-_DATASET_PATH_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}(?:\.[a-zA-Z_][a-zA-Z0-9_]{0,127})?$")
+_CATALOG_NAMESPACE_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}\.[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
 _LOCATION_RE = re.compile(r"^[a-zA-Z0-9_-]{2,32}$")
 _CONNECTION_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,128}$")
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
@@ -30,8 +30,6 @@ _FOUR_PART_TABLE_RE = re.compile(
 )
 _RAP_GRANTEE_RE = re.compile(r"^(?:user|group|serviceAccount|domain):[a-zA-Z0-9_.@+-]+$")
 
-Shape3Format = Literal["JSON", "PARQUET", "NEWLINE_DELIMITED_JSON", "ICEBERG"]
-Shape3CacheMode = Literal["", "MANUAL", "AUTOMATIC"]
 MulticloudAdapterMode = Literal["mode_1_direct", "mode_2_federated_open", "mode_3_staged_hub"]
 
 
@@ -119,7 +117,7 @@ class DeploySettings(BaseModel):
                 _require_match(raw_opt, _IDENT_RE, field_name)
         for region in self.hub_expected_regions:
             _require_match(region, _LOCATION_RE, "hub_expected_regions")
-        # Bronze read-only inputs may point to a BigLake Metastore `catalog.namespace` path.
+        # Bronze read-only inputs may point to a BigLake Metastore `catalog.namespace` path (no hyphenated project IDs).
         for field_name in (
             "traces_dataset_id",
             "platform_traces_dataset_id",
@@ -127,8 +125,14 @@ class DeploySettings(BaseModel):
             "platform_logs_dataset_id",
         ):
             raw = getattr(self, field_name).strip()
-            pat = _DATASET_PATH_RE if "." in raw else _IDENT_RE
-            _require_match(raw, pat, field_name)
+            if "." in raw:
+                if not _CATALOG_NAMESPACE_RE.fullmatch(raw) or ".." in raw:
+                    raise ValueError(
+                        f"Invalid {field_name} {raw!r}: dotted Bronze paths must be BigLake "
+                        "`catalog.namespace` identifiers (no hyphens or project-ID prefixes)."
+                    )
+            else:
+                _require_match(raw, _IDENT_RE, field_name)
 
     def _validate_shape3_and_lookback(self) -> None:
         clean_prefix = self.payload_prefix.strip().lstrip("/")

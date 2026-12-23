@@ -262,15 +262,31 @@ def _is_pareto_dominated(cand: ModelOption, eligible: list[ModelOption]) -> bool
     )
 
 
-def compute_pareto_frontier(
+def compute_pareto_frontier(  # noqa: PLR0913
     candidates: Sequence[ModelOption],
     min_rule0_pass_rate: float = 0.98,
     *,
     require_calibrated_ci: bool = False,
+    max_cost_per_verified_outcome_usd: float | None = None,
+    max_p95_latency_ms: float | None = None,
+    max_retry_rate: float | None = None,
 ) -> ParetoEvalResult:
-    """Filter candidates by zero fabrication, `rule0_pass_rate`, and optional calibrated CI lower bound."""
+    """Filter candidates by zero fabrication, `rule0_pass_rate`, calibrated CI, and cost/latency/retry ceilings."""
     if not math.isfinite(min_rule0_pass_rate) or not (0.0 <= min_rule0_pass_rate <= 1.0):
         raise ValueError("min_rule0_pass_rate must be finite and in [0.0, 1.0].")
+    if max_cost_per_verified_outcome_usd is not None and (
+        not math.isfinite(max_cost_per_verified_outcome_usd)
+        or max_cost_per_verified_outcome_usd < 0.0
+    ):
+        raise ValueError("max_cost_per_verified_outcome_usd must be finite and non-negative.")
+    if max_p95_latency_ms is not None and (
+        not math.isfinite(max_p95_latency_ms) or max_p95_latency_ms < 0.0
+    ):
+        raise ValueError("max_p95_latency_ms must be finite and non-negative.")
+    if max_retry_rate is not None and (
+        not math.isfinite(max_retry_rate) or not (0.0 <= max_retry_rate <= 1.0)
+    ):
+        raise ValueError("max_retry_rate must be finite and in [0.0, 1.0].")
     eligible_raw: list[ModelOption] = []
     disqualified: list[ModelOption] = []
 
@@ -278,7 +294,24 @@ def compute_pareto_frontier(
         missing_ci = require_calibrated_ci and (
             cand.calibrated_ci_95_lower is None or cand.rule0_ci_lower is None
         )
-        if cand.fabrication_rate > 0.0 or cand.rule0_pass_rate < min_rule0_pass_rate or missing_ci:
+        exceeds_cost = (
+            max_cost_per_verified_outcome_usd is not None
+            and cand.cost_per_verified_outcome_usd > max_cost_per_verified_outcome_usd
+        )
+        exceeds_latency = (
+            max_p95_latency_ms is not None and cand.p95_latency_ms > max_p95_latency_ms
+        )
+        exceeds_retry = max_retry_rate is not None and (
+            cand.retry_rate is None or cand.retry_rate > max_retry_rate
+        )
+        if (
+            cand.fabrication_rate > 0.0
+            or cand.rule0_pass_rate < min_rule0_pass_rate
+            or missing_ci
+            or exceeds_cost
+            or exceeds_latency
+            or exceeds_retry
+        ):
             disqualified.append(cand)
         else:
             eligible_raw.append(cand)
