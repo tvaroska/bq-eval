@@ -1,6 +1,15 @@
 # `bq-eval` — Roadmap Archive
 
-Implemented milestones and completed passes moved from [`../roadmap.md`](../roadmap.md). Full architectural decision records live in [`../../DECISIONS.md`](../../DECISIONS.md) (`ADR-001`–`ADR-078`).
+Implemented milestones and completed passes moved from [`../roadmap.md`](../roadmap.md). Full architectural decision records live in [`../../DECISIONS.md`](../../DECISIONS.md) (`ADR-001`–`ADR-079`, `ADR-081`–`ADR-082`; `ADR-080` parked).
+
+## v0.7.0-rc4 (M0)
+
+*Archived from [`../roadmap.md`](../roadmap.md) on 2026-12-23 (`d8ecfd2..d5cf271`, `ADR-076`–`ADR-079`, `ADR-081`–`ADR-082`).*
+
+> Source: 2026-12-14 review against the reference deck. Both items change SQL and land before `M19-B`.
+
+- [x] **M0-1 (Three-Pool SQL = Python — `ADR-082`)** *(`693942c`, live US `proof08`; shipped `v0.7.0-rc4`)* — Added `reserved_capacity_tpm` to `capacity_pools` ([`tables.sql`](../../sql/silver/capacity/tables.sql), schema, hand-off & transfer digests); allocated Pool 1 / Pool 2 / `platform_idle` vs `reserved_capacity_tpm * 60.0` over `GENERATE_TIMESTAMP_ARRAY` hours in [`finops_monitoring.sql`](../../sql/gold/hub/finops_monitoring.sql); derived reservations via `reservation_from_capacity_pools` ([`capacity_export.py`](../../bq_eval/finops/engine/capacity_export.py), [`capacity_cmd.py`](../../bq_eval/cli/capacity_cmd.py)). Verified in [`test_engine_sql_parity.py`](../../tests/test_engine_sql_parity.py): partial/empty-hour parity plus `78+27+15+22=142` USD.
+- [x] **M0-2 (Pool Cost per Verified Outcome & `>7`-Day Windows — `ADR-082`)** *(`693942c`, live US `proof08`; shipped `v0.7.0-rc4`)* — Added `v_hub_three_pool_cost_per_verified_outcome` (`NULL` until `CALIBRATED`) in [`cpvo_views.sql`](../../sql/gold/hub/cpvo_views.sql); raised export cap `168h -> 8,784h` (`720h` default) across [`chargeback.py`](../../bq_eval/finops/contract/chargeback.py) and `capacity`. Verified in [`test_m0_outcome_linked_finops.py`](../../tests/test_m0_outcome_linked_finops.py) and `capacity/tests/test_ingestion.py` (`504h`).
 
 ## v0.7.0-rc3
 
