@@ -116,8 +116,9 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`
     SELECT
       e.insert_id,
       COALESCE(
-        SAFE_CAST(JSON_VALUE(e.json_payload, '$.request_time') AS TIMESTAMP),
-        SAFE_CAST(JSON_VALUE(e.json_payload, '$.requestStartTime') AS TIMESTAMP),
+        -- BigQuery SAFE_CAST rejects >6 fractional digits; native requestStartTime (and RFC3339Nano gateways) emit nanoseconds.
+        SAFE_CAST(REGEXP_REPLACE(JSON_VALUE(e.json_payload, '$.request_time'), r'(\.\d{6})\d+', r'\1') AS TIMESTAMP),
+        SAFE_CAST(REGEXP_REPLACE(JSON_VALUE(e.json_payload, '$.requestStartTime'), r'(\.\d{6})\d+', r'\1') AS TIMESTAMP),
         e.log_timestamp
       ) AS request_time,
       e.log_timestamp,
@@ -165,11 +166,13 @@ CREATE OR REPLACE TABLE FUNCTION `${PROJECT_ID}.${SILVER_OPEN_DATASET}.requests`
         NULLIF(JSON_VALUE(e.json_payload, '$.billing_project_id'), ''),
         NULLIF(JSON_VALUE(e.labels, '$.billing_project_id'), ''),
         NULLIF(REGEXP_EXTRACT(COALESCE(e.accounting_resource, ''), r'^projects/([^/]+)$'), ''),
-        NULLIF(JSON_VALUE(e.res_labels, '$.project_id'), '')
+        NULLIF(JSON_VALUE(e.res_labels, '$.project_id'), ''),
+        NULLIF(REGEXP_REPLACE(JSON_VALUE(e.res_labels, '$.resource_container'), r'^projects/', ''), '')
       ) AS billing_project_id,
       COALESCE(
         NULLIF(JSON_VALUE(e.json_payload, '$.provider'), ''),
         NULLIF(JSON_VALUE(e.labels, '$."gen_ai.provider.name"'), ''),
+        LOWER(NULLIF(TRIM(JSON_VALUE(e.res_labels, '$.publisher')), '')),
         CASE
           WHEN e.has_native_rp OR LOWER(COALESCE(JSON_VALUE(e.res_labels, '$.model_user_id'), '')) LIKE 'claude-%' THEN 'anthropic'
           WHEN e.has_native_gc

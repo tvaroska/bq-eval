@@ -25,7 +25,7 @@ from bq_eval.runner.engine.sqlite_udfs import normalize_bq_timestamp
 _INT_STR_RE = re.compile(r"^-?\d+$")
 SAFE_COL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EXPLICIT_TS_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|z|\s+UTC|[+-]\d{2}:\d{2})$"
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|z|\s+UTC|[+-]\d{2}:\d{2})$"
 )
 
 INDEXED_JOIN_COLS: tuple[str, ...] = (
@@ -98,7 +98,10 @@ def coerce_nested(value: object, *, path: tuple[str, ...] = ()) -> object:
         if path in NESTED_INTEGER_PATHS and _INT_STR_RE.fullmatch(value):
             return int(value)
         if path in NESTED_TIMESTAMP_PATHS:
-            return normalize_bq_timestamp(value)
+            try:
+                return normalize_bq_timestamp(value)
+            except ValueError:
+                pass
     return value
 
 

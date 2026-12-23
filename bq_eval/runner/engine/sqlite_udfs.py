@@ -21,6 +21,7 @@ from bq_eval.runner.engine.aggregates import (
 from bq_eval.runner.engine.silver_udfs import register_silver_sqlite_udfs
 
 _TZ_SUFFIX_RE = re.compile(r"\s+UTC$", re.IGNORECASE)
+_INVALID_BQ_TS_FRAC_RE = re.compile(r"\.\d{7,}|,")
 _INT_STR_RE = re.compile(r"^[+-]?\d+$")
 _HEX_STR_RE = re.compile(r"^[+-]?0[xX][0-9a-fA-F]+$")
 _UNESCAPED_BACKREF0_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\0")
@@ -45,6 +46,9 @@ TIMESTAMP_TRUNC_UNITS: frozenset[str] = frozenset(
 
 @functools.lru_cache(maxsize=4096)
 def _normalize_bq_timestamp_str(raw: str) -> str | None:
+    # BigQuery TIMESTAMP rejects >6 fractional digits and comma decimals; Python 3.11+ fromisoformat accepts both.
+    if _INVALID_BQ_TS_FRAC_RE.search(raw):
+        raise ValueError(f"Timestamp is not valid BigQuery microsecond format: {raw!r}")
     cleaned = _TZ_SUFFIX_RE.sub("+00:00", raw)
     if cleaned.endswith(("Z", "z")):
         cleaned = f"{cleaned[:-1]}+00:00"

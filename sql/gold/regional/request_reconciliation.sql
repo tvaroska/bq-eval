@@ -85,7 +85,10 @@ WITH req_raw AS (
 ),
 req_clock AS (
   SELECT client_request_id, span_id, MIN(TIMESTAMP_TRUNC(request_time, HOUR)) AS req_hour,
-    GREATEST(0, COUNT(*) - 1) AS gw_failover_attempts, MAX(request_type_header) AS req_type_header
+    GREATEST(0, COUNT(*) - 1) AS gw_failover_attempts,
+    -- Partner Claude endpoints rewrite both `shared` and unset to `standard`; do not mask `shared`/`dedicated` or span headers.
+    MAX(NULLIF(LOWER(request_type_header), 'standard')) AS req_type_header,
+    LOGICAL_OR(LOWER(COALESCE(request_type_header, '')) = 'standard') AS has_ambiguous_standard_header
   FROM req_raw WHERE client_request_id IS NOT NULL GROUP BY 1, 2
 ),
 otel_hourly AS (
@@ -100,7 +103,7 @@ otel_hourly AS (
     COUNT(*) AS otel_span_count, COUNTIF(mc.http_status_code = 429) AS otel_429_count,
     SUM(COALESCE(mc.caller_retry_count, 0)) AS caller_retry_count, SUM(COALESCE(rc.gw_failover_attempts, 0)) AS gateway_failover_attempts,
     SUM(COALESCE(mc.input_tokens, 0) + COALESCE(mc.cache_read_tokens, 0) + COALESCE(mc.cache_write_tokens, 0) + COALESCE(mc.output_tokens, 0) + COALESCE(mc.reasoning_tokens, 0)) AS otel_total_tokens,
-    COUNTIF(UPPER(COALESCE(mc.serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) != 'shared') AS otel_pt_eligible_spillover_count,
+    COUNTIF(UPPER(COALESCE(mc.serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), IF(COALESCE(rc.has_ambiguous_standard_header, FALSE), 'standard', ''))) NOT IN ('shared', 'standard')) AS otel_pt_eligible_spillover_count,
     COUNTIF(LOWER(COALESCE(rc.req_type_header, JSON_VALUE(mc.labels, '$.request_type_header'), '')) = 'shared') AS otel_shared_bypass_count
   FROM `${PROJECT_ID}.${SILVER_OPEN_DATASET}.model_calls`(from_time, to_time) AS mc
   LEFT JOIN req_clock AS rc ON mc.client_request_id IS NOT NULL AND mc.client_request_id = rc.client_request_id AND mc.span_id = rc.span_id
@@ -118,7 +121,7 @@ server_hourly AS (
     COUNTIF(tier_transition = 'BACKUP_ESCALATION') AS tier_backup_escalation_count,
     COUNTIF(tier_source = 'inferred_ambiguous' AND NOT (COALESCE(http_status_code, 200) >= 400 AND serving_tier IS NULL)) AS inferred_ambiguous_count,
     SUM(req_total_tokens) AS server_total_tokens,
-    COUNTIF(NOT (COALESCE(http_status_code, 200) >= 400 AND serving_tier IS NULL) AND UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(request_type_header, '')) != 'shared') AS pt_eligible_involuntary_spillover_count,
+    COUNTIF(NOT (COALESCE(http_status_code, 200) >= 400 AND serving_tier IS NULL) AND UPPER(COALESCE(serving_tier, 'STANDARD')) != 'PROVISIONED_THROUGHPUT' AND LOWER(COALESCE(request_type_header, '')) NOT IN ('shared', 'standard')) AS pt_eligible_involuntary_spillover_count,
     COUNTIF(LOWER(COALESCE(request_type_header, '')) = 'shared') AS intentional_shared_bypass_count
   FROM req_raw GROUP BY 1, 2, 3
 ),

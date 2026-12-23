@@ -7,10 +7,12 @@ platform_log_sink_filter: >-
   logName:"logs/aiplatform.googleapis.com%2Finference_request"
   AND resource.labels.model_user_id!="count-tokens"
 
-# Required observability headers for caller attribution and 1:N span correlation:
+# Required observability headers for caller attribution and 1:N span correlation
+# (W3C `traceparent` alone does not populate native `LogEntry.trace` or `span_id`):
 propagated_headers:
   x-goog-agent-platform-observability-label-application: "${APP_ID}"
   x-goog-agent-platform-observability-label-client-request-id: "${CLIENT_REQUEST_ID}"
+  x-goog-agent-platform-observability-label-trace-id: "${OTEL_TRACE_ID}"
   x-goog-agent-platform-observability-label-span-id: "${OTEL_SPAN_ID}"
   x-goog-agent-platform-observability-label-traffic-type: "${FINOPS_TRAFFIC_TYPE}"
 
@@ -32,6 +34,7 @@ routing_profiles:
 # Documented native log exclusions (route through custom gateway / OTel spans instead):
 excluded_surfaces:
   - chatCompletions
+  - countTokens  # Gemini :countTokens; Anthropic count-tokens:rawPredict is logged and filtered by platform_log_sink_filter
   - embedContent
   - predict
   - fine_tuned_models

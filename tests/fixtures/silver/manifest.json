@@ -111,6 +111,16 @@
       "covers": "Gateway inference_request logs covering 1:N failover attempts, duplicate request_id dedup, 3P inferred_ambiguous vs dedicated inferred pool tiering, and unregistered caller (M19-0)"
     },
     {
+      "file": "recorded_alllogs_native_inference_requests.jsonl",
+      "provenance": "recorded",
+      "target_table": "platform_logs._AllLogs",
+      "row_count": 24,
+      "sha256": "518580e295e3c58edfc6ffccc9cc8fe5204f1eb63e45693fa1bfaf3a64b9369e",
+      "covers": "Live native aiplatform.googleapis.com/inference_request logs (2026-12-23): 16 rows exported from linked BigQuery _AllLogs (12 Gemini global calls: 7 gemini-3.8-flash, 4 gemini-4-hydrogen, 1 gemini-4-neon, covering GENERATE_CONTENT, STREAM_GENERATE_CONTENT, ON_DEMAND_FLEX, deferred/offpeak/priority served as ON_DEMAND, thinking-only responses omitting candidatesTokenCount [finishReason is not logged], bare headers, trace-id/span-id headers, and dedicated 429 without error.reason, plus 4 Claude Sonnet 5.5 404 RAW_PREDICT rows) and 8 rows from Cloud Logging entries.list mapped 1:1 to _AllLogs columns (us-east5 Claude Opus 4.6 RAW_PREDICT/STREAM_RAW_PREDICT incl. 5m/1h cache write, 5m cache read, dedicated 429, Claude Sonnet 5.5 quota 429, and count-tokens RAW_PREDICT). PT ptCharged*, served ON_DEMAND_{DEFERRED,OFFPEAK,PRIORITY}, and reason-bearing 429s remain unrecorded (PT, DEFERRED, PRIORITY, and reason-bearing 429s stay in synthetic_alllogs_native_inference_requests.jsonl).",
+      "captured_date_utc": "2026-12-23",
+      "scrubbed": true
+    },
+    {
       "file": "synthetic_alllogs_native_inference_requests.jsonl",
       "provenance": "SYNTHETIC_UNTIL_RECORDED",
       "target_table": "platform_logs._AllLogs",

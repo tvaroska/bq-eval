@@ -184,6 +184,35 @@ def _assert_recorded_coverage(by_name: dict[str, dict[str, Any]]) -> None:
     rec_logs = _load_jsonl(FIXTURES_DIR / "recorded_alllogs_eval.jsonl")
     assert by_name["recorded_alllogs_eval.jsonl"]["provenance"] == "recorded"
     assert any(r.get("log_id") == "gen_ai.evaluation.result" for r in rec_logs)
+    _assert_recorded_native_inference_coverage(by_name)
+
+
+def _assert_recorded_native_inference_coverage(by_name: dict[str, dict[str, Any]]) -> None:
+    rec_native_meta = by_name["recorded_alllogs_native_inference_requests.jsonl"]
+    assert rec_native_meta["provenance"] == "recorded"
+    assert rec_native_meta.get("scrubbed") is True
+    rec_native = _load_jsonl(FIXTURES_DIR / "recorded_alllogs_native_inference_requests.jsonl")
+    publishers: set[str] = set()
+    methods: set[str] = set()
+    models: set[str] = set()
+    for row in rec_native:
+        assert row.get("log_id") == "aiplatform.googleapis.com/inference_request"
+        assert "otel" in row and row["otel"] is None
+        res_labels = json.loads((row.get("resource") or {}).get("labels") or "{}")
+        assert res_labels.get("resource_container") == "showcase-project"
+        assert "project_id" not in res_labels
+        publishers.add(str(res_labels["publisher"]))
+        models.add(str(res_labels["model_user_id"]))
+        payload = json.loads(str(row["json_payload"]))
+        methods.add(str(payload["method"]))
+    assert publishers == {"google", "anthropic"}
+    assert methods == {
+        "GENERATE_CONTENT",
+        "STREAM_GENERATE_CONTENT",
+        "RAW_PREDICT",
+        "STREAM_RAW_PREDICT",
+    }
+    assert "count-tokens" in models
 
 
 def _assert_synthetic_and_scrubber_guards(by_name: dict[str, dict[str, Any]]) -> None:
