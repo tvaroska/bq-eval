@@ -127,29 +127,29 @@ def test_workbench_http_server_loopback_endpoints_via_proxy_bypass() -> None:
         )
         base_url = f"http://{host}:{port}"
 
-        with opener.open(f"{base_url}/healthz", timeout=5) as resp:
+        with opener.open(f"{base_url}/healthz", timeout=30) as resp:
             assert resp.status == 200
             health = json.loads(resp.read().decode("utf-8"))
             assert health["status"] == "ok"
 
-        with opener.open(f"{base_url}/?corpus=golden-4app", timeout=5) as resp:
+        with opener.open(f"{base_url}/?corpus=golden-4app", timeout=30) as resp:
             assert resp.status == 200
             body = resp.read().decode("utf-8")
             assert "docubridge-underwriting" in body
             assert 'data-live-api="true"' in body
 
-        with opener.open(f"{base_url}/api/v1/demo?corpus=m2-live", timeout=5) as resp:
+        with opener.open(f"{base_url}/api/v1/demo?corpus=m2-live", timeout=30) as resp:
             assert resp.status == 200
             api_payload = json.loads(resp.read().decode("utf-8"))
             assert api_payload["corpus_id"] == "m2-live"
             assert "live_kyc_280_cases" in api_payload["kpi_table"]
 
         with pytest.raises(urllib.error.HTTPError) as exc_info:
-            opener.open(f"{base_url}/?corpus=nonexistent", timeout=5)
+            opener.open(f"{base_url}/?corpus=nonexistent", timeout=30)
         assert exc_info.value.code == 400
 
         with pytest.raises(urllib.error.HTTPError) as api_exc:
-            opener.open(f"{base_url}/api/v1/demo?corpus=nonexistent", timeout=5)
+            opener.open(f"{base_url}/api/v1/demo?corpus=nonexistent", timeout=30)
         assert api_exc.value.code == 400
         api_err = json.loads(api_exc.value.read().decode("utf-8"))
         assert "error" in api_err

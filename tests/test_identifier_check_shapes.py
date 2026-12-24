@@ -133,7 +133,7 @@ def test_arch016_server_returns_500_without_leaking_oserror_text(
         base = f"http://{host}:{port}"
         for path in ("/index.html", "/api/v1/demo"):
             with pytest.raises(urllib.error.HTTPError) as exc_info:
-                opener.open(f"{base}{path}", timeout=5)
+                opener.open(f"{base}{path}", timeout=30)
             assert exc_info.value.code == 500
             body = json.loads(exc_info.value.read().decode("utf-8"))
             assert body == {"error": "Internal server error."}

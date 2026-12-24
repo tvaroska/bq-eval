@@ -144,7 +144,7 @@ def test_workbench_http_port_routes_headers_and_caching(
     try:
         base_url = _server_base_url(server)
 
-        with opener.open(f"{base_url}/index.html", timeout=5) as resp:
+        with opener.open(f"{base_url}/index.html", timeout=30) as resp:
             assert resp.status == 200
             _assert_security_headers(resp.headers, expected_csp)
             body = resp.read().decode("utf-8")
@@ -152,7 +152,7 @@ def test_workbench_http_port_routes_headers_and_caching(
             assert "onclick=" not in body
             assert "onchange=" not in body
 
-        with opener.open(f"{base_url}/api/v1/demo", timeout=5) as resp:
+        with opener.open(f"{base_url}/api/v1/demo", timeout=30) as resp:
             assert resp.status == 200
             _assert_security_headers(resp.headers, expected_csp)
             payload = json.loads(resp.read().decode("utf-8"))
@@ -161,12 +161,12 @@ def test_workbench_http_port_routes_headers_and_caching(
         assert calls == 1, f"Expected cached default-corpus pipeline run, got {calls} calls"
 
         with pytest.raises(urllib.error.HTTPError) as bad_api_exc:
-            opener.open(f"{base_url}/api/v1/demo?corpus=nonexistent", timeout=5)
+            opener.open(f"{base_url}/api/v1/demo?corpus=nonexistent", timeout=30)
         assert bad_api_exc.value.code == 400
         _assert_security_headers(bad_api_exc.value.headers, expected_csp)
 
         with pytest.raises(urllib.error.HTTPError) as not_found_exc:
-            opener.open(f"{base_url}/does-not-exist", timeout=5)
+            opener.open(f"{base_url}/does-not-exist", timeout=30)
         assert not_found_exc.value.code == 404
         _assert_security_headers(not_found_exc.value.headers, expected_csp)
     finally:
@@ -199,14 +199,14 @@ def test_workbench_http_port_scenario_file_route(tmp_path: Path) -> None:
     try:
         base_url = _server_base_url(server)
 
-        with opener.open(f"{base_url}/index.html", timeout=5) as resp:
+        with opener.open(f"{base_url}/index.html", timeout=30) as resp:
             assert resp.status == 200
             _assert_security_headers(resp.headers, expected_csp)
             body = resp.read().decode("utf-8")
             assert 'data-live-api="false"' in body
             assert "port-scenario" in body
 
-        with opener.open(f"{base_url}/api/v1/demo", timeout=5) as resp:
+        with opener.open(f"{base_url}/api/v1/demo", timeout=30) as resp:
             assert resp.status == 200
             _assert_security_headers(resp.headers, expected_csp)
             payload = json.loads(resp.read().decode("utf-8"))

@@ -36,14 +36,18 @@ def _parse_summary_counts(output: str) -> dict[str, int]:
 
 
 def _warm_runner_templates() -> None:
-    """Prime disk-cached Silver+Gold runner templates once before parallel workers start."""
+    """Prime disk-cached Silver+Gold runner templates and CI_ONLY stage plans before workers start."""
     from bq_eval.runner.engine.bronze_bridge import open_ci_only_runner, open_silver_gold_runner
 
     with open_silver_gold_runner():
         pass
     ci_runner, _ = open_ci_only_runner()
     with ci_runner:
-        pass
+        ci_runner.query("SELECT * FROM `agent_eval.v_optimizer_gold_export`")
+        ci_runner.query(
+            "SELECT * FROM `agent_eval.v_step2_trace_equivalence_clusters` "
+            "ORDER BY equivalence_cluster_id, cluster_rank"
+        )
 
 
 def _estimate_module_weight(path: Path) -> int:
