@@ -179,11 +179,15 @@ def combine_regional_chargebacks(
 
 def _reservation_totals(reservation: ReservationInput, hours_count: int) -> tuple[float, float]:
     fixed_cost = reservation.reserved_pt_fixed_cost_usd
+    if fixed_cost is None and reservation.hourly_reserved_pt_fixed_cost_usd is not None:
+        fixed_cost = sum(reservation.hourly_reserved_pt_fixed_cost_usd)
     if fixed_cost is None:
         fixed_cost = (
             float(reservation.provisioned_gsus) * _LIST_FIXED_COST_PER_GSU_HOUR_USD * hours_count
         )
     capacity_tokens = reservation.reserved_pt_capacity_tokens
+    if capacity_tokens is None and reservation.hourly_reserved_pt_capacity_tokens is not None:
+        capacity_tokens = sum(reservation.hourly_reserved_pt_capacity_tokens)
     if capacity_tokens is None:
         capacity_tokens = (
             float(reservation.provisioned_gsus) * _LIST_HOURLY_BURNDOWN_TOKENS_PER_GSU * hours_count
@@ -301,6 +305,9 @@ class _RegionChargeScope:
     governed: Mapping[tuple[str, str], float]
     hours_count: int
     model: str
+    shares: Mapping[str, Fraction]
+    hourly_fixed_usd: tuple[float, ...] | None = None
+    hourly_capacity_tokens: tuple[float, ...] | None = None
 
 
 def _charge_region(
@@ -343,6 +350,17 @@ def _charge_region(
                 agg[idx] += val
 
     summaries: list[ThreePoolChargebackSummary] = []
+    exact_share = scope.shares[region]
+    region_cap_by_hour = (
+        tuple(float(Fraction(v) * exact_share) for v in scope.hourly_capacity_tokens)
+        if scope.hourly_capacity_tokens is not None
+        else None
+    )
+    region_fixed_by_hour = (
+        tuple(float(Fraction(v) * exact_share) for v in scope.hourly_fixed_usd)
+        if scope.hourly_fixed_usd is not None
+        else None
+    )
     if model_demand:
         summaries.append(
             allocate_focus_three_pool_hourly_chargeback(
@@ -353,6 +371,8 @@ def _charge_region(
                 reserved_pt_fixed_cost_usd=part.reserved_pt_fixed_cost_usd,
                 paygo_spillover_usd_per_1m_by_app=inputs.paygo_spillover_usd_per_1m_by_app,
                 source_region=region,
+                hourly_reserved_pt_capacity_tokens_by_hour=region_cap_by_hour,
+                hourly_reserved_pt_fixed_cost_usd_by_hour=region_fixed_by_hour,
             )
         )
     elif part.reserved_pt_fixed_cost_usd > 0.0:
@@ -489,16 +509,28 @@ def build_capacity_export(inputs: CapacityExportInputs) -> CapacityExportEnvelop
 
     regions = sorted(demand)
     governed = _governed_gsus(inputs.governance_rows)
+    hourly_fixed = inputs.reservation.hourly_reserved_pt_fixed_cost_usd
+    hourly_cap = inputs.reservation.hourly_reserved_pt_capacity_tokens
+    if hourly_fixed is not None and len(hourly_fixed) != len(grid):
+        raise ValueError(
+            f"hourly_reserved_pt_fixed_cost_usd length {len(hourly_fixed)} != window hours {len(grid)}."
+        )
+    if hourly_cap is not None and len(hourly_cap) != len(grid):
+        raise ValueError(
+            f"hourly_reserved_pt_capacity_tokens length {len(hourly_cap)} != window hours {len(grid)}."
+        )
+    funded_weight_by_region = {
+        region: sum(
+            governed.get((region, app_id), 0.0) for app_id in sorted(demand[region].registered_apps)
+        )
+        for region in regions
+    }
+    demand_tokens_by_region = {region: demand[region].total_tokens() for region in regions}
+    exact_shares = reservation_shares(funded_weight_by_region, demand_tokens_by_region)
     fixed_cost, capacity_tokens = _reservation_totals(inputs.reservation, len(grid))
     parts = split_reservation_by_region(
-        {
-            region: sum(
-                governed.get((region, app_id), 0.0)
-                for app_id in sorted(demand[region].registered_apps)
-            )
-            for region in regions
-        },
-        {region: demand[region].total_tokens() for region in regions},
+        funded_weight_by_region,
+        demand_tokens_by_region,
         provisioned_gsus=inputs.reservation.provisioned_gsus,
         reserved_pt_fixed_cost_usd=fixed_cost,
         reserved_pt_capacity_tokens=capacity_tokens,
@@ -508,12 +540,26 @@ def build_capacity_export(inputs: CapacityExportInputs) -> CapacityExportEnvelop
         governed=governed,
         hours_count=len(grid),
         model=model,
+        shares=exact_shares,
+        hourly_fixed_usd=hourly_fixed,
+        hourly_capacity_tokens=hourly_cap,
     )
     chargeback = combine_regional_chargebacks(
         [_charge_region(charge_scope, part, demand[part.source_region]) for part in parts],
         reserved_pt_fixed_cost_usd=fixed_cost,
     )
     requests, without = _schedule_requests(inputs, model, grid, parts, demand)
+    has_observed_context = (
+        inputs.observed_chargeback is not None or inputs.observed_chargeback_status is not None
+    )
+    observed_status = inputs.observed_chargeback_status or (
+        "OBSERVED_HUB" if inputs.observed_chargeback is not None else None
+    )
+    sim_vs_obs_delta = (
+        chargeback.total_allocated_usd - inputs.observed_chargeback.total_allocated_usd
+        if inputs.observed_chargeback is not None
+        else None
+    )
     return CapacityExportEnvelope(
         schema_version=CAPACITY_EXPORT_SCHEMA_VERSION,
         corpus_id=inputs.corpus_id,
@@ -526,4 +572,8 @@ def build_capacity_export(inputs: CapacityExportInputs) -> CapacityExportEnvelop
         app_risk_governance=inputs.governance_rows,
         lob_model_lifecycle=inputs.lifecycle_rows,
         reservation_assumed=inputs.reservation.reservation_assumed,
+        chargeback_basis="schedule_simulation" if has_observed_context else None,
+        observed_three_pool_chargeback=inputs.observed_chargeback,
+        observed_chargeback_status=observed_status,
+        simulation_vs_observed_delta_usd=sim_vs_obs_delta,
     )

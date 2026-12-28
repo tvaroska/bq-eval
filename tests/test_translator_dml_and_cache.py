@@ -317,3 +317,37 @@ def test_engine_fingerprint_invalidates_on_settings_manifest_version_and_validat
 
     (sql_dir / "stray.sql").write_text("SELECT 2;\n", encoding="utf-8")
     assert compute_manifest_validation_fingerprint(sql_dir) != mfp2
+
+
+def test_t1_register_sql_delete_then_unrelated_load_rows_flushes_stale_stages() -> None:
+    """`T-1`: `register_sql` DELETE followed by unrelated `load_rows` never leaves stale TVF stages."""
+    from bq_eval.runner.engine.loader import OfflineSqlRunner
+
+    schema = """
+    CREATE TABLE `agent_eval.t_a` (id STRING);
+    CREATE TABLE `agent_eval.t_b` (id STRING);
+    CREATE OR REPLACE TABLE FUNCTION `agent_eval.tvf_a`() AS (
+      SELECT id FROM `agent_eval.t_a` ORDER BY id
+    );
+    """
+    warm = OfflineSqlRunner()
+    warm.register_sql(schema)
+    warm.load_rows("agent_eval.t_a", [{"id": "1"}, {"id": "2"}], append=False)
+    warm.load_rows("agent_eval.t_b", [{"id": "x"}], append=False)
+    assert [r["id"] for r in warm.query("SELECT * FROM `agent_eval.tvf_a`()").rows] == ["1", "2"]
+    # Fast path without prior DML preserves cached temp stage across unrelated load_rows.
+    assert warm._live_stage_sigs
+    warm.load_rows("agent_eval.t_b", [{"id": "y"}], append=True)
+    assert warm._live_stage_sigs
+
+    warm.register_sql("DELETE FROM `agent_eval.t_a` WHERE id = '1'")
+    warm.load_rows("agent_eval.t_b", [{"id": "z"}], append=True)
+    after_warm = [r["id"] for r in warm.query("SELECT * FROM `agent_eval.tvf_a`()").rows]
+    warm.clear_temp_stages()
+    after_clear = [r["id"] for r in warm.query("SELECT * FROM `agent_eval.tvf_a`()").rows]
+
+    cold = OfflineSqlRunner()
+    cold.register_sql(schema)
+    cold.load_rows("agent_eval.t_a", [{"id": "2"}], append=False)
+    after_cold = [r["id"] for r in cold.query("SELECT * FROM `agent_eval.tvf_a`()").rows]
+    assert after_warm == after_clear == after_cold == ["2"]

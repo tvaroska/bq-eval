@@ -48,6 +48,7 @@ class FocusBillingExportRow(BaseModel):
     billed_cost_usd: FiniteFloat
     consumed_quantity: FiniteFloat | None = None
     consumed_unit: str | None = None
+    billing_currency: str = Field(default="USD", pattern=r"^[A-Za-z]{3}$")
     tags_json: str | None = None
     ingested_at: str = Field(..., min_length=10)
 

@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import ConfusionMatrix, SQLTraceEvalSummary
+from bq_eval.core.engine.calibration import rogan_gladen_calibrate
 from bq_eval.core.engine.cost import compute_span_cost_usd
 from bq_eval.core.engine.ports import EvalBackend, TraceEvalOptions
 from bq_eval.demo.bundles import (
@@ -105,6 +106,62 @@ def _derive_dynamic_eval_roi(
     )
 
 
+def _resolve_model_calibrated_rate(
+    bundle: ScenarioCorpusBundle,
+    summary: SQLTraceEvalSummary,
+    *,
+    single_model_app: bool,
+    model_pass_count: int,
+    judged_r0: int,
+) -> float | None:
+    if summary.calibrated_pass_rate is None or judged_r0 == 0:
+        return None
+    if single_model_app:
+        return summary.calibrated_pass_rate
+    confusion = bundle.sme_confusion_by_app.get(summary.apphub_application_id)
+    if confusion is None:
+        return None
+    try:
+        return rogan_gladen_calibrate(
+            observed_pass_rate=model_pass_count / judged_r0,
+            sample_size=judged_r0,
+            confusion=confusion,
+            risk_tier=summary.risk_tier,
+        ).calibrated_pass_rate
+    except ValueError:
+        return None
+
+
+def _summarize_model_group(
+    group_traces: list[tuple[str, list[OTelGenAISpanRecord]]],
+    judge_outcomes: dict[str, bool],
+) -> tuple[list[float], int, int, int, int, float]:
+    latencies: list[float] = []
+    rule0_ok = 0
+    judged_r0 = 0
+    model_pass_count = 0
+    fab_count = 0
+    spend_usd = 0.0
+    for trace_id, t_spans in group_traces:
+        lat_ms = (
+            max(s.end_time for s in t_spans) - min(s.start_time for s in t_spans)
+        ).total_seconds() * 1000.0
+        latencies.append(lat_ms)
+        r0 = all(s.rule0_pass and s.status_code != "ERROR" for s in t_spans)
+        rule0_ok += int(r0)
+        spend_usd += sum(compute_span_cost_usd(s) for s in t_spans)
+        if r0 and trace_id in judge_outcomes:
+            judged_r0 += 1
+            passed = bool(judge_outcomes[trace_id])
+            model_pass_count += int(passed)
+            explicit_fab = any(
+                str(s.attributes.get("fabrication", "")).strip().lower() == "true" for s in t_spans
+            )
+            if explicit_fab or not passed:
+                fab_count += 1
+    return latencies, rule0_ok, judged_r0, model_pass_count, fab_count, spend_usd
+
+
 def _derive_dynamic_pareto_candidates(
     bundle: ScenarioCorpusBundle,
     summaries: dict[str, SQLTraceEvalSummary],
@@ -127,45 +184,32 @@ def _derive_dynamic_pareto_candidates(
         )
         grouped.setdefault((app_id, primary_model), []).append((trace_id, t_spans))
 
+    models_per_app: dict[str, int] = {}
+    for app_id, _ in grouped:
+        models_per_app[app_id] = models_per_app.get(app_id, 0) + 1
+
     candidates: list[ModelOption] = []
     for (app_id, model_name), group_traces in sorted(grouped.items()):
-        n_traces = len(group_traces)
-        latencies: list[float] = []
-        rule0_ok = 0
-        judged_r0 = 0
-        fab_count = 0
-        spend_usd = 0.0
-
-        for trace_id, t_spans in group_traces:
-            lat_ms = (
-                max(s.end_time for s in t_spans) - min(s.start_time for s in t_spans)
-            ).total_seconds() * 1000.0
-            latencies.append(lat_ms)
-            r0 = all(s.rule0_pass and s.status_code != "ERROR" for s in t_spans)
-            rule0_ok += int(r0)
-            spend_usd += sum(compute_span_cost_usd(s) for s in t_spans)
-            explicit_fab = any(
-                str(s.attributes.get("fabrication", "")).strip().lower() == "true" for s in t_spans
-            )
-            if r0 and trace_id in bundle.judge_outcomes:
-                judged_r0 += 1
-                if explicit_fab or not bundle.judge_outcomes[trace_id]:
-                    fab_count += 1
-            elif explicit_fab:
-                fab_count += 1
-
         summary = summaries.get(app_id)
-        if summary is None or summary.calibrated_pass_rate is None:
+        if summary is None:
             continue
-        rule0_rate = (
-            summary.rule0_pass_rate if len(grouped) == len(summaries) else (rule0_ok / n_traces)
+        latencies, rule0_ok, judged_r0, model_pass_count, fab_count, spend_usd = (
+            _summarize_model_group(group_traces, bundle.judge_outcomes)
         )
-        fab_rate = (fab_count / judged_r0) if judged_r0 > 0 else (fab_count / n_traces)
-        cal_rate = summary.calibrated_pass_rate
+        single_model_app = models_per_app[app_id] == 1
+        cal_rate = _resolve_model_calibrated_rate(
+            bundle,
+            summary,
+            single_model_app=single_model_app,
+            model_pass_count=model_pass_count,
+            judged_r0=judged_r0,
+        )
+        if cal_rate is None:
+            continue
+        n_traces = len(group_traces)
+        rule0_rate = summary.rule0_pass_rate if single_model_app else (rule0_ok / n_traces)
         if rule0_rate <= 0.0 or cal_rate <= 0.0:
             continue
-        verified_est = n_traces * rule0_rate * cal_rate
-        cpvo_usd = spend_usd / verified_est
         latencies.sort()
         p95_idx = min(len(latencies) - 1, max(0, math.ceil(0.95 * len(latencies)) - 1))
         candidates.append(
@@ -173,9 +217,9 @@ def _derive_dynamic_pareto_candidates(
                 config_id=f"{app_id}::{model_name}",
                 model_name=model_name,
                 rule0_pass_rate=rule0_rate,
-                fabrication_rate=fab_rate,
+                fabrication_rate=fab_count / judged_r0,
                 calibrated_pass_rate=cal_rate,
-                cost_per_verified_outcome_usd=cpvo_usd,
+                cost_per_verified_outcome_usd=spend_usd / (n_traces * rule0_rate * cal_rate),
                 p95_latency_ms=latencies[p95_idx],
             )
         )

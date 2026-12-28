@@ -19,7 +19,10 @@ from bq_eval.core.contract.otel import (
     GenAISpanKind,
     OTelGenAISpanRecord,
 )
+from bq_eval.core.engine.ports import QueryRunner
 from bq_eval.deploy.engine.bq_client import bq_cli_query_runner, obtain_gcp_access_token
+
+_IDENT_RE = re.compile(r"^[a-zA-Z0-9_-]{2,64}$")
 
 
 @dataclass(frozen=True)
@@ -278,6 +281,7 @@ def export_live_otlp_and_logs(
             attrs["outcome.owner"] = sp.outcome_owner
         if sp.source_mode:
             attrs["source_mode"] = sp.source_mode
+            attrs["gen_ai.workflow.name"] = sp.source_mode
         attrs.update(sp.attributes)
 
         span_obj: dict[str, Any] = {
@@ -358,21 +362,77 @@ def upload_seed_completion_jsonl(project_id: str, prefix: str = "bq-eval") -> No
         raise OSError(f"Failed uploading BigLake seed JSONL to {uri}: {proc.stderr.strip()}")
 
 
+def build_ingested_cliff_spans_sql(
+    project_id: str,
+    *,
+    silver_open_dataset: str = "silver_open",
+    lookback_hours: int = 168,
+) -> str:
+    """Build SQL reading single-model cliff root spans from Silver `model_calls` + `traces_open`."""
+    if not _IDENT_RE.fullmatch(project_id):
+        raise ValueError(f"Invalid project_id {project_id!r}.")
+    if not _IDENT_RE.fullmatch(silver_open_dataset):
+        raise ValueError(f"Invalid silver_open_dataset {silver_open_dataset!r}.")
+    if (
+        isinstance(lookback_hours, bool)
+        or not isinstance(lookback_hours, int)
+        or not (1 <= lookback_hours <= 8760)
+    ):
+        raise ValueError(f"lookback_hours must be an integer in 1..8760, got {lookback_hours!r}.")
+    hours = int(lookback_hours)
+    return (
+        f"WITH cliff_traces AS ("  # noqa: S608
+        f"  SELECT trace_id, service_name, workflow_name "
+        f"  FROM `{project_id}.{silver_open_dataset}.traces_open`("
+        f"    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {hours} HOUR), "
+        f"    CURRENT_TIMESTAMP()"
+        f"  ) "
+        f"  WHERE trace_owner_app_id = 'cliff-benchmark-app' "
+        f"    AND workflow_name IN ('SINGLE_MODEL_SHORT', 'SINGLE_MODEL_LONG')"
+        f") "
+        f"SELECT "
+        f"  m.trace_id, "
+        f"  m.span_id, "
+        f"  m.latency_ms, "
+        f"  COALESCE(NULLIF(JSON_VALUE(m.labels, '$.service_name'), ''), t.service_name, 'cliff-benchmark-svc') AS service_name, "
+        f"  COALESCE(m.agent_name, 'cliff-underwriting-agent') AS agent_name, "
+        f"  COALESCE(m.response_model, m.request_model) AS model_name, "
+        f"  m.input_tokens, "
+        f"  m.cache_read_tokens AS cached_input_tokens, "
+        f"  m.output_tokens, "
+        f"  m.reasoning_tokens AS thinking_tokens, "
+        f"  m.outcome_id, "
+        f"  t.workflow_name AS source_mode "
+        f"FROM `{project_id}.{silver_open_dataset}.model_calls`("
+        f"  TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {hours} HOUR), "
+        f"  CURRENT_TIMESTAMP()"
+        f") AS m "
+        f"INNER JOIN cliff_traces AS t "
+        f"  ON m.trace_id = t.trace_id "
+        f"WHERE m.trace_owner_app_id = 'cliff-benchmark-app' "
+        f"  AND m.operation_name = 'invoke_agent' "
+        f"QUALIFY ROW_NUMBER() OVER (PARTITION BY m.trace_id ORDER BY m.end_time DESC, m.span_id DESC) = 1"
+    )
+
+
 def load_ingested_cliff_spans(
     project_id: str,
     dataset_id: str,
+    *,
+    runner: QueryRunner | None = None,
+    silver_open_dataset: str = "silver_open",
+    lookback_hours: int = 168,
 ) -> tuple[list[OTelGenAISpanRecord], list[OTelGenAISpanRecord]]:
-    runner = bq_cli_query_runner(
+    del dataset_id
+    active_runner = runner or bq_cli_query_runner(
         project_id, labels={"apphub_application_id": "cliff-benchmark-app"}
     )
-    rows = runner(
-        f"SELECT trace_id, span_id, latency_ms, service_name, agent_name, model_name, "  # noqa: S608
-        f"input_tokens, cached_input_tokens, output_tokens, thinking_tokens, outcome_id, source_mode "
-        f"FROM `{project_id}.{dataset_id}.otel_spans` "
-        f"WHERE gcp_apphub_application_id = 'cliff-benchmark-app' "
-        f"  AND span_name = 'invoke_agent' "
-        f"  AND source_mode IN ('SINGLE_MODEL_SHORT', 'SINGLE_MODEL_LONG') "
-        f"QUALIFY ROW_NUMBER() OVER (PARTITION BY trace_id ORDER BY end_time DESC) = 1"
+    rows = active_runner(
+        build_ingested_cliff_spans_sql(
+            project_id,
+            silver_open_dataset=silver_open_dataset,
+            lookback_hours=lookback_hours,
+        )
     )
     short_spans: list[OTelGenAISpanRecord] = []
     long_spans: list[OTelGenAISpanRecord] = []

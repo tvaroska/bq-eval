@@ -576,3 +576,177 @@ def test_h3_threshold_validity_ttft_waste_burn_weighted_p95_and_scaffold_parity(
             "WHERE outcome_id = 'out-ext-cp'"
         ).rows
         assert ext_slices == ()
+
+
+@pytest.mark.unit
+def test_s3_omitted_model_matches_explicit_highest_demand_model_pool() -> None:
+    """`S-3`: omitted `--model` binds highest-demand model before matching `capacity_pools`."""
+    hours = ("2026-11-25T08:00:00Z", "2026-11-25T09:00:00Z", "2026-11-25T10:00:00Z")
+    burndown = [
+        {
+            "source_region": "us-central1",
+            "usage_hour": ts,
+            "timestamp": ts,
+            "apphub_application_id": "s3-app",
+            "tenant": "s3-app",
+            "model_name": model,
+            "model": model,
+            "finops_traffic_type": "production_inference",
+            "distinct_traces": 1,
+            "span_count": 1,
+            "input_tokens": int(tok),
+            "cached_input_tokens": 0,
+            "cached_tokens": 0,
+            "uncached_input_tokens": int(tok),
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+            "thoughts_tokens": 0,
+            "long_context_cliff_spans": 0,
+            "weighted_burndown_tokens": tok,
+            "precomputed_weighted_burndown_tokens": tok,
+            "total_cost_usd": 0.0,
+        }
+        for ts in hours
+        for model, tok in (("gemini-3.8-flash", 300_000.0), ("gemini-4-argon", 100_000.0))
+    ]
+    pools = [
+        {
+            "source_region": "us-central1",
+            "model": "gemini-3.8-flash",
+            "committed_units": 10.0,
+            "unit_rate": 10.0,
+            "reserved_capacity_tpm": 10_000.0,
+            "effective_from": "2026-01-01T00:00:00Z",
+            "effective_to": None,
+        },
+        {
+            "source_region": "us-central1",
+            "model": "gemini-4-argon",
+            "committed_units": 5.0,
+            "unit_rate": 10.0,
+            "reserved_capacity_tpm": 5_000.0,
+            "effective_from": "2026-01-01T00:00:00Z",
+            "effective_to": None,
+        },
+    ]
+
+    def _q(sql: str) -> list[dict[str, object]]:
+        if "v_capacity_hourly_burndown_export" in sql:
+            return burndown
+        if "capacity_pools" in sql:
+            return pools
+        return []
+
+    def _run(model_arg: str | None) -> tuple[str, float]:
+        ns = argparse.Namespace(
+            corpus="m2-live",
+            scenario_file=None,
+            project_id="demo-proj",
+            dataset_id="agent_eval",
+            location="US",
+            from_time=None,
+            to_time=None,
+            silver_open_dataset="silver_open",
+            silver_ref_dataset="silver_ref",
+            gold_handoff_dataset=None,
+            prefer_staged=False,
+            model=model_arg,
+            provisioned_gsus=10,
+            reserved_fixed_cost_usd=None,
+            reserved_pt_capacity_tokens=None,
+            safety_headroom=0.85,
+            max_hours=720,
+        )
+        env = build_capacity_export_envelope(ns, query_runner=_q)
+        return env.model, env.three_pool_chargeback.reserved_pt_fixed_cost_usd
+
+    auto_model, auto_cost = _run(None)
+    exp_model, exp_cost = _run("gemini-3.8-flash")
+    assert auto_model == exp_model == "gemini-3.8-flash"
+    assert auto_cost == pytest.approx(300.0)
+    assert exp_cost == pytest.approx(300.0)
+
+
+@pytest.mark.sql_runner
+def test_s4_governance_blocks_unknown_lifecycle_on_funded_long_term_ga_policy() -> None:
+    """`S-4`: `pt_commitment_allowed` requires a positive `long_term_ga` lifecycle match."""
+    base = datetime(2026, 11, 25, 10, 0, 0, tzinfo=UTC)
+    spans = [
+        make_span(
+            "tr-s4-1", "sp-s4-1", app_id="s4-app", model_name="unlisted-model", base_time=base
+        ),
+        make_span(
+            "tr-s4-2",
+            "sp-s4-2",
+            app_id="s4-app",
+            model_name="registered-unknown-model",
+            offset_s=1,
+            base_time=base,
+        ),
+        make_span(
+            "tr-s4-3",
+            "sp-s4-3",
+            app_id="s4-app",
+            model_name="gemini-3.8-flash",
+            offset_s=2,
+            base_time=base,
+        ),
+    ]
+    with open_runner_for_spans(
+        spans, current_date_utc="2026-11-25", current_timestamp_utc="2026-11-25T12:00:00+00:00"
+    ) as runner:
+        runner.load_rows(
+            "agent_eval.workload_thresholds",
+            [
+                {
+                    "apphub_application_id": "s4-app",
+                    "funded_gsus": 4.0,
+                    "lifecycle_track_policy": "long_term_ga_only",
+                    "pt_commitment_months": 0,
+                    "updated_at": base.isoformat(),
+                }
+            ],
+            append=False,
+        )
+        runner.load_rows(
+            "agent_eval.model_pricing_catalog",
+            [
+                {
+                    "model_name": "registered-unknown-model",
+                    "provider": "google",
+                    "lifecycle_track": "unknown",
+                    "effective_start": "2026-01-01T00:00:00+00:00",
+                    "effective_end": "2099-12-31T23:59:59+00:00",
+                    "input_usd_per_1m": 0.15,
+                    "cached_input_usd_per_1m": 0.015,
+                    "output_usd_per_1m": 0.60,
+                    "long_context_threshold_tokens": 200_000,
+                    "long_context_input_usd_per_1m": 0.30,
+                    "long_context_cached_usd_per_1m": 0.03,
+                    "long_context_output_usd_per_1m": 2.50,
+                    "burndown_uncached_weight": 1.0,
+                    "burndown_cached_weight": 0.1,
+                    "burndown_output_weight": 4.0,
+                    "burndown_long_uncached_weight": 2.0,
+                    "burndown_long_cached_weight": 0.2,
+                    "burndown_long_output_weight": 7.5,
+                    "priority_paygo_multiplier": 1.8,
+                    "flex_paygo_multiplier": 0.5,
+                    "min_cache_tokens": 1024,
+                }
+            ],
+            append=True,
+        )
+        by_model = {
+            str(r["model_name"]): (
+                str(r["model_lifecycle_track"]),
+                bool(r["pt_commitment_allowed"]),
+            )
+            for r in runner.query(
+                "SELECT model_name, model_lifecycle_track, pt_commitment_allowed "
+                "FROM `agent_eval.v_app_risk_governance` WHERE apphub_application_id = 's4-app'"
+            ).rows
+        }
+    assert by_model["unlisted-model"] == ("unknown", False)
+    assert by_model["registered-unknown-model"] == ("unknown", False)
+    assert by_model["gemini-3.8-flash"] == ("long_term_ga", True)

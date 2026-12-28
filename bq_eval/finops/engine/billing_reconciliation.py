@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict
 from collections.abc import Sequence
@@ -24,6 +25,7 @@ _PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 _BQ_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$")
 _TAG_KEY_RE = re.compile(r"^[a-zA-Z0-9_.:/-]{1,64}$")
 _SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9 ._()/-]{1,128}$")
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _EPS = 1e-9
 
 
@@ -59,6 +61,46 @@ def _build_tag_extract_expr(keys: Sequence[str], tags_format: FocusTagsFormat) -
     )
 
 
+def _validate_currency_and_fx(
+    expected_billing_currency: str, fx_rate_to_usd: float | None
+) -> tuple[str, float]:
+    clean_currency = expected_billing_currency.strip().upper()
+    if not _CURRENCY_RE.fullmatch(clean_currency):
+        raise ValueError(
+            f"Invalid expected_billing_currency {expected_billing_currency!r}: expected 3-letter ISO-4217 code."
+        )
+    if clean_currency == "USD":
+        if fx_rate_to_usd is not None:
+            if isinstance(fx_rate_to_usd, bool) or not math.isclose(
+                float(fx_rate_to_usd), 1.0, rel_tol=0.0, abs_tol=1e-12
+            ):
+                raise ValueError("fx_rate_to_usd must be None or 1.0 when currency is USD.")
+        return "USD", 1.0
+    if (
+        fx_rate_to_usd is None
+        or isinstance(fx_rate_to_usd, bool)
+        or not math.isfinite(float(fx_rate_to_usd))
+        or float(fx_rate_to_usd) <= 0.0
+    ):
+        raise ValueError(
+            f"Non-USD expected_billing_currency {clean_currency!r} requires a finite positive fx_rate_to_usd."
+        )
+    return clean_currency, float(fx_rate_to_usd)
+
+
+def _currency_cost_expr(column: str, currency: str, rate_mult: float) -> str:
+    scaled = (
+        f"CAST(src.{column} AS FLOAT64)"
+        if rate_mult == 1.0
+        else f"CAST(src.{column} AS FLOAT64) * {rate_mult!r}"
+    )
+    return (
+        f"IF(UPPER(TRIM(COALESCE(src.BillingCurrency, ''))) != '{currency}', "
+        f"CAST(ERROR(CONCAT('FOCUS sync expected BillingCurrency={currency}, got ', "
+        f"COALESCE(src.BillingCurrency, '<NULL>'))) AS FLOAT64), {scaled})"
+    )
+
+
 def build_focus_billing_sync_sql(  # noqa: PLR0913
     *,
     billing_project_id: str,
@@ -71,6 +113,8 @@ def build_focus_billing_sync_sql(  # noqa: PLR0913
     workload_tag_keys: Sequence[str] = ("apphub_application_id", "workload_id"),
     cost_center_tag_keys: Sequence[str] = ("cost_center",),
     tags_format: FocusTagsFormat = "repeated_kv",
+    expected_billing_currency: str = "USD",
+    fx_rate_to_usd: float | None = None,
 ) -> str:
     """Build an idempotent BigQuery `MERGE` syncing Google Cloud's FOCUS 1.2 export into `agent_eval.cloud_billing_focus_export`."""
     b_proj = _validate_identifier(billing_project_id, _PROJECT_ID_RE, "billing_project_id")
@@ -97,6 +141,7 @@ def build_focus_billing_sync_sql(  # noqa: PLR0913
         _validate_identifier(s, _SERVICE_NAME_RE, "service_name") for s in service_names
     ]
 
+    clean_currency, rate_mult = _validate_currency_and_fx(expected_billing_currency, fx_rate_to_usd)
     workload_expr = _build_tag_extract_expr(clean_workload_keys, tags_format)
     cc_expr = _build_tag_extract_expr(clean_cc_keys, tags_format)
     service_filter = (
@@ -126,10 +171,10 @@ USING (
       -- Keep NULL when no application/workload tag exists so unmapped subscription/PT rows stay visible.
       {workload_expr} AS workload_id,
       {cc_expr} AS cost_center,
-      CAST(src.ListCost AS FLOAT64) AS list_cost_usd,
-      CAST(src.ContractedCost AS FLOAT64) AS contracted_cost_usd,
-      CAST(src.EffectiveCost AS FLOAT64) AS effective_cost_usd,
-      CAST(src.BilledCost AS FLOAT64) AS billed_cost_usd,
+      {_currency_cost_expr("ListCost", clean_currency, rate_mult)} AS list_cost_usd,
+      {_currency_cost_expr("ContractedCost", clean_currency, rate_mult)} AS contracted_cost_usd,
+      {_currency_cost_expr("EffectiveCost", clean_currency, rate_mult)} AS effective_cost_usd,
+      {_currency_cost_expr("BilledCost", clean_currency, rate_mult)} AS billed_cost_usd,
       CAST(src.ConsumedQuantity AS FLOAT64) AS consumed_quantity,
       src.ConsumedUnit AS consumed_unit,
       TO_JSON_STRING(src.Tags) AS tags_json
@@ -519,6 +564,11 @@ def reconcile_focus_billing(
 
     focus_by_key: dict[tuple[str, str, str], list[FocusBillingExportRow]] = defaultdict(list)
     for frow in focus_rows:
+        if frow.billing_currency.strip().upper() != "USD":
+            raise ValueError(
+                f"FocusBillingExportRow {frow.billing_row_id!r} has non-USD billing_currency "
+                f"{frow.billing_currency!r}; convert to USD with an explicit FX rate before reconciliation."
+            )
         bdate = _to_utc_billing_date(frow.charge_period_start)
         raw_wid = (frow.workload_id or "").strip()
         app_id = raw_wid if raw_wid else UNMAPPED_SUBSCRIPTION_APP_ID

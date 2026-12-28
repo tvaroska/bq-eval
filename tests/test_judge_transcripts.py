@@ -401,3 +401,105 @@ def test_judge_explain_cost_savings_cliff_and_cli() -> None:
         )
         == 0
     )
+
+
+@pytest.mark.sql_runner
+def test_arch011_generated_judge_sql_matches_scoped_allowlist_dimensions() -> None:
+    """`ARCH-011`: CLI judge SQL enforces region, environment, business_unit, and risk_tier rules."""
+    base = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
+    spans = [
+        make_span(
+            "tr-us-ok",
+            "sp-us-ok",
+            app_id="app-retail",
+            attributes={"gen_ai.output.messages": [{"role": "assistant", "text": "ok"}]},
+            base_time=base,
+        ),
+        make_span(
+            "tr-eu-deny",
+            "sp-eu-deny",
+            app_id="app-wealth",
+            offset_s=1,
+            attributes={"gen_ai.output.messages": [{"role": "assistant", "text": "ok"}]},
+            base_time=base,
+        ),
+    ]
+    payloads = [
+        TracePayloadRecord(
+            trace_id=tid,
+            apphub_application_id=app,
+            ingested_at=base,
+            user_prompt="q",
+            retrieved_context="c",
+            final_response="a",
+        )
+        for tid, app in (("tr-us-ok", "app-retail"), ("tr-eu-deny", "app-wealth"))
+    ]
+    rules = [
+        {
+            "app_id": "*",
+            "model": "gemini-3.8-flash",
+            "provider": "google",
+            "region": "*",
+            "environment": "*",
+            "business_unit": "*",
+            "risk_tier": "*",
+            "is_allowed": True,
+            "zdr_allowed": True,
+            "invokable_status": "active",
+            "effective_from": "2026-01-01T00:00:00+00:00",
+        },
+        {
+            "app_id": "*",
+            "model": "gemini-3.8-flash",
+            "provider": "google",
+            "region": "europe-west1",
+            "environment": "prod",
+            "business_unit": "wealth",
+            "risk_tier": "RL-1",
+            "is_allowed": False,
+            "zdr_allowed": False,
+            "invokable_status": "active",
+            "effective_from": "2026-01-01T00:00:00+00:00",
+        },
+    ]
+
+    def _selected(region: str) -> set[str]:
+        sql = build_ai_generate_table_judge_sql(
+            project_id="test-proj",
+            canary_sample_pct=100,
+            judge_model_snapshot_id="gemini-3.8-flash-001",
+            source_region=region,
+        )
+        prefix = _qualify_offline(sql.split("SELECT\n  GENERATE_UUID()")[0])
+        with open_runner_for_spans(spans, payloads=payloads) as runner:
+            runner.conn.execute(
+                "UPDATE silver_ref__app_registry SET environment = 'prod', business_unit = 'wealth', "
+                "risk_tier = 'RL-1' WHERE app_id = 'app-wealth'"
+            )
+            runner.conn.execute(
+                "UPDATE silver_ref__app_registry SET environment = 'prod', business_unit = 'retail', "
+                "risk_tier = 'RL-3b' WHERE app_id = 'app-retail'"
+            )
+            runner.conn.commit()
+            runner.load_rows(
+                "silver_internal.unit_entitlements",
+                [
+                    {
+                        "principal_email": runner.config.session_user,
+                        "business_unit": bu,
+                        "tenant_id": "*",
+                    }
+                    for bu in ("retail", "wealth")
+                ],
+                append=True,
+            )
+            runner.clear_temp_stages()
+            runner.load_rows("silver_ref.allowed_models", rules, append=False)
+            return {
+                str(r["trace_id"])
+                for r in runner.query(prefix + "\nSELECT trace_id FROM candidate_traces").rows
+            }
+
+    assert _selected("us-central1") == {"tr-us-ok", "tr-eu-deny"}
+    assert _selected("europe-west1") == {"tr-us-ok"}

@@ -162,6 +162,9 @@ MANIFEST_CONTENT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("output_tokens", "i"),
         ("weighted_burndown_tokens", "f"),
         ("span_cost_usd", "f"),
+        ("pt_weighted_burndown_tokens", "f"),
+        ("paygo_weighted_burndown_tokens", "f"),
+        ("paygo_span_cost_usd", "f"),
     ),
     "gold_handoff_open_kpi": (
         ("usage_hour", "t"),

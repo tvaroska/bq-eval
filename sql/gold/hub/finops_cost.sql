@@ -14,10 +14,23 @@ WITH lane_raw AS (
       WHEN w.finops_traffic_type = 'optimize' THEN 'optimize'
       ELSE 'prod'
     END AS traffic_lane,
-    SUM(IF(UPPER(w.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0)) AS raw_pt_burndown_tokens,
-    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0)) AS raw_paygo_burndown_tokens,
-    COUNTIF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND w.span_cost_usd IS NULL) AS unpriced_paygo_spans,
-    SUM(IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(w.span_cost_usd, 0.0), 0.0)) AS raw_paygo_spillover_usd,
+    -- Prefer per-attempt PT/PayGo subtotals so mixed-tier retries never collapse to the final attempt (`S-1`).
+    SUM(COALESCE(w.pt_weighted_burndown_tokens, IF(UPPER(w.serving_traffic_type) = 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0))) AS raw_pt_burndown_tokens,
+    SUM(COALESCE(w.paygo_weighted_burndown_tokens, IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', w.weighted_burndown_tokens, 0.0))) AS raw_paygo_burndown_tokens,
+    COUNTIF(
+      IF(
+        w.pt_weighted_burndown_tokens IS NOT NULL OR w.paygo_weighted_burndown_tokens IS NOT NULL,
+        w.paygo_span_cost_usd IS NULL,
+        UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT' AND w.span_cost_usd IS NULL
+      )
+    ) AS unpriced_paygo_spans,
+    SUM(
+      IF(
+        w.pt_weighted_burndown_tokens IS NOT NULL OR w.paygo_weighted_burndown_tokens IS NOT NULL,
+        COALESCE(w.paygo_span_cost_usd, 0.0),
+        IF(UPPER(w.serving_traffic_type) != 'PROVISIONED_THROUGHPUT', COALESCE(w.span_cost_usd, 0.0), 0.0)
+      )
+    ) AS raw_paygo_spillover_usd,
     SUM(w.weighted_burndown_tokens) AS raw_total_weighted_burndown_tokens,
     COUNTIF(w.span_cost_usd IS NULL) AS unpriced_spans,
     SUM(COALESCE(w.span_cost_usd, 0.0)) AS raw_list_equivalent_cost_usd

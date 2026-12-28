@@ -3,9 +3,26 @@
 -- deployed in `regional-eval` and `gold` modes after `calibration_status.sql` (`v_live_judge_calibration_status`).
 
 CREATE OR REPLACE VIEW `agent_eval.v_pass_hat_k` AS
-WITH latest_verdict AS (
+WITH base_traces AS (
   SELECT
+    t.eval_run_id AS raw_eval_run_id,
+    COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id) AS candidate_id,
+    t.apphub_application_id,
+    t.trace_id,
+    COALESCE(t.case_id, t.outcome_id, t.trace_id) AS task_key,
+    t.rule0_pass
+  FROM `agent_eval.v_trace_sql_evaluation` AS t
+),
+latest_verdict AS (
+  SELECT
+    e.eval_run_id AS raw_eval_run_id,
+    COALESCE(e.eval_run_id, 'default_run') AS norm_eval_run_id,
+    e.apphub_application_id,
     e.trace_id,
+    e.rubric_id,
+    e.rubric_version,
+    e.judge_model_snapshot_id,
+    e.judge_prompt_sha256,
     (
       COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) = 'SCORED'
       AND e.binary_pass IS NOT NULL
@@ -14,46 +31,127 @@ WITH latest_verdict AS (
   FROM `agent_eval.v_eval_verdicts_text_free` AS e
   WHERE NOT COALESCE(e.is_synthetic, FALSE)
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY e.trace_id
+    PARTITION BY COALESCE(e.eval_run_id, 'default_run'), e.apphub_application_id, e.trace_id, e.rubric_id
     ORDER BY e.evaluated_at DESC, e.eval_id DESC
   ) = 1
 ),
+matched_scopes AS (
+  SELECT DISTINCT
+    COALESCE(bt.raw_eval_run_id, lv.raw_eval_run_id, 'default_run') AS eval_run_id,
+    bt.raw_eval_run_id,
+    lv.norm_eval_run_id,
+    bt.candidate_id,
+    bt.apphub_application_id,
+    lv.rubric_id,
+    TRUE AS candidate_has_verdicts
+  FROM base_traces AS bt
+  INNER JOIN latest_verdict AS lv
+    ON bt.apphub_application_id = lv.apphub_application_id
+    AND bt.trace_id = lv.trace_id
+    AND (bt.raw_eval_run_id IS NULL OR bt.raw_eval_run_id = lv.raw_eval_run_id)
+),
+rules_only_scopes AS (
+  SELECT DISTINCT
+    COALESCE(bt.raw_eval_run_id, 'default_run') AS eval_run_id,
+    bt.raw_eval_run_id,
+    CAST(NULL AS STRING) AS norm_eval_run_id,
+    bt.candidate_id,
+    bt.apphub_application_id,
+    'rules_only' AS rubric_id,
+    FALSE AS candidate_has_verdicts
+  FROM base_traces AS bt
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM matched_scopes AS ms
+    WHERE ms.apphub_application_id = bt.apphub_application_id
+      AND ms.candidate_id = bt.candidate_id
+      AND ms.raw_eval_run_id IS NOT DISTINCT FROM bt.raw_eval_run_id
+  )
+),
+candidate_scopes AS (
+  SELECT * FROM matched_scopes
+  UNION ALL
+  SELECT * FROM rules_only_scopes
+),
 trace_with_verdict AS (
   SELECT
-    COALESCE(t.eval_run_id, 'default_run') AS eval_run_id,
-    COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id) AS candidate_id,
-    t.apphub_application_id,
-    COALESCE(t.case_id, t.outcome_id, t.trace_id) AS task_key,
-    t.rule0_pass,
+    cs.eval_run_id,
+    cs.candidate_id,
+    cs.apphub_application_id,
+    cs.rubric_id,
+    cs.candidate_has_verdicts,
+    bt.task_key,
+    bt.rule0_pass,
     lv.trace_id IS NOT NULL AS has_verdict,
     COALESCE(lv.is_scored, FALSE) AS is_scored,
     COALESCE(lv.binary_pass, FALSE) AS verdict_pass,
-    COUNTIF(lv.trace_id IS NOT NULL) OVER (
-      PARTITION BY
-        COALESCE(t.eval_run_id, 'default_run'),
-        COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id),
-        t.apphub_application_id
-    ) > 0 AS candidate_has_verdicts
-  FROM `agent_eval.v_trace_sql_evaluation` AS t
+    lv.judge_model_snapshot_id,
+    lv.judge_prompt_sha256,
+    lv.rubric_version
+  FROM candidate_scopes AS cs
+  INNER JOIN base_traces AS bt
+    ON bt.apphub_application_id = cs.apphub_application_id
+    AND bt.candidate_id = cs.candidate_id
+    AND bt.raw_eval_run_id IS NOT DISTINCT FROM cs.raw_eval_run_id
   LEFT JOIN latest_verdict AS lv
-    ON t.trace_id = lv.trace_id
+    ON cs.candidate_has_verdicts
+    AND lv.apphub_application_id = bt.apphub_application_id
+    AND lv.trace_id = bt.trace_id
+    AND lv.rubric_id = cs.rubric_id
+    AND lv.norm_eval_run_id = cs.norm_eval_run_id
+),
+cal_status AS (
+  SELECT
+    apphub_application_id,
+    rubric_id,
+    calibration_status,
+    calibrated_judge_model_snapshot_id,
+    calibrated_judge_prompt_sha256,
+    calibrated_rubric_version
+  FROM `agent_eval.v_live_judge_calibration_status`
+  WHERE source_region = '${SOURCE_REGION}'
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY apphub_application_id, rubric_id
+    ORDER BY IF(calibration_status = 'CALIBRATED', 1, 0) ASC, calibration_status ASC
+  ) = 1
 ),
 task_trials AS (
   SELECT
-    eval_run_id,
-    candidate_id,
-    apphub_application_id,
-    task_key,
+    tw.eval_run_id,
+    tw.candidate_id,
+    tw.apphub_application_id,
+    tw.rubric_id,
+    tw.candidate_has_verdicts,
+    tw.task_key,
     COUNT(*) AS task_trials,
-    COUNTIF(rule0_pass) AS rule0_passes,
+    COUNTIF(tw.rule0_pass) AS rule0_passes,
     -- Fail closed on REJECTED or missing verdicts whenever the candidate carries judge verdicts; rules-only runs keep Rule 0.
     COUNTIF(
-      rule0_pass
-      AND IF(candidate_has_verdicts, has_verdict AND is_scored AND verdict_pass, TRUE)
+      tw.rule0_pass
+      AND IF(tw.candidate_has_verdicts, tw.has_verdict AND tw.is_scored AND tw.verdict_pass, TRUE)
     ) AS task_passes,
-    COUNTIF(has_verdict AND is_scored) AS scored_verdicts
-  FROM trace_with_verdict
-  GROUP BY 1, 2, 3, 4
+    COUNTIF(tw.has_verdict AND tw.is_scored) AS scored_verdicts,
+    COUNTIF(
+      tw.candidate_has_verdicts
+      AND tw.has_verdict
+      AND tw.is_scored
+      AND NOT COALESCE(
+        cal.calibration_status = 'CALIBRATED'
+        AND cal.calibrated_judge_model_snapshot_id IS NOT NULL
+        AND cal.calibrated_judge_prompt_sha256 IS NOT NULL
+        AND cal.calibrated_rubric_version IS NOT NULL
+        AND NULLIF(TRIM(tw.judge_model_snapshot_id), '') = cal.calibrated_judge_model_snapshot_id
+        AND NULLIF(TRIM(tw.judge_prompt_sha256), '') = cal.calibrated_judge_prompt_sha256
+        AND NULLIF(TRIM(tw.rubric_version), '') = cal.calibrated_rubric_version,
+        FALSE
+      )
+    ) AS prov_mismatch_count
+  FROM trace_with_verdict AS tw
+  LEFT JOIN cal_status AS cal
+    ON tw.candidate_has_verdicts
+    AND tw.apphub_application_id = cal.apphub_application_id
+    AND tw.rubric_id = cal.rubric_id
+  GROUP BY 1, 2, 3, 4, 5, 6
 ),
 task_rates AS (
   SELECT
@@ -69,25 +167,72 @@ task_rates AS (
       CAST(NULL AS FLOAT64)
     ) AS comb_p3
   FROM task_trials AS tt
+),
+agg_rates AS (
+  SELECT
+    '${SOURCE_REGION}' AS source_region,
+    tr.eval_run_id,
+    tr.candidate_id,
+    tr.apphub_application_id,
+    tr.rubric_id,
+    CASE
+      WHEN NOT tr.candidate_has_verdicts THEN 'RULES_ONLY'
+      WHEN COALESCE(MAX(cal.calibration_status), 'UNCALIBRATED') = 'CALIBRATED'
+        AND SUM(tr.prov_mismatch_count) > 0
+        THEN 'STALE_CALIBRATION'
+      ELSE COALESCE(MAX(cal.calibration_status), 'UNCALIBRATED')
+    END AS calibration_status,
+    (
+      tr.candidate_has_verdicts
+      AND COALESCE(MAX(cal.calibration_status), 'UNCALIBRATED') = 'CALIBRATED'
+      AND SUM(tr.scored_verdicts) > 0
+      AND SUM(tr.prov_mismatch_count) = 0
+    ) AS is_calibrated,
+    tr.candidate_has_verdicts,
+    COUNT(*) AS distinct_tasks,
+    SUM(tr.task_trials) AS total_trials,
+    MIN(tr.task_trials) AS min_trials_per_task,
+    MAX(tr.task_trials) AS max_trials_per_task,
+    AVG(tr.p_task) AS raw_pass_hat_1,
+    AVG(POW(tr.p_task, 3)) AS raw_pass_hat_3,
+    AVG(POW(tr.p_task, 5)) AS raw_pass_hat_5,
+    AVG(POW(tr.p_task, 8)) AS raw_pass_hat_8,
+    IF(MIN(tr.task_trials) >= 3, AVG(tr.comb_p3), CAST(NULL AS FLOAT64)) AS raw_combinatorial_pass_hat_3,
+    AVG(tr.p_rule0) AS rule0_pass_rate,
+    SUM(tr.scored_verdicts) AS verdict_scored_trials
+  FROM task_rates AS tr
+  LEFT JOIN cal_status AS cal
+    ON tr.candidate_has_verdicts
+    AND tr.apphub_application_id = cal.apphub_application_id
+    AND tr.rubric_id = cal.rubric_id
+  GROUP BY 1, 2, 3, 4, 5, 8
 )
 SELECT
-  '${SOURCE_REGION}' AS source_region,
+  source_region,
   eval_run_id,
   candidate_id,
   apphub_application_id,
-  COUNT(*) AS distinct_tasks,
-  SUM(task_trials) AS total_trials,
-  MIN(task_trials) AS min_trials_per_task,
-  MAX(task_trials) AS max_trials_per_task,
-  AVG(p_task) AS pass_hat_1,
-  AVG(POW(p_task, 3)) AS pass_hat_3,
-  AVG(POW(p_task, 5)) AS pass_hat_5,
-  AVG(POW(p_task, 8)) AS pass_hat_8,
-  IF(MIN(task_trials) >= 3, AVG(comb_p3), CAST(NULL AS FLOAT64)) AS combinatorial_pass_hat_3,
-  AVG(p_rule0) AS rule0_pass_rate,
-  SUM(scored_verdicts) AS verdict_scored_trials
-FROM task_rates
-GROUP BY 1, 2, 3, 4;
+  rubric_id,
+  calibration_status,
+  is_calibrated,
+  distinct_tasks,
+  total_trials,
+  min_trials_per_task,
+  max_trials_per_task,
+  raw_pass_hat_1,
+  raw_pass_hat_3,
+  raw_pass_hat_5,
+  raw_pass_hat_8,
+  raw_combinatorial_pass_hat_3,
+  -- Fail closed on judged runs until calibrated (`specs/gold.md`); rules-only runs expose Rule-0 repeatability.
+  IF(NOT candidate_has_verdicts OR is_calibrated, raw_pass_hat_1, CAST(NULL AS FLOAT64)) AS pass_hat_1,
+  IF(NOT candidate_has_verdicts OR is_calibrated, raw_pass_hat_3, CAST(NULL AS FLOAT64)) AS pass_hat_3,
+  IF(NOT candidate_has_verdicts OR is_calibrated, raw_pass_hat_5, CAST(NULL AS FLOAT64)) AS pass_hat_5,
+  IF(NOT candidate_has_verdicts OR is_calibrated, raw_pass_hat_8, CAST(NULL AS FLOAT64)) AS pass_hat_8,
+  IF(NOT candidate_has_verdicts OR is_calibrated, raw_combinatorial_pass_hat_3, CAST(NULL AS FLOAT64)) AS combinatorial_pass_hat_3,
+  rule0_pass_rate,
+  verdict_scored_trials
+FROM agg_rates;
 
 CREATE OR REPLACE VIEW `agent_eval.v_march_of_nines_frontier` AS
 WITH active_wt AS (
@@ -115,8 +260,14 @@ WITH active_wt AS (
 ),
 latest_verdict AS (
   SELECT
+    e.eval_run_id AS raw_eval_run_id,
+    COALESCE(e.eval_run_id, 'default_run') AS norm_eval_run_id,
+    e.apphub_application_id,
     e.trace_id,
     e.rubric_id,
+    e.rubric_version,
+    e.judge_model_snapshot_id,
+    e.judge_prompt_sha256,
     (
       COALESCE(e.judge_status, IF(e.binary_pass IS NULL, 'REJECTED', 'SCORED')) = 'SCORED'
       AND e.binary_pass IS NOT NULL
@@ -125,9 +276,59 @@ latest_verdict AS (
   FROM `agent_eval.v_eval_verdicts_text_free` AS e
   WHERE NOT COALESCE(e.is_synthetic, FALSE)
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY e.trace_id
+    PARTITION BY COALESCE(e.eval_run_id, 'default_run'), e.apphub_application_id, e.trace_id, e.rubric_id
     ORDER BY e.evaluated_at DESC, e.eval_id DESC
   ) = 1
+),
+base_traces AS (
+  SELECT
+    t.eval_run_id AS raw_eval_run_id,
+    COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id) AS candidate_id,
+    t.apphub_application_id,
+    t.trace_id,
+    t.effective_risk_tier,
+    t.rule0_pass,
+    t.unpriced_spans,
+    t.trace_span_cost_usd
+  FROM `agent_eval.v_trace_sql_evaluation` AS t
+),
+matched_scopes AS (
+  SELECT DISTINCT
+    COALESCE(bt.raw_eval_run_id, lv.raw_eval_run_id, 'default_run') AS eval_run_id,
+    bt.raw_eval_run_id,
+    lv.norm_eval_run_id,
+    bt.candidate_id,
+    bt.apphub_application_id,
+    lv.rubric_id,
+    TRUE AS has_rubric_verdicts
+  FROM base_traces AS bt
+  INNER JOIN latest_verdict AS lv
+    ON bt.apphub_application_id = lv.apphub_application_id
+    AND bt.trace_id = lv.trace_id
+    AND (bt.raw_eval_run_id IS NULL OR bt.raw_eval_run_id = lv.raw_eval_run_id)
+),
+unjudged_scopes AS (
+  SELECT DISTINCT
+    COALESCE(bt.raw_eval_run_id, 'default_run') AS eval_run_id,
+    bt.raw_eval_run_id,
+    CAST(NULL AS STRING) AS norm_eval_run_id,
+    bt.candidate_id,
+    bt.apphub_application_id,
+    'groundedness_4pt_v1' AS rubric_id,
+    FALSE AS has_rubric_verdicts
+  FROM base_traces AS bt
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM matched_scopes AS ms
+    WHERE ms.apphub_application_id = bt.apphub_application_id
+      AND ms.candidate_id = bt.candidate_id
+      AND ms.raw_eval_run_id IS NOT DISTINCT FROM bt.raw_eval_run_id
+  )
+),
+candidate_scopes AS (
+  SELECT * FROM matched_scopes
+  UNION ALL
+  SELECT * FROM unjudged_scopes
 ),
 sme_stats AS (
   SELECT
@@ -157,10 +358,10 @@ sme_stats AS (
 ),
 cand_raw AS (
   SELECT
-    COALESCE(t.eval_run_id, 'default_run') AS eval_run_id,
-    COALESCE(t.variant_id, t.skill_sha256, t.apphub_application_id) AS candidate_id,
-    t.apphub_application_id,
-    COALESCE(lv.rubric_id, 'groundedness_4pt_v1') AS rubric_id,
+    cs.eval_run_id,
+    cs.candidate_id,
+    cs.apphub_application_id,
+    cs.rubric_id,
     COALESCE(MAX(wt.autonomy_tier), 'L2_HITL') AS autonomy_tier,
     MIN(t.effective_risk_tier) AS effective_risk_tier,
     COUNT(*) AS total_traces,
@@ -168,17 +369,58 @@ cand_raw AS (
     AVG(IF(t.rule0_pass, 1.0, 0.0)) AS rule0_pass_rate,
     COUNTIF(t.rule0_pass AND lv.is_scored) AS judged_traces,
     COUNTIF(t.rule0_pass AND lv.trace_id IS NOT NULL AND NOT lv.is_scored) AS rejected_traces,
+    COUNTIF(
+      t.rule0_pass
+      AND lv.trace_id IS NOT NULL
+      AND lv.is_scored
+      AND NOT COALESCE(
+        cal.calibration_status = 'CALIBRATED'
+        AND cal.calibrated_judge_model_snapshot_id IS NOT NULL
+        AND cal.calibrated_judge_prompt_sha256 IS NOT NULL
+        AND cal.calibrated_rubric_version IS NOT NULL
+        AND NULLIF(TRIM(lv.judge_model_snapshot_id), '') = cal.calibrated_judge_model_snapshot_id
+        AND NULLIF(TRIM(lv.judge_prompt_sha256), '') = cal.calibrated_judge_prompt_sha256
+        AND NULLIF(TRIM(lv.rubric_version), '') = cal.calibrated_rubric_version,
+        FALSE
+      )
+    ) AS prov_mismatch_count,
     AVG(IF(t.rule0_pass AND lv.is_scored, IF(lv.binary_pass, 1.0, 0.0), NULL)) AS raw_pass_rate,
     IF(
       SUM(t.unpriced_spans) > 0 OR COUNTIF(t.trace_span_cost_usd IS NULL) > 0,
       CAST(NULL AS FLOAT64),
       AVG(t.trace_span_cost_usd)
     ) AS avg_trace_cost_usd
-  FROM `agent_eval.v_trace_sql_evaluation` AS t
+  FROM candidate_scopes AS cs
+  INNER JOIN base_traces AS t
+    ON t.apphub_application_id = cs.apphub_application_id
+    AND t.candidate_id = cs.candidate_id
+    AND t.raw_eval_run_id IS NOT DISTINCT FROM cs.raw_eval_run_id
   LEFT JOIN active_wt AS wt
     ON t.apphub_application_id = wt.apphub_application_id
   LEFT JOIN latest_verdict AS lv
-    ON t.trace_id = lv.trace_id
+    ON cs.has_rubric_verdicts
+    AND lv.apphub_application_id = t.apphub_application_id
+    AND lv.trace_id = t.trace_id
+    AND lv.rubric_id = cs.rubric_id
+    AND lv.norm_eval_run_id = cs.norm_eval_run_id
+  LEFT JOIN (
+    SELECT
+      apphub_application_id,
+      rubric_id,
+      calibration_status,
+      calibrated_judge_model_snapshot_id,
+      calibrated_judge_prompt_sha256,
+      calibrated_rubric_version
+    FROM `agent_eval.v_live_judge_calibration_status`
+    WHERE source_region = '${SOURCE_REGION}'
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY apphub_application_id, rubric_id
+      ORDER BY IF(calibration_status = 'CALIBRATED', 1, 0) ASC, calibration_status ASC
+    ) = 1
+  ) AS cal
+    ON cs.has_rubric_verdicts
+    AND cal.apphub_application_id = cs.apphub_application_id
+    AND cal.rubric_id = cs.rubric_id
   GROUP BY 1, 2, 3, 4
 ),
 cand_cal AS (
@@ -202,6 +444,7 @@ cand_cal AS (
     (
       cal.calibration_status = 'CALIBRATED'
       AND c.rejected_traces = 0
+      AND c.prov_mismatch_count = 0
       AND s.sme_prov_ok
       AND (s.tp + s.fn) >= 5
       AND (s.tn + s.fp) >= 5

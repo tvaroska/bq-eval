@@ -189,6 +189,12 @@ OFFLINE_APPROXIMATIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "BigQuery `LIKE` escapes `\\%` and `\\_` with backslash (SQL-020).",
         ("LIKE",),
     ),
+    (
+        "ERROR_FUNCTION",
+        "Raises a generic SQLite OperationalError when evaluated instead of BigQuery's formatted "
+        "ERROR(message) text.",
+        ("ERROR",),
+    ),
 )
 
 _SQLITE_AGG_MAP: dict[str, type[exp.Expr]] = {

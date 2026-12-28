@@ -561,72 +561,73 @@ def test_capacity_export_warehouse_bigquery_backend_path_returns_typed_v1_1() ->
     """`capacity-export --project-id` queries `BigQueryEvalBackend` (incl. `capacity_pools`) and emits typed v1.3."""
     queries_seen: list[str] = []
 
+    canned: dict[str, Sequence[Mapping[str, object]]] = {
+        "v_staged_capacity_hourly_burndown_export": [
+            _mock_burndown_row(
+                "wh-app",
+                106_000.0,
+                0.18,
+                cached_tokens=20_000,
+                thinking_tokens=1_000,
+                usage_hour="2026-11-25T10:00:00+00:00",
+            )
+        ],
+        "gold_handoff_burst_metrics_1m": [
+            {
+                "minute_utc": "2026-11-25T10:01:00Z",
+                "runtime_pool_id": "pool-us",
+                "trace_owner_app_id": "wh-app",
+                "risk_tier": "RL-2",
+                "window_sec": "60",
+                "weighted_burndown_units": "5000.0",
+                "committed_capacity_units": "10000.0",
+                "peak_burst_ratio": "0.5",
+                "pt_requests": "10",
+                "priority_spillover_requests": "0",
+                "standard_spillover_requests": "0",
+                "involuntary_spillover_requests": "0",
+                "http_429_count": "0",
+                "gateway_failover_count": "0",
+                "caller_retry_count": "0",
+            }
+        ],
+        "v_app_risk_governance": [_mock_gov_row("wh-app", 4.0)],
+        "v_lob_model_lifecycle_export": [
+            {
+                "business_unit": "wealth",
+                "apphub_application_id": "wh-app",
+                "risk_tier": "RL-2",
+                "model_name": "gemini-3.8-flash",
+                "provider": "google",
+                "lifecycle_track": "long_term_ga",
+                "eol_date": None,
+                "migration_target_model": None,
+                "zdr_allowed": True,
+                "call_count": "20",
+                "weighted_burndown_tokens": "106000.0",
+                "total_cost_usd": "0.18",
+            }
+        ],
+        "workload_thresholds": [{"apphub_application_id": "wh-app", "cost_center": "CC-WEALTH-01"}],
+        "gold_handoff_capacity_pools": [
+            {
+                "source_region": "local",
+                "model": "gemini-3.8-flash",
+                "committed_units": "4.0",
+                "unit_rate": "3.0",
+                "reserved_capacity_tpm": "120000.0",
+                "effective_from": "2026-01-01T00:00:00Z",
+                "effective_to": None,
+            }
+        ],
+        "v_focus_three_pool_hourly_chargeback": (),
+    }
+
     def _mock_runner(sql: str) -> Sequence[Mapping[str, object]]:
         queries_seen.append(sql)
-        if "v_staged_capacity_hourly_burndown_export" in sql:
-            return [
-                _mock_burndown_row(
-                    "wh-app",
-                    106_000.0,
-                    0.18,
-                    cached_tokens=20_000,
-                    thinking_tokens=1_000,
-                    usage_hour="2026-11-25T10:00:00+00:00",
-                )
-            ]
-        if "gold_handoff_burst_metrics_1m" in sql:
-            return [
-                {
-                    "minute_utc": "2026-11-25T10:01:00Z",
-                    "runtime_pool_id": "pool-us",
-                    "trace_owner_app_id": "wh-app",
-                    "risk_tier": "RL-2",
-                    "window_sec": "60",
-                    "weighted_burndown_units": "5000.0",
-                    "committed_capacity_units": "10000.0",
-                    "peak_burst_ratio": "0.5",
-                    "pt_requests": "10",
-                    "priority_spillover_requests": "0",
-                    "standard_spillover_requests": "0",
-                    "involuntary_spillover_requests": "0",
-                    "http_429_count": "0",
-                    "gateway_failover_count": "0",
-                    "caller_retry_count": "0",
-                }
-            ]
-        if "v_app_risk_governance" in sql:
-            return [_mock_gov_row("wh-app", 4.0)]
-        if "v_lob_model_lifecycle_export" in sql:
-            return [
-                {
-                    "business_unit": "wealth",
-                    "apphub_application_id": "wh-app",
-                    "risk_tier": "RL-2",
-                    "model_name": "gemini-3.8-flash",
-                    "provider": "google",
-                    "lifecycle_track": "long_term_ga",
-                    "eol_date": None,
-                    "migration_target_model": None,
-                    "zdr_allowed": True,
-                    "call_count": "20",
-                    "weighted_burndown_tokens": "106000.0",
-                    "total_cost_usd": "0.18",
-                }
-            ]
-        if "workload_thresholds" in sql:
-            return [{"apphub_application_id": "wh-app", "cost_center": "CC-WEALTH-01"}]
-        if "gold_handoff_capacity_pools" in sql:
-            return [
-                {
-                    "source_region": "local",
-                    "model": "gemini-3.8-flash",
-                    "committed_units": "4.0",
-                    "unit_rate": "3.0",
-                    "reserved_capacity_tpm": "120000.0",
-                    "effective_from": "2026-01-01T00:00:00Z",
-                    "effective_to": None,
-                }
-            ]
+        for token, rows in canned.items():
+            if token in sql:
+                return rows
         raise AssertionError(f"Unexpected warehouse query: {sql}")
 
     args = argparse.Namespace(
@@ -655,13 +656,14 @@ def test_capacity_export_warehouse_bigquery_backend_path_returns_typed_v1_1() ->
     assert len(env.burst_metrics_1m) == 1
     assert len(env.app_risk_governance) == 1
     assert len(env.lob_model_lifecycle) == 1
-    assert len(queries_seen) == 6
+    assert len(queries_seen) == 7
     assert env.three_pool_chargeback.reserved_pt_fixed_cost_usd == pytest.approx(12.0)
     assert env.three_pool_chargeback.platform_idle_usd > 0.0
     assert env.three_pool_chargeback.rows[0].cost_center == "CC-WEALTH-01"
     assert any("v_staged_capacity_hourly_burndown_export" in q for q in queries_seen)
     assert any("gold_handoff_burst_metrics_1m" in q for q in queries_seen)
     assert any("gold_handoff_capacity_pools" in q for q in queries_seen)
+    assert any("v_focus_three_pool_hourly_chargeback" in q for q in queries_seen)
 
 
 @pytest.mark.unit

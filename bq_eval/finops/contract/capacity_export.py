@@ -13,7 +13,7 @@ from pydantic import (
     model_validator,
 )
 
-from bq_eval.core.contract.types import NonNegFloat, PosFloat, UnitFloat
+from bq_eval.core.contract.types import FiniteFloat, NonNegFloat, PosFloat, UnitFloat
 from bq_eval.finops.contract.chargeback import (
     MAX_EXPORT_WINDOW_HOURS,
     CapacityResidualSchedulePayload,
@@ -107,7 +107,20 @@ class ReservationInput(BaseModel):
     provisioned_gsus: int = Field(..., ge=1, le=100_000)
     reserved_pt_fixed_cost_usd: NonNegFloat | None = None
     reserved_pt_capacity_tokens: PosFloat | None = None
+    hourly_reserved_pt_fixed_cost_usd: tuple[NonNegFloat, ...] | None = None
+    hourly_reserved_pt_capacity_tokens: tuple[NonNegFloat, ...] | None = None
     reservation_assumed: bool = False
+
+    @model_validator(mode="after")
+    def _validate_hourly_series(self) -> ReservationInput:
+        hf = self.hourly_reserved_pt_fixed_cost_usd
+        hc = self.hourly_reserved_pt_capacity_tokens
+        if hf is not None and hc is not None and len(hf) != len(hc):
+            raise ValueError(
+                "hourly_reserved_pt_fixed_cost_usd and hourly_reserved_pt_capacity_tokens "
+                "must have equal length."
+            )
+        return self
 
 
 class CostCenterAssignment(BaseModel):
@@ -142,6 +155,8 @@ class CapacityExportInputs(BaseModel):
     paygo_spillover_usd_per_1m_by_app: dict[str, NonNegFloat] | NonNegFloat = 0.15
     safety_headroom_ratio: float = 0.85
     max_hours: int = Field(default=720, ge=1, le=MAX_EXPORT_WINDOW_HOURS)
+    observed_chargeback: ThreePoolChargebackSummary | None = None
+    observed_chargeback_status: Literal["OBSERVED_HUB", "UNPRICED"] | None = None
 
 
 class RegionalReservationSlice(BaseModel):
@@ -194,6 +209,10 @@ class CapacityExportEnvelope(BaseModel):
     app_risk_governance: tuple[AppRiskGovernanceRow, ...] = ()
     lob_model_lifecycle: tuple[LobModelLifecycleRow, ...] = ()
     reservation_assumed: bool = False
+    chargeback_basis: Literal["schedule_simulation", "observed_warehouse"] | None = None
+    observed_three_pool_chargeback: ThreePoolChargebackSummary | None = None
+    observed_chargeback_status: Literal["OBSERVED_HUB", "UNPRICED"] | None = None
+    simulation_vs_observed_delta_usd: FiniteFloat | None = None
 
     @model_validator(mode="after")
     def _validate_region_coverage(self) -> CapacityExportEnvelope:
@@ -230,4 +249,12 @@ class CapacityExportEnvelope(BaseModel):
             data.pop("regions_without_schedule_request", None)
         if not data.get("reservation_assumed"):
             data.pop("reservation_assumed", None)
+        for opt_key in (
+            "chargeback_basis",
+            "observed_three_pool_chargeback",
+            "observed_chargeback_status",
+            "simulation_vs_observed_delta_usd",
+        ):
+            if data.get(opt_key) is None:
+                data.pop(opt_key, None)
         return data

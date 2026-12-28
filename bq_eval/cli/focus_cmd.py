@@ -93,6 +93,17 @@ def register_focus_sync_subparser(
         help="FOCUS Tags column encoding: repeated_kv or json (default: repeated_kv).",
     )
     p.add_argument(
+        "--billing-currency",
+        default="USD",
+        help="Expected ISO-4217 BillingCurrency in source FOCUS rows (default: USD).",
+    )
+    p.add_argument(
+        "--fx-rate-to-usd",
+        type=float,
+        default=None,
+        help="Explicit positive FX multiplier to USD (required when --billing-currency is not USD).",
+    )
+    p.add_argument(
         "--location",
         default="US",
         help="Hub BigQuery location for --dry-run and --apply (default: US).",
@@ -185,6 +196,8 @@ def run_focus_sync_command(
         workload_tag_keys=workload_keys,
         cost_center_tag_keys=cc_keys,
         tags_format=cast(FocusTagsFormat, args.tags_format),
+        expected_billing_currency=str(getattr(args, "billing_currency", "USD")),
+        fx_rate_to_usd=getattr(args, "fx_rate_to_usd", None),
     )
 
     sql_out: Path | None = getattr(args, "sql_out", None)

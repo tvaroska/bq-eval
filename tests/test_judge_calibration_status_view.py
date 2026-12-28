@@ -94,6 +94,9 @@ def _statuses_matching_summary(
     assert set(status.columns) - set(summary.columns) == {
         "production_rules_pass_traces",
         "judge_is_calibrated",
+        "calibrated_judge_model_snapshot_id",
+        "calibrated_judge_prompt_sha256",
+        "calibrated_rubric_version",
     }
     for key, row in status_by_key.items():
         for column in status.columns:

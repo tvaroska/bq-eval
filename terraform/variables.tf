@@ -837,3 +837,23 @@ variable "scheduled_query_reservation_assignee_project_id" {
     error_message = "scheduled_query_reservation_assignee_project_id must be empty or a valid GCP project ID."
   }
 }
+
+variable "focus_billing_currency" {
+  description = "Expected ISO-4217 BillingCurrency for the source FOCUS 1.2 export (default USD)."
+  type        = string
+  default     = "USD"
+  validation {
+    condition     = can(regex("^[A-Z]{3}$", var.focus_billing_currency))
+    error_message = "focus_billing_currency must be a 3-letter uppercase ISO-4217 currency code."
+  }
+}
+
+variable "focus_billing_fx_rate_to_usd" {
+  description = "Optional explicit positive FX rate converting focus_billing_currency to USD (required when focus_billing_currency != USD)."
+  type        = number
+  default     = null
+  validation {
+    condition     = var.focus_billing_fx_rate_to_usd == null ? true : var.focus_billing_fx_rate_to_usd > 0
+    error_message = "focus_billing_fx_rate_to_usd must be null or strictly positive."
+  }
+}

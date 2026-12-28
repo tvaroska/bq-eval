@@ -387,16 +387,22 @@ def verify_live_views_and_sync_jobs(project_id: str, dataset_id: str) -> dict[st
     }
 
 
+_SME_EXPORT_LOOKBACK_HOURS = 720
+
+
 def build_sme_candidate_export_sql(
     source_project_id: str,
     source_dataset_id: str,
     *,
     limit: int = 120,
     sample_salt: str = "m16-sme-export",
+    silver_restricted_dataset: str = "silver_restricted",
 ) -> str:
     """Build SQL that hash-samples blind SME candidates within each stratum, ignoring judge scores."""
     if not _IDENT_RE.fullmatch(source_project_id) or not _IDENT_RE.fullmatch(source_dataset_id):
         raise ValueError("Invalid source_project_id or source_dataset_id.")
+    if not _IDENT_RE.fullmatch(silver_restricted_dataset):
+        raise ValueError(f"Invalid silver_restricted_dataset {silver_restricted_dataset!r}.")
     if not _IDENT_RE.fullmatch(sample_salt):
         raise ValueError(f"Invalid sample_salt {sample_salt!r}.")
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -408,6 +414,27 @@ def build_sme_candidate_export_sql(
         f"  FROM `{source_project_id}.{source_dataset_id}.v_eval_verdicts_text_free` "
         f"  WHERE COALESCE(judge_status, 'SCORED') = 'SCORED' AND ordinal_score BETWEEN 1 AND 4 "
         f"  QUALIFY ROW_NUMBER() OVER (PARTITION BY trace_id, rubric_id ORDER BY evaluated_at DESC) = 1"
+        f"), silver_payloads AS ("
+        f"  SELECT tp.trace_id, "
+        f"    COALESCE(JSON_VALUE(tp.turn_prompt, '$.text'), JSON_VALUE(tp.turn_prompt, '$.parts[0].content'), JSON_VALUE(SAFE.PARSE_JSON(JSON_VALUE(tp.turn_prompt, '$')), '$.text'), JSON_VALUE(tp.turn_prompt, '$'), NULLIF(TO_JSON_STRING(tp.turn_prompt), 'null'), '') AS user_prompt, "
+        f"    COALESCE(NULLIF(TO_JSON_STRING(tp.turn_context), 'null'), '') AS retrieved_context, "
+        f"    COALESCE(JSON_VALUE(tp.turn_output, '$.text'), JSON_VALUE(tp.turn_output, '$.parts[0].content'), JSON_VALUE(SAFE.PARSE_JSON(JSON_VALUE(tp.turn_output, '$')), '$.text'), JSON_VALUE(tp.turn_output, '$'), NULLIF(TO_JSON_STRING(tp.turn_output), 'null'), '') AS final_response, "
+        f"    (tp.previous_interaction_id IS NOT NULL AND tp.prior_history IS NULL) AS missing_session_context "
+        f"  FROM `{source_project_id}.{silver_restricted_dataset}.trace_payloads`("
+        f"    TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {_SME_EXPORT_LOOKBACK_HOURS} HOUR), "
+        f"    CURRENT_TIMESTAMP()"
+        f"  ) AS tp "
+        f"  WHERE COALESCE(tp.turn_prompt_read_whole, TRUE) "
+        f"    AND COALESCE(tp.turn_context_read_whole, TRUE) "
+        f"    AND COALESCE(tp.turn_output_read_whole, TRUE) "
+        f"    AND COALESCE(tp.step_outputs_read_whole, TRUE)"
+        f"), dedup_payloads AS ("
+        f"  SELECT * FROM silver_payloads "
+        f"  WHERE NOT COALESCE(missing_session_context, FALSE) "
+        f"  QUALIFY ROW_NUMBER() OVER ("
+        f"    PARTITION BY trace_id "
+        f"    ORDER BY LENGTH(final_response) DESC, LENGTH(user_prompt) DESC, LENGTH(retrieved_context) DESC"
+        f"  ) = 1"
         f") "
         f"SELECT "
         f"  t.trace_id, "
@@ -425,7 +452,7 @@ def build_sme_candidate_export_sql(
         f"  e.rubric_id, "
         f"  e.ordinal_score AS judge_ordinal_score "
         f"FROM `{source_project_id}.{source_dataset_id}.v_step1_trace_eval` AS t "
-        f"INNER JOIN `{source_project_id}.{source_dataset_id}.trace_payloads` AS p "
+        f"INNER JOIN dedup_payloads AS p "
         f"  ON t.trace_id = p.trace_id "
         f"INNER JOIN dedup_eval AS e "
         f"  ON t.trace_id = e.trace_id "
@@ -470,12 +497,14 @@ def export_apphub_traces_and_sme_candidates(
         f"ORDER BY apphub_application_id"
     )
 
+    source_settings = DeploySettings(project_id=source_project_id, dataset_id=source_dataset_id)
     joined_rows = active_runner(
         build_sme_candidate_export_sql(
             source_project_id,
             source_dataset_id,
             limit=limit,
             sample_salt=sample_salt,
+            silver_restricted_dataset=source_settings.silver_restricted_dataset,
         )
     )
     if len(joined_rows) < 100:
@@ -627,7 +656,14 @@ def _ensure_cliff_arms(
     short_spans: list[OTelGenAISpanRecord] = []
     long_spans: list[OTelGenAISpanRecord] = []
     if cfg.reuse_ingested_cliff:
-        short_spans, long_spans = load_ingested_cliff_spans(cfg.target_project_id, cfg.dataset_id)
+        target_settings = DeploySettings(
+            project_id=cfg.target_project_id, dataset_id=cfg.dataset_id
+        )
+        short_spans, long_spans = load_ingested_cliff_spans(
+            cfg.target_project_id,
+            cfg.dataset_id,
+            silver_open_dataset=target_settings.silver_open_dataset,
+        )
     if len(short_spans) >= cfg.per_arm and len(long_spans) >= cfg.per_arm:
         return short_spans, long_spans
 

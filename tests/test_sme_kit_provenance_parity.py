@@ -118,6 +118,7 @@ def test_sme_kit_merge_rows_calibrate_against_quota_guard_stamps_and_clamp_expir
         dataset_id="agent_eval",
         min_cases=20,
         risk_tier="RL-3b",
+        evaluation_date="2026-11-22",
     )
     merge_sql = merge_sql_path.read_text(encoding="utf-8").replace(
         "`test-proj.agent_eval.", "`agent_eval."
@@ -207,6 +208,7 @@ def test_sme_kit_merge_rows_calibrate_against_quota_guard_stamps_and_clamp_expir
             min_cases=20,
             risk_tier="RL-3b",
             validation_expiry_date="2028-06-01",
+            evaluation_date="2026-11-22",
         )
         later_sql = later_merge_path.read_text(encoding="utf-8").replace(
             "`test-proj.agent_eval.", "`agent_eval."
@@ -235,7 +237,7 @@ def test_packaged_sme_kit_cli_export_and_import_roundtrip(
             "user_prompt": f"Review document #{i}",
             "retrieved_context": f"Policy rule #{i}",
             "final_response": f"Verdict #{i}",
-            "judge_ordinal_score": 4 if i < 12 else 1,
+            "judge_ordinal_score": 4 if i < 10 else 1,
             "rule0_pass": True,
             "sampling_stratum": "HEALTHY_POPULATION" if i % 2 == 0 else "ERROR_OR_SLA_TAIL",
         }
@@ -312,3 +314,312 @@ def test_packaged_sme_kit_cli_export_and_import_roundtrip(
     assert receipt.calibration_status == "CALIBRATED"
     assert receipt.passes_irr_gate is True
     assert "MERGE INTO" in sql_out.read_text(encoding="utf-8")
+
+
+def _sme_sample_row(
+    i: int, *, app: str = "app-1", stratum: str = "HEALTHY_POPULATION", score: int = 4
+) -> dict[str, object]:
+    return {
+        "trace_id": f"tr-{app}-{stratum}-{i:04d}",
+        "apphub_application_id": app,
+        "user_prompt": f"Prompt {i}",
+        "retrieved_context": f"Ctx {i}",
+        "final_response": f"Resp {i}",
+        "judge_ordinal_score": score,
+        "rule0_pass": True,
+        "sampling_stratum": stratum,
+        "rubric_version": "1.0",
+        "judge_model_snapshot_id": "gemini-3.8-flash-001",
+        "judge_prompt_sha256": "p" * 64,
+    }
+
+
+@pytest.mark.unit
+def test_a2_sme_kit_stratified_weights_and_panel_guards() -> None:
+    """`A-2`: stratified weights, single-app, class floor, provenance, expiry, and missing weights."""
+    from bq_eval.core.engine.sme_kit import (
+        SmeExportSpec,
+        SmeImportDecisionInput,
+        evaluate_blind_sme_import,
+        prepare_blind_sme_export,
+    )
+
+    _row = _sme_sample_row
+
+    # A-2a: 900/100 population (720/20 pass -> 0.74 true prevalence), sampled 50+50.
+    pop_rows = [
+        _row(i, stratum="HEALTHY_POPULATION", score=4 if i < 720 else 1) for i in range(900)
+    ] + [_row(i, stratum="ERROR_OR_SLA_TAIL", score=4 if i < 20 else 1) for i in range(100)]
+    prep = prepare_blind_sme_export(
+        pop_rows,
+        SmeExportSpec(
+            rubric_id="groundedness_4pt_v1",
+            min_cases=100,
+            max_cases=100,
+            exported_date="2026-11-01",
+        ),
+    )
+    cases = prep.sealed_payload["cases"]
+    perfect = {tid: int(meta["judge_ordinal_score"]) for tid, meta in cases.items()}
+    rec = evaluate_blind_sme_import(
+        SmeImportDecisionInput(
+            rubric_id="groundedness_4pt_v1",
+            passing_score=3,
+            rater_a_id="alice_sme",
+            rater_b_id="bob_sme",
+            cases_map=cases,
+            scores_a=perfect,
+            scores_b=perfect,
+            min_cases=100,
+            risk_tier="RL-1",
+            population_strata=prep.sealed_payload["population_strata"],
+            sealed_validation_expiry_date=prep.sealed_payload["validation_expiry_date"],
+            evaluation_date="2026-11-15",
+        )
+    )
+    assert rec.calibration_status == "CALIBRATED"
+    assert rec.calibrated_pass_rate == pytest.approx(0.74, abs=1e-4)
+
+    # A-2f: legacy multi-stratum key missing population_strata fails closed.
+    no_weights = evaluate_blind_sme_import(
+        SmeImportDecisionInput(
+            rubric_id="groundedness_4pt_v1",
+            passing_score=3,
+            rater_a_id="alice_sme",
+            rater_b_id="bob_sme",
+            cases_map=cases,
+            scores_a=perfect,
+            scores_b=perfect,
+            min_cases=100,
+            risk_tier="RL-1",
+            population_strata=None,
+            evaluation_date="2026-11-15",
+        )
+    )
+    assert no_weights.calibration_status == "UNCALIBRATED"
+    assert no_weights.calibrated_pass_rate is None
+
+    # A-2b: 2 apps x 50 pooled fails closed.
+    two_apps = {
+        tid: ({**meta, "apphub_application_id": "app-1" if idx < 50 else "app-2"})
+        for idx, (tid, meta) in enumerate(sorted(cases.items()))
+    }
+    assert (
+        evaluate_blind_sme_import(
+            SmeImportDecisionInput(
+                rubric_id="groundedness_4pt_v1",
+                passing_score=3,
+                rater_a_id="alice_sme",
+                rater_b_id="bob_sme",
+                cases_map=two_apps,
+                scores_a=perfect,
+                scores_b=perfect,
+                min_cases=100,
+                risk_tier="RL-1",
+                evaluation_date="2026-11-15",
+            )
+        ).calibration_status
+        == "UNCALIBRATED"
+    )
+
+    # A-2c: 4 negatives per stratum (< 5 floor) fails closed on multi-stratum panel.
+    low_neg_rows = [
+        _row(
+            i,
+            stratum="HEALTHY_POPULATION" if i % 2 == 0 else "ERROR_OR_SLA_TAIL",
+            score=4 if i < 12 else 1,
+        )
+        for i in range(20)
+    ]
+    prep_ln = prepare_blind_sme_export(
+        low_neg_rows,
+        SmeExportSpec(rubric_id="groundedness_4pt_v1", min_cases=20, exported_date="2026-11-01"),
+    )
+    ln_scores = {
+        tid: int(m["judge_ordinal_score"]) for tid, m in prep_ln.sealed_payload["cases"].items()
+    }
+    assert (
+        evaluate_blind_sme_import(
+            SmeImportDecisionInput(
+                rubric_id="groundedness_4pt_v1",
+                passing_score=3,
+                rater_a_id="alice_sme",
+                rater_b_id="bob_sme",
+                cases_map=prep_ln.sealed_payload["cases"],
+                scores_a=ln_scores,
+                scores_b=ln_scores,
+                min_cases=20,
+                risk_tier="RL-3b",
+                population_strata=prep_ln.sealed_payload["population_strata"],
+                evaluation_date="2026-11-15",
+            )
+        ).calibration_status
+        == "UNCALIBRATED"
+    )
+
+    # A-2d (mixed snapshot) & A-2e (expired date cannot be extended by CLI override).
+    first_tid = sorted(cases)[0]
+    mixed_cases = {
+        **cases,
+        first_tid: {**cases[first_tid], "judge_model_snapshot_id": "other-snap"},
+    }
+    assert (
+        evaluate_blind_sme_import(
+            SmeImportDecisionInput(
+                rubric_id="groundedness_4pt_v1",
+                passing_score=3,
+                rater_a_id="alice_sme",
+                rater_b_id="bob_sme",
+                cases_map=mixed_cases,
+                scores_a=perfect,
+                scores_b=perfect,
+                min_cases=100,
+                risk_tier="RL-1",
+                population_strata=prep.sealed_payload["population_strata"],
+                evaluation_date="2026-11-15",
+            )
+        ).calibration_status
+        == "UNCALIBRATED"
+    )
+    expired = evaluate_blind_sme_import(
+        SmeImportDecisionInput(
+            rubric_id="groundedness_4pt_v1",
+            passing_score=3,
+            rater_a_id="alice_sme",
+            rater_b_id="bob_sme",
+            cases_map=cases,
+            scores_a=perfect,
+            scores_b=perfect,
+            min_cases=100,
+            risk_tier="RL-1",
+            population_strata=prep.sealed_payload["population_strata"],
+            sealed_validation_expiry_date="2025-04-01",
+            validation_expiry_date="2099-01-01",
+            evaluation_date="2026-12-28",
+        )
+    )
+    assert expired.calibration_status == "UNCALIBRATED"
+    assert any("expired" in r for r in expired.failure_reasons)
+
+
+@pytest.mark.unit
+def test_a3_m19d_sme_kit_null_text_discovery_and_splits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`A-3`/`M19-D`: JSON null text rejection, discovery pack stratification, hygiene, & dev/test splits."""
+    from bq_eval.core.engine.sme_kit import (
+        SmeExportSpec,
+        SmeImportDecisionInput,
+        evaluate_blind_sme_import,
+        prepare_blind_sme_export,
+    )
+
+    _row = _sme_sample_row
+    # A-3: JSON null and omitted required text keys are both rejected identically.
+    base_100 = [_row(i, score=4 if i < 50 else 1) for i in range(100)]
+    for field in ("final_response", "user_prompt", "trace_id"):
+        with_null = [*base_100[:99], {**base_100[99], field: None}]
+        omitted = [*base_100[:99], {k: v for k, v in base_100[99].items() if k != field}]
+        for variant in (with_null, omitted):
+            with pytest.raises(ValueError, match="found 99"):
+                prepare_blind_sme_export(
+                    variant, SmeExportSpec(rubric_id="groundedness_4pt_v1", min_cases=100)
+                )
+
+    # M19-D: discovery pack stratifies structurally, drops QUARANTINE_HOPELESS, and refuses CALIBRATED.
+    disc_rows = [
+        {
+            **_row(i, score=4 if i % 2 == 0 else 1),
+            "turn_count": (i % 7) + 1,
+            "tool_step_count": i % 6,
+            "tail_root_cause": "HTTP_429" if i % 5 == 0 else "",
+            "write_flag": i % 2 == 0,
+            "hygiene_disposition": "QUARANTINE_HOPELESS" if i < 2 else "CLEAN",
+        }
+        for i in range(40)
+    ]
+    disc_path = tmp_path / "disc.jsonl"
+    disc_path.write_text("\n".join(json.dumps(r) for r in disc_rows) + "\n", encoding="utf-8")
+    disc_key = tmp_path / "disc_key.json"
+    assert (
+        cli_main(
+            [
+                "sme-kit",
+                "export",
+                "--traces-jsonl",
+                str(disc_path),
+                "--out-dir",
+                str(tmp_path / "disc_pack"),
+                "--sealed-key-out",
+                str(disc_key),
+                "--rubric-id",
+                "groundedness_4pt_v1",
+                "--discovery-pack",
+            ]
+        )
+        == 0
+    )
+    disc_manifest = SmeExportManifest.model_validate_json(capsys.readouterr().out)
+    assert 20 <= disc_manifest.case_count <= 30
+    disc_sealed = json.loads(disc_key.read_text(encoding="utf-8"))
+    assert disc_sealed["pack_mode"] == "discovery"
+    assert disc_sealed["hygiene_counts"] == {"CLEAN": 38, "QUARANTINE_HOPELESS": 2}
+    assert "tr-app-1-HEALTHY_POPULATION-0000" not in disc_sealed["cases"]
+    disc_scores = {tid: int(m["judge_ordinal_score"]) for tid, m in disc_sealed["cases"].items()}
+    assert (
+        evaluate_blind_sme_import(
+            SmeImportDecisionInput(
+                rubric_id="groundedness_4pt_v1",
+                passing_score=3,
+                rater_a_id="alice_sme",
+                rater_b_id="bob_sme",
+                cases_map=disc_sealed["cases"],
+                scores_a=disc_scores,
+                scores_b=disc_scores,
+                min_cases=20,
+                risk_tier="RL-3b",
+                pack_mode="discovery",
+                evaluation_date="2026-12-28",
+            )
+        ).calibration_status
+        == "UNCALIBRATED"
+    )
+
+    # M19-D: JUDGE_DEV / JUDGE_TEST split isolates JUDGE_TEST confusion matrix & AC2.
+    split_rows = [_row(i, score=4 if i % 2 == 0 else 1) for i in range(40)]
+    prep_sp = prepare_blind_sme_export(
+        split_rows,
+        SmeExportSpec(
+            rubric_id="groundedness_4pt_v1",
+            min_cases=40,
+            max_cases=40,
+            dev_split_pct=25,
+            exported_date="2026-11-01",
+        ),
+    )
+    sp_cases = prep_sp.sealed_payload["cases"]
+    sp_scores = {tid: int(m["judge_ordinal_score"]) for tid, m in sp_cases.items()}
+    # Flip JUDGE_DEV human labels to opposite; JUDGE_TEST calibration must remain unaffected.
+    flipped_dev = {
+        tid: (5 - sc if sp_cases[tid]["calibration_split"] == "JUDGE_DEV" else sc)
+        for tid, sc in sp_scores.items()
+    }
+    rec_sp = evaluate_blind_sme_import(
+        SmeImportDecisionInput(
+            rubric_id="groundedness_4pt_v1",
+            passing_score=3,
+            rater_a_id="alice_sme",
+            rater_b_id="bob_sme",
+            cases_map=sp_cases,
+            scores_a=flipped_dev,
+            scores_b=flipped_dev,
+            min_cases=40,
+            risk_tier="RL-3b",
+            population_strata=prep_sp.sealed_payload["population_strata"],
+            evaluation_date="2026-11-15",
+        )
+    )
+    assert rec_sp.judge_dev_trace_count == 10
+    assert rec_sp.judge_test_trace_count == 30
+    assert rec_sp.confusion_matrix.total == 30
+    assert rec_sp.calibration_status == "CALIBRATED"

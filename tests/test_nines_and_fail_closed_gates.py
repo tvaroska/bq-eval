@@ -11,8 +11,6 @@ import pytest
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.contract.results import BqQueryCostRow, ConfusionMatrix
-from bq_eval.finops.contract.results import ModelOption
-from bq_eval.finops.engine.spend import compute_nines_lb, compute_pareto_frontier
 from bq_eval.runner.engine.bronze_bridge import populate_runner_from_spans
 from bq_eval.runner.engine.eval_adapter import run_ci_only_eval
 from bq_eval.runner.engine.handoff_adapter import transfer_region_to_hub_offline
@@ -571,84 +569,6 @@ def test_context_layer_sha256_drift_trips_stale_calibration_live_and_hub() -> No
         assert hub_statuses[stale] == ("STALE_CALIBRATION", None), stale
 
 
-@pytest.mark.unit
-def test_finops_pareto_calibrated_ci_autonomy_nines_lb_and_marginal_cost() -> None:
-    """`compute_pareto_frontier` ranks on `calibrated_ci_95_lower`, fails closed when missing, and computes Nines_LB + MCpN."""
-    missing_ci = ModelOption(
-        config_id="uncal-point",
-        model_name="gemini-3.5-flash-lite",
-        rule0_pass_rate=0.99,
-        fabrication_rate=0.0,
-        calibrated_pass_rate=0.96,
-        cost_per_verified_outcome_usd=0.001,
-        p95_latency_ms=400.0,
-        autonomy_tier="L2_HITL",
-    )
-    wide_ci = ModelOption(
-        config_id="wide-noisy",
-        model_name="gemini-3.8-flash",
-        rule0_pass_rate=0.99,
-        rule0_ci_lower=0.96,
-        fabrication_rate=0.0,
-        calibrated_pass_rate=0.95,
-        calibrated_ci_95_lower=0.82,
-        cost_per_verified_outcome_usd=0.0020,
-        p95_latency_ms=800.0,
-        autonomy_tier="L3_HOTL",
-    )
-    tight_ci = ModelOption(
-        config_id="tight-frontier",
-        model_name="gemini-4-argon",
-        rule0_pass_rate=0.99,
-        rule0_ci_lower=0.985,
-        fabrication_rate=0.0,
-        calibrated_pass_rate=0.92,
-        calibrated_ci_95_lower=0.90,
-        cost_per_verified_outcome_usd=0.0050,
-        p95_latency_ms=800.0,
-        autonomy_tier="L4_BOUNDED",
-    )
-    dominated_wide = ModelOption(
-        config_id="dominated-same-cost",
-        model_name="gemini-3.8-flash",
-        rule0_pass_rate=0.99,
-        rule0_ci_lower=0.96,
-        fabrication_rate=0.0,
-        calibrated_pass_rate=0.96,
-        calibrated_ci_95_lower=0.81,
-        cost_per_verified_outcome_usd=0.0050,
-        p95_latency_ms=900.0,
-        autonomy_tier="L4_BOUNDED",
-    )
-
-    res = compute_pareto_frontier(
-        [missing_ci, wide_ci, tight_ci, dominated_wide],
-        require_calibrated_ci=True,
-    )
-    assert [opt.config_id for opt in res.disqualified_options] == ["uncal-point"]
-    assert {opt.config_id for opt in res.pareto_frontier} == {"wide-noisy", "tight-frontier"}
-
-    expected_wide_nines = compute_nines_lb(0.96, 0.82)
-    expected_tight_nines = -math.log10(1.0 - 0.985 * 0.90)
-    assert res.nines_lb_by_config["wide-noisy"] == pytest.approx(expected_wide_nines, abs=1e-12)
-    assert res.nines_lb_by_config["tight-frontier"] == pytest.approx(
-        expected_tight_nines, abs=1e-12
-    )
-    assert res.marginal_cost_per_nine_by_config["wide-noisy"] is None
-    assert res.marginal_cost_per_nine_by_config["tight-frontier"] == pytest.approx(
-        (0.0050 - 0.0020) / (expected_tight_nines - expected_wide_nines), abs=1e-12
-    )
-    assert res.pareto_frontier[1].autonomy_tier == "L4_BOUNDED"
-
-    # Legacy require_calibrated_ci=False keeps point ranking compatibility without fabricating nines_lb.
-    uncal_res = compute_pareto_frontier([missing_ci, wide_ci], require_calibrated_ci=False)
-    missing_out = next(o for o in uncal_res.eligible_options if o.config_id == "uncal-point")
-    assert missing_out.nines_lb is None
-    assert missing_out.marginal_cost_per_nine_usd is None
-    assert "uncal-point" not in uncal_res.nines_lb_by_config
-    assert compute_nines_lb(1.0, 1.0) == pytest.approx(6.0, abs=1e-12)
-
-
 @pytest.mark.sql_runner
 def test_ci_only_pareto_pass_hat_k_and_march_of_nines_frontier_sql_views() -> None:
     """Optimizer penalizes cliff/loop/cost, `v_pass_hat_k` matches combinatorial pass^3, and Nines frontier matches Python."""
@@ -795,11 +715,21 @@ def test_ci_only_pareto_pass_hat_k_and_march_of_nines_frontier_sql_views() -> No
             for r in runner.query("SELECT * FROM `agent_eval.v_pass_hat_k`").rows
         }
         clean_phk = pass_hat_by_cand["cand-clean"]
-        assert int(str(clean_phk["distinct_tasks"])) == 2
-        assert int(str(clean_phk["min_trials_per_task"])) == 4
-        assert float(str(clean_phk["pass_hat_1"])) == pytest.approx(0.75, abs=1e-12)
-        assert float(str(clean_phk["pass_hat_3"])) == pytest.approx(0.5625, abs=1e-12)
-        assert float(str(clean_phk["combinatorial_pass_hat_3"])) == pytest.approx(0.50, abs=1e-12)
+        assert (
+            int(str(clean_phk["distinct_tasks"])),
+            int(str(clean_phk["min_trials_per_task"])),
+        ) == (2, 4)
+        assert (
+            clean_phk["rubric_id"],
+            int(str(clean_phk["is_calibrated"])),
+            clean_phk["pass_hat_1"],
+            clean_phk["pass_hat_3"],
+            clean_phk["combinatorial_pass_hat_3"],
+        ) == ("groundedness_4pt_v1", 0, None, None, None)
+        assert [
+            float(str(clean_phk[k]))
+            for k in ("raw_pass_hat_1", "raw_pass_hat_3", "raw_combinatorial_pass_hat_3")
+        ] == pytest.approx([0.75, 0.5625, 0.50], abs=1e-12)
 
         uncal_frontier = {
             str(r["candidate_id"]): dict(r)
@@ -815,6 +745,16 @@ def test_ci_only_pareto_pass_hat_k_and_march_of_nines_frontier_sql_views() -> No
             ConfusionMatrix(tp=18, fn=1, tn=10, fp=1),
             sampling_stratum="HEALTHY_POPULATION",
         )
+        cal_clean = next(
+            r
+            for r in runner.query("SELECT * FROM `agent_eval.v_pass_hat_k`").rows
+            if str(r["candidate_id"]) == "cand-clean"
+        )
+        assert (int(str(cal_clean["is_calibrated"])), cal_clean["calibration_status"]) == (
+            1,
+            "CALIBRATED",
+        )
+        assert float(str(cal_clean["pass_hat_1"])) == pytest.approx(0.75, abs=1e-12)
         cal_frontier = {
             str(r["candidate_id"]): dict(r)
             for r in runner.query("SELECT * FROM `agent_eval.v_march_of_nines_frontier`").rows

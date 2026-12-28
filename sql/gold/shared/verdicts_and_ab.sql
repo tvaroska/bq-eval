@@ -43,6 +43,8 @@ WITH normalized_results AS (
     COALESCE(e.eval_run_id, FORMAT_TIMESTAMP('%Y-%m-%d', e.evaluated_at)) AS eval_run_id,
     e.apphub_application_id,
     e.rubric_id,
+    e.rubric_version,
+    e.judge_model_snapshot_id,
     e.trace_id,
     COALESCE(e.shadow_of_trace_id, e.case_id, e.trace_id) AS pair_key,
     e.experiment_id,
@@ -275,7 +277,13 @@ SELECT
     AND base_te.context_layer_sha256 IS NOT DISTINCT FROM cand_te.context_layer_sha256
     AND base.judge_prompt_sha256 IS NOT DISTINCT FROM cand.judge_prompt_sha256
     AND base.turn_tool_cap = cand.turn_tool_cap
-  ) AS scaffold_parity_ok
+  ) AS scaffold_parity_ok,
+  base.rubric_version AS baseline_rubric_version,
+  cand.rubric_version AS candidate_rubric_version,
+  base.judge_model_snapshot_id AS baseline_judge_model_snapshot_id,
+  cand.judge_model_snapshot_id AS candidate_judge_model_snapshot_id,
+  base.judge_prompt_sha256 AS baseline_judge_prompt_sha256,
+  cand.judge_prompt_sha256 AS candidate_judge_prompt_sha256
 FROM run_pairs AS rp
 INNER JOIN deduped_results AS base
   ON base.source_region = rp.source_region

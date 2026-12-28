@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Literal, cast
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
 from bq_eval.core.engine.ports import HourlyBurndownBackend
@@ -11,6 +12,7 @@ from bq_eval.core.engine.summary_rows import (
     parse_required_float,
     parse_required_int,
 )
+from bq_eval.finops.contract.chargeback import ThreePoolChargebackSummary, ThreePoolFocusRow
 from bq_eval.finops.contract.results import HourlyBurndownExportRow
 from bq_eval.finops.engine.chargeback_three_pool import contiguous_utc_hours
 
@@ -98,6 +100,85 @@ def _pool_row_active_for_hour(
     return eff_to is None or hour_dt < eff_to
 
 
+def highest_burndown_model(hourly_rows: Sequence[HourlyBurndownExportRow]) -> str | None:
+    """Return the highest-burndown priced model (lexicographic tie-break matching `build_capacity_export`)."""
+    totals: dict[str, float] = {}
+    for row in hourly_rows:
+        model_name = row.model_name or row.model or "none"
+        if model_name and model_name != "none":
+            totals[model_name] = totals.get(model_name, 0.0) + row.weighted_burndown_tokens
+    if not totals:
+        return None
+    return max(sorted(totals), key=lambda m: totals[m])
+
+
+def hourly_reservation_from_capacity_pools(  # noqa: PLR0913
+    hourly_rows: Sequence[HourlyBurndownExportRow],
+    pool_rows: Sequence[Mapping[str, object]],
+    *,
+    model: str | None = None,
+    max_hours: int = 720,
+    fixed_cost_override_usd: float | None = None,
+    capacity_tokens_override: float | None = None,
+) -> tuple[tuple[float, ...] | None, tuple[float, ...] | None]:
+    """Derive per-hour fixed cost and reserved token capacity aligned to the contiguous UTC grid (`C-2`)."""
+    if not hourly_rows or not pool_rows:
+        return None, None
+    grid = contiguous_utc_hours(
+        [r.timestamp or r.usage_hour for r in hourly_rows], max_hours=max_hours
+    )
+    active_pairs = {
+        (r.source_region, r.model_name)
+        for r in hourly_rows
+        if r.model_name and r.model_name != "none" and (model is None or r.model_name == model)
+    }
+    if not active_pairs:
+        return None, None
+    active_models = {m for _, m in active_pairs}
+    active_regions = {reg for reg, _ in active_pairs}
+    distinct_pool_regions = {
+        str(r.get("source_region") or r.get("region") or "").strip()
+        for r in pool_rows
+        if str(r.get("source_region") or r.get("region") or "").strip()
+    }
+    allow_single_region_local = active_regions == {"local"} and len(distinct_pool_regions) == 1
+
+    fixed_by_hour: list[float] = []
+    cap_by_hour: list[float] = []
+    has_missing_tpm = False
+    for hour_dt in grid:
+        h_fixed = 0.0
+        h_cap = 0.0
+        for row in pool_rows:
+            if not _pool_row_active_for_hour(
+                row, hour_dt, active_pairs, active_models, allow_single_region_local
+            ):
+                continue
+            units = _float_or_none(row.get("committed_units")) or 0.0
+            rate = _float_or_none(row.get("unit_rate")) or 0.0
+            if units > 0.0 and rate > 0.0:
+                h_fixed += units * rate
+            tpm = _float_or_none(row.get("reserved_capacity_tpm"))
+            if tpm is None or tpm <= 0.0:
+                has_missing_tpm = True
+            else:
+                h_cap += tpm * 60.0
+        fixed_by_hour.append(h_fixed)
+        cap_by_hour.append(h_cap)
+
+    resolved_fixed = (
+        None
+        if fixed_cost_override_usd is not None or sum(fixed_by_hour) <= 0.0
+        else tuple(fixed_by_hour)
+    )
+    resolved_cap = (
+        None
+        if capacity_tokens_override is not None or has_missing_tpm or sum(cap_by_hour) <= 0.0
+        else tuple(cap_by_hour)
+    )
+    return resolved_fixed, resolved_cap
+
+
 def reservation_from_capacity_pools(  # noqa: PLR0913
     hourly_rows: Sequence[HourlyBurndownExportRow],
     pool_rows: Sequence[Mapping[str, object]],
@@ -108,56 +189,105 @@ def reservation_from_capacity_pools(  # noqa: PLR0913
     capacity_tokens_override: float | None = None,
 ) -> tuple[float | None, float | None]:
     """Derive window fixed cost and reserved token capacity from `capacity_pools.reserved_capacity_tpm`."""
-    if not hourly_rows or not pool_rows:
-        return fixed_cost_override_usd, capacity_tokens_override
-    grid = contiguous_utc_hours(
-        [r.timestamp or r.usage_hour for r in hourly_rows], max_hours=max_hours
+    hourly_fixed, hourly_cap = hourly_reservation_from_capacity_pools(
+        hourly_rows,
+        pool_rows,
+        model=model,
+        max_hours=max_hours,
+        fixed_cost_override_usd=fixed_cost_override_usd,
+        capacity_tokens_override=capacity_tokens_override,
     )
-    active_pairs = {
-        (r.source_region, r.model_name)
-        for r in hourly_rows
-        if r.model_name and r.model_name != "none" and (model is None or r.model_name == model)
-    }
-    active_models = {m for _, m in active_pairs}
-    active_regions = {reg for reg, _ in active_pairs}
-    distinct_pool_regions = {
-        str(r.get("source_region") or r.get("region") or "").strip()
-        for r in pool_rows
-        if str(r.get("source_region") or r.get("region") or "").strip()
-    }
-    allow_single_region_local = active_regions == {"local"} and len(distinct_pool_regions) == 1
-
-    pool_capacity_tokens = 0.0
-    pool_fixed_cost_usd = 0.0
-    has_missing_tpm = False
-    for hour_dt in grid:
-        for row in pool_rows:
-            if not _pool_row_active_for_hour(
-                row, hour_dt, active_pairs, active_models, allow_single_region_local
-            ):
-                continue
-            units = _float_or_none(row.get("committed_units")) or 0.0
-            rate = _float_or_none(row.get("unit_rate")) or 0.0
-            if units > 0.0 and rate > 0.0:
-                pool_fixed_cost_usd += units * rate
-            tpm = _float_or_none(row.get("reserved_capacity_tpm"))
-            if tpm is None or tpm <= 0.0:
-                has_missing_tpm = True
-            else:
-                pool_capacity_tokens += tpm * 60.0
-    resolved_capacity = (
-        capacity_tokens_override
-        if capacity_tokens_override is not None
-        else (
-            pool_capacity_tokens if (not has_missing_tpm and pool_capacity_tokens > 0.0) else None
-        )
-    )
-    resolved_fixed_cost = (
+    resolved_fixed = (
         fixed_cost_override_usd
         if fixed_cost_override_usd is not None
-        else (pool_fixed_cost_usd if pool_fixed_cost_usd > 0.0 else None)
+        else (sum(hourly_fixed) if hourly_fixed is not None else None)
     )
-    return resolved_fixed_cost, resolved_capacity
+    resolved_cap = (
+        capacity_tokens_override
+        if capacity_tokens_override is not None
+        else (sum(hourly_cap) if hourly_cap is not None else None)
+    )
+    return resolved_fixed, resolved_cap
+
+
+_ObservedLane = Literal["prod", "eval", "optimize", "platform_idle"]
+_OBSERVED_LANES: frozenset[str] = frozenset({"prod", "eval", "optimize", "platform_idle"})
+
+
+def summarize_observed_hub_chargeback(
+    rows: Sequence[Mapping[str, object]],
+) -> tuple[ThreePoolChargebackSummary | None, Literal["OBSERVED_HUB", "UNPRICED"] | None]:
+    """Aggregate observed `v_focus_three_pool_hourly_chargeback` rows without re-simulating tiers (`S-2`)."""
+    if not rows:
+        return None, None
+    grouped: dict[tuple[str, str, str, _ObservedLane], list[float]] = {}
+    for row in rows:
+        raw_lane = str(row.get("traffic_lane") or "prod").strip().lower()
+        if raw_lane not in _OBSERVED_LANES:
+            raise ValueError(f"Unsupported observed traffic_lane {raw_lane!r}.")
+        lane = cast(_ObservedLane, raw_lane)
+        raw_inv = row.get("pool3_involuntary_spillover_usd")
+        raw_burst = row.get("pool3_tenant_burst_spillover_usd")
+        if lane != "platform_idle" and (raw_inv is None or raw_burst is None):
+            return None, "UNPRICED"
+        key = (
+            str(row.get("source_region") or "local"),
+            str(row["apphub_application_id"]),
+            str(row.get("cost_center") or "UNASSIGNED"),
+            lane,
+        )
+        acc = grouped.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        acc[0] += parse_required_float(row.get("total_weighted_burndown_tokens"), 0.0)
+        acc[1] += parse_required_float(row.get("pool1_active_pt_usd"), 0.0)
+        acc[2] += parse_required_float(row.get("pool2_waterfill_pt_usd"), 0.0)
+        acc[3] += parse_required_float(row.get("pool2_unutilized_idle_usd"), 0.0)
+        acc[4] += parse_required_float(raw_inv, 0.0)
+        acc[5] += parse_required_float(raw_burst, 0.0)
+    out_rows = tuple(
+        ThreePoolFocusRow(
+            source_region=region,
+            apphub_application_id=app_id,
+            cost_center=cc,
+            traffic_lane=lane,
+            weighted_burndown_tokens=vals[0],
+            pool1_active_pt_usd=vals[1],
+            pool2_waterfill_pt_usd=vals[2],
+            pool2_unutilized_idle_usd=vals[3],
+            pool3_involuntary_spillover_usd=vals[4],
+            pool3_tenant_burst_spillover_usd=vals[5],
+            total_allocated_usd=vals[1] + vals[2] + vals[3] + vals[4] + vals[5],
+        )
+        for (region, app_id, cc, lane), vals in sorted(
+            grouped.items(),
+            key=lambda kv: (kv[0][0], kv[0][3] == "platform_idle", kv[0][1], kv[0][3], kv[0][2]),
+        )
+    )
+    fixed_total = sum(
+        r.pool1_active_pt_usd + r.pool2_waterfill_pt_usd + r.pool2_unutilized_idle_usd
+        for r in out_rows
+    )
+    paygo_total = sum(
+        r.pool3_involuntary_spillover_usd + r.pool3_tenant_burst_spillover_usd for r in out_rows
+    )
+    alloc_total = sum(r.total_allocated_usd for r in out_rows)
+    return (
+        ThreePoolChargebackSummary(
+            rows=out_rows,
+            reserved_pt_fixed_cost_usd=fixed_total,
+            total_paygo_spillover_usd=paygo_total,
+            total_allocated_usd=alloc_total,
+            reconciliation_drift_usd=abs(alloc_total - (fixed_total + paygo_total)),
+            prod_total_usd=sum(r.total_allocated_usd for r in out_rows if r.traffic_lane == "prod"),
+            eval_total_usd=sum(r.total_allocated_usd for r in out_rows if r.traffic_lane == "eval"),
+            optimize_total_usd=sum(
+                r.total_allocated_usd for r in out_rows if r.traffic_lane == "optimize"
+            ),
+            platform_idle_usd=sum(
+                r.pool2_unutilized_idle_usd for r in out_rows if r.traffic_lane == "platform_idle"
+            ),
+        ),
+        "OBSERVED_HUB",
+    )
 
 
 def hourly_burndown_rows(

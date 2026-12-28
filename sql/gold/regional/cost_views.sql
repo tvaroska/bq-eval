@@ -208,6 +208,13 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_call_costs`(
     LOGICAL_OR(r.att_is_cliff) AS is_long_context_cliff,
     SUM(r.att_burndown) AS weighted_burndown_tokens,
     IF(COUNTIF(r.att_cost_usd IS NULL) > 0, CAST(NULL AS FLOAT64), SUM(r.att_cost_usd)) AS span_cost_usd,
+    SUM(IF(COALESCE(UPPER(r.att_serving_tier), 'STANDARD') = 'PROVISIONED_THROUGHPUT', r.att_burndown, 0.0)) AS pt_weighted_burndown_tokens,
+    SUM(IF(COALESCE(UPPER(r.att_serving_tier), 'STANDARD') != 'PROVISIONED_THROUGHPUT', r.att_burndown, 0.0)) AS paygo_weighted_burndown_tokens,
+    IF(
+      COUNTIF(COALESCE(UPPER(r.att_serving_tier), 'STANDARD') != 'PROVISIONED_THROUGHPUT' AND r.att_cost_usd IS NULL) > 0,
+      CAST(NULL AS FLOAT64),
+      SUM(IF(COALESCE(UPPER(r.att_serving_tier), 'STANDARD') != 'PROVISIONED_THROUGHPUT', COALESCE(r.att_cost_usd, 0.0), 0.0))
+    ) AS paygo_span_cost_usd,
     ANY_VALUE(r.labels) AS labels
   FROM ranked_attempts AS r
   GROUP BY r.trace_id, r.span_id

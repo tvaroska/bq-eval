@@ -205,6 +205,91 @@ def test_dynamic_pareto_skips_unjudged_apps(tmp_path: Path) -> None:
     assert artifacts.pareto.recommended_default.config_id == "calibrated-app::gemini-3.8-flash"
 
 
+def test_dynamic_pareto_excludes_unjudged_same_app_model_and_calibrates_separately(
+    tmp_path: Path,
+) -> None:
+    """`T-2`: an unjudged cheap model on the same app never inherits another model's pass rate."""
+    base = datetime(2026, 11, 22, 9, 0, 0, tzinfo=UTC)
+    spans = [
+        make_span(
+            f"tr-exp-{i:02d}",
+            f"sp-exp-{i:02d}",
+            app_id="shared-app",
+            model_name="gemini-3.8-flash",
+            input_tokens=50_000,
+            cached_input_tokens=0,
+            output_tokens=2_000,
+            thinking_tokens=0,
+            offset_s=i,
+            base_time=base,
+        )
+        for i in range(12)
+    ] + [
+        make_span(
+            f"tr-cheap-{j:02d}",
+            f"sp-cheap-{j:02d}",
+            app_id="shared-app",
+            model_name="gemini-3.5-flash-lite",
+            input_tokens=1_000,
+            cached_input_tokens=0,
+            output_tokens=100,
+            thinking_tokens=0,
+            offset_s=30 + j,
+            base_time=base,
+        )
+        for j in range(12)
+    ]
+    cm = ConfusionMatrix(tp=45, fn=0, tn=5, fp=0)
+    unjudged_bundle = ScenarioCorpusBundle(
+        corpus_id="pareto-t2-unjudged",
+        title="Pareto T-2 Unjudged Same-App",
+        spans=tuple(spans),
+        judge_outcomes={f"tr-exp-{i:02d}": True for i in range(12)},
+        sme_confusion_by_app={"shared-app": cm},
+        calibration_provenance="synthetic_seed",
+    )
+    p1 = tmp_path / "t2_unjudged.json"
+    p1.write_text(json.dumps(unjudged_bundle.model_dump(mode="json")), encoding="utf-8")
+    art1 = run_showcase_pipeline(scenario_file=p1)
+    ids1 = {
+        *(c.config_id for c in art1.pareto.eligible_options),
+        *(c.config_id for c in art1.pareto.pareto_frontier),
+        *(c.config_id for c in art1.pareto.disqualified_options),
+    }
+    assert "shared-app::gemini-3.5-flash-lite" not in ids1
+    assert ids1 == {"shared-app::gemini-3.8-flash"}
+    assert art1.pareto.recommended_default is not None
+    assert art1.pareto.recommended_default.config_id == "shared-app::gemini-3.8-flash"
+
+    # When both same-app models are judged (12/12 vs 6/12), they calibrate separately.
+    both_outcomes = {f"tr-exp-{i:02d}": True for i in range(12)} | {
+        f"tr-cheap-{j:02d}": (j < 6) for j in range(12)
+    }
+    both_bundle = ScenarioCorpusBundle(
+        corpus_id="pareto-t2-both",
+        title="Pareto T-2 Both Judged",
+        spans=tuple(spans),
+        judge_outcomes=both_outcomes,
+        sme_confusion_by_app={"shared-app": cm},
+        calibration_provenance="synthetic_seed",
+    )
+    p2 = tmp_path / "t2_both.json"
+    p2.write_text(json.dumps(both_bundle.model_dump(mode="json")), encoding="utf-8")
+    art2 = run_showcase_pipeline(scenario_file=p2)
+    by_id = {
+        c.config_id: c
+        for c in (
+            *art2.pareto.eligible_options,
+            *art2.pareto.pareto_frontier,
+            *art2.pareto.disqualified_options,
+        )
+    }
+    assert set(by_id) == {"shared-app::gemini-3.8-flash", "shared-app::gemini-3.5-flash-lite"}
+    assert by_id["shared-app::gemini-3.8-flash"].calibrated_pass_rate == pytest.approx(1.0)
+    assert by_id["shared-app::gemini-3.5-flash-lite"].calibrated_pass_rate == pytest.approx(0.5)
+    assert by_id["shared-app::gemini-3.5-flash-lite"].fabrication_rate == pytest.approx(0.5)
+
+
 def test_demo_chargeback_counts_idle_hours(tmp_path: Path) -> None:
     """Zero-traffic hours between active hours accrue idle PT tax and windows past `max_hours` raise."""
     base = datetime(2026, 11, 22, 8, 0, 0, tzinfo=UTC)

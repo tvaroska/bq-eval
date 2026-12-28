@@ -95,6 +95,11 @@ def register_judge_sql_subparser(
         help="When an app exceeds 75%% Rule-0 pass, route 100%% of Rule-0 failures and bimodal non-tail cases ahead of canary sampling.",
     )
     sql_p.add_argument(
+        "--source-region",
+        default=None,
+        help="Optional regional perimeter identifier matched against allowed_models.region (matches quota_guard.sql).",
+    )
+    sql_p.add_argument(
         "--explain",
         action="store_true",
         help="Print pre-flight token, cliff, and USD cost plan instead of raw SQL.",
@@ -188,6 +193,7 @@ def run_judge_sql_command(args: argparse.Namespace) -> int:
                 judge_model_snapshot_id=args.judge_model_snapshot_id,
                 gold_lookback_hours=int(getattr(args, "gold_lookback_hours", 720)),
                 failure_first_sampling=bool(getattr(args, "failure_first_sampling", False)),
+                source_region=getattr(args, "source_region", None),
             )
         )
     else:
@@ -202,6 +208,7 @@ def run_judge_sql_command(args: argparse.Namespace) -> int:
             judge_model_snapshot_id=args.judge_model_snapshot_id,
             gold_lookback_hours=int(getattr(args, "gold_lookback_hours", 720)),
             failure_first_sampling=bool(getattr(args, "failure_first_sampling", False)),
+            source_region=getattr(args, "source_region", None),
         )
     print(sql)
     return 0

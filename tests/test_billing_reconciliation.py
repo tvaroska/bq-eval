@@ -643,3 +643,146 @@ def test_focus_sync_cli_renders_sql_and_supports_dry_run_and_apply(
     dry_payload = json.loads(capsys.readouterr().out)
     assert dry_payload["status"] == "dry_run_ok"
     assert "--dry_run" in seen_cmds[-1]
+
+
+@pytest.mark.sql_runner
+def test_s5_focus_billing_currency_guard_and_fx_conversion() -> None:
+    """`S-5`: FOCUS sync SQL, Python reconciliation, and Terraform reject silent non-USD rows."""
+    import sqlite3
+
+    from bq_eval.runner.contract.spec import RunnerConfig
+    from bq_eval.runner.engine.loader import OfflineSqlRunner
+    from tests.conftest import REPO_ROOT
+
+    with pytest.raises(ValueError, match="fx_rate_to_usd"):
+        build_focus_billing_sync_sql(
+            billing_project_id="finops-billing-01",
+            billing_dataset_id="billing_ds",
+            billing_table_id="focus_tbl",
+            hub_project_id="eval-hub-prod",
+            expected_billing_currency="EUR",
+        )
+    with pytest.raises(ValueError, match=r"None or 1\.0"):
+        build_focus_billing_sync_sql(
+            billing_project_id="finops-billing-01",
+            billing_dataset_id="billing_ds",
+            billing_table_id="focus_tbl",
+            hub_project_id="eval-hub-prod",
+            expected_billing_currency="USD",
+            fx_rate_to_usd=1.2,
+        )
+    with pytest.raises(ValueError, match="non-USD billing_currency"):
+        reconcile_focus_billing(
+            [],
+            [
+                FocusBillingExportRow(
+                    billing_row_id="eur-1",
+                    billing_account_id="01ABCD-234567-89EFGH",
+                    charge_period_start="2026-11-25T10:00:00+00:00",
+                    charge_period_end="2026-11-25T11:00:00+00:00",
+                    source_region="europe-west1",
+                    service_name="Vertex AI",
+                    billing_currency="EUR",
+                    effective_cost_usd=100.0,
+                    billed_cost_usd=100.0,
+                    ingested_at="2026-11-25T12:00:00+00:00",
+                )
+            ],
+        )
+
+    tf_text = (REPO_ROOT / "terraform" / "main.tf").read_text(encoding="utf-8")
+    assert "src.BillingCurrency" in tf_text
+    assert "focus_billing_fx_rate_to_usd" in tf_text
+
+    cfg = RunnerConfig(
+        current_date_utc="2026-11-25", current_timestamp_utc="2026-11-25T12:00:00+00:00"
+    )
+    runner = OfflineSqlRunner(cfg)
+    runner.execute_script(
+        """
+        CREATE TABLE `billing_ds.focus_tbl` (
+          BillingAccountId STRING, SubAccountId STRING,
+          ChargePeriodStart TIMESTAMP, ChargePeriodEnd TIMESTAMP, BillingPeriodStart TIMESTAMP,
+          RegionId STRING, ServiceName STRING, SkuId STRING, SkuDescription STRING,
+          ChargeCategory STRING, PricingCategory STRING,
+          CommitmentDiscountId STRING, CommitmentDiscountStatus STRING,
+          BillingCurrency STRING, ListCost FLOAT64, ContractedCost FLOAT64,
+          EffectiveCost FLOAT64, BilledCost FLOAT64,
+          ConsumedQuantity FLOAT64, ConsumedUnit STRING, Tags STRING
+        );
+        CREATE TABLE `agent_eval.cloud_billing_focus_export` (
+          billing_row_id STRING, billing_account_id STRING, sub_account_id STRING,
+          charge_period_start TIMESTAMP, charge_period_end TIMESTAMP, billing_period_start TIMESTAMP,
+          source_region STRING, region_id STRING, service_name STRING, sku_id STRING,
+          sku_description STRING, charge_category STRING, pricing_category STRING,
+          commitment_discount_id STRING, commitment_discount_status STRING,
+          workload_id STRING, cost_center STRING,
+          list_cost_usd FLOAT64, contracted_cost_usd FLOAT64,
+          effective_cost_usd FLOAT64, billed_cost_usd FLOAT64,
+          consumed_quantity FLOAT64, consumed_unit STRING, tags_json STRING, ingested_at TIMESTAMP
+        );
+        """
+    )
+    runner.load_rows(
+        "billing_ds.focus_tbl",
+        [
+            {
+                "BillingAccountId": "01ABCD-234567-89EFGH",
+                "SubAccountId": "sub-1",
+                "ChargePeriodStart": "2026-11-25T10:00:00+00:00",
+                "ChargePeriodEnd": "2026-11-25T11:00:00+00:00",
+                "BillingPeriodStart": "2026-11-01T00:00:00+00:00",
+                "RegionId": "europe-west1",
+                "ServiceName": "Vertex AI",
+                "SkuId": "sku-1",
+                "SkuDescription": "Gemini",
+                "ChargeCategory": "Usage",
+                "PricingCategory": "Standard",
+                "CommitmentDiscountId": None,
+                "CommitmentDiscountStatus": None,
+                "BillingCurrency": "EUR",
+                "ListCost": 100.0,
+                "ContractedCost": 100.0,
+                "EffectiveCost": 100.0,
+                "BilledCost": 100.0,
+                "ConsumedQuantity": 1.0,
+                "ConsumedUnit": "requests",
+                "Tags": '{"apphub_application_id": "app-eur"}',
+            }
+        ],
+        append=False,
+    )
+    usd_sql = (
+        build_focus_billing_sync_sql(
+            billing_project_id="finops-billing-01",
+            billing_dataset_id="billing_ds",
+            billing_table_id="focus_tbl",
+            hub_project_id="eval-hub-prod",
+            tags_format="json",
+        )
+        .replace("`finops-billing-01.", "`")
+        .replace("`eval-hub-prod.", "`")
+    )
+    with pytest.raises(sqlite3.OperationalError):
+        runner.execute_script(usd_sql)
+
+    eur_sql = (
+        build_focus_billing_sync_sql(
+            billing_project_id="finops-billing-01",
+            billing_dataset_id="billing_ds",
+            billing_table_id="focus_tbl",
+            hub_project_id="eval-hub-prod",
+            tags_format="json",
+            expected_billing_currency="EUR",
+            fx_rate_to_usd=1.1,
+        )
+        .replace("`finops-billing-01.", "`")
+        .replace("`eval-hub-prod.", "`")
+    )
+    runner.execute_script(eur_sql)
+    out = runner.query(
+        "SELECT effective_cost_usd, billed_cost_usd FROM `agent_eval.cloud_billing_focus_export`"
+    ).rows
+    assert len(out) == 1
+    assert float(str(out[0]["effective_cost_usd"])) == pytest.approx(110.0)
+    assert float(str(out[0]["billed_cost_usd"])) == pytest.approx(110.0)

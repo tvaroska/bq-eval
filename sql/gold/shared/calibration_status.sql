@@ -617,5 +617,8 @@ SELECT
   c.autorater_judge_usd,
   c.optimize_usd,
   c.unclassified_usd,
-  c.judge_is_calibrated
+  c.judge_is_calibrated,
+  IF(c.calibration_status = 'CALIBRATED', c.calibrated_judge_model_snapshot_id, CAST(NULL AS STRING)) AS calibrated_judge_model_snapshot_id,
+  IF(c.calibration_status = 'CALIBRATED', c.calibrated_judge_prompt_sha256, CAST(NULL AS STRING)) AS calibrated_judge_prompt_sha256,
+  IF(c.calibration_status = 'CALIBRATED', c.calibrated_rubric_version, CAST(NULL AS STRING)) AS calibrated_rubric_version
 FROM with_interval AS c;

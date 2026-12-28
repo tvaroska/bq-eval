@@ -182,7 +182,7 @@ SELECT
   COALESCE(wt.pt_commitment_months, 0) AS pt_commitment_months,
   COALESCE(wt.spillover_tier, 'standard') AS spillover_tier,
   am.model_name,
-  COALESCE(am.model_lifecycle_track, 'long_term_ga') AS model_lifecycle_track,
+  COALESCE(NULLIF(TRIM(am.model_lifecycle_track), ''), 'unknown') AS model_lifecycle_track,
   COALESCE(tg.required_ac2_gate, rl1.required_ac2_gate) AS required_ac2_gate,
   s.gwet_ac2,
   CASE
@@ -193,13 +193,12 @@ SELECT
       THEN TRUE
     ELSE CAST(NULL AS BOOL)
   END AS passes_ac2_gate,
-  NOT (
-    (
-      COALESCE(wt.pt_commitment_months, 0) >= 3
+  CASE
+    WHEN COALESCE(wt.pt_commitment_months, 0) >= 3
       OR (COALESCE(ca.alloc_funded_gsus, wt.funded_gsus, 0.0) > 0.0 AND COALESCE(wt.lifecycle_track_policy, 'long_term_ga_only') = 'long_term_ga_only')
-    )
-    AND COALESCE(am.model_lifecycle_track, 'long_term_ga') IN ('short_term_ga', 'preview', 'legacy_sunset')
-  ) AS pt_commitment_allowed
+      THEN COALESCE(NULLIF(LOWER(TRIM(am.model_lifecycle_track)), ''), 'unknown') = 'long_term_ga'
+    ELSE TRUE
+  END AS pt_commitment_allowed
 FROM active_apps AS r
 LEFT JOIN active_wt AS wt ON r.source_region = wt.source_region AND r.app_id = wt.apphub_application_id
 LEFT JOIN active_alloc AS ca ON r.source_region = ca.source_region AND r.app_id = ca.app_id

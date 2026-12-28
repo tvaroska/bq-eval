@@ -624,3 +624,91 @@ def test_cross_app_uncalibrated_failing_verdict_does_not_poison_calibrated_slice
             assert shared_by_app == {_CALIBRATED: None}, variant_name
             gym_rows = [r for r in rows if r["outcome_id"] == gym_outcome]
             assert len(gym_rows) == 1 and gym_rows[0]["is_verified"] is None, variant_name
+
+
+@pytest.mark.sql_runner
+def test_a1_step3_eval_runs_and_policy_nfr_gate_bind_verification_to_run_provenance() -> None:
+    """`A-1`: rescoring traces with a calibrated snapshot never verifies an older stale-snapshot run."""
+    spans = [
+        make_span(
+            f"tr-a1-{i:02d}",
+            f"sp-a1-{i:02d}",
+            app_id="a1-app",
+            offset_s=i,
+            attributes={"bq_eval.case_id": f"case-a1-{i:02d}"},
+            base_time=BASE_TIME,
+        )
+        for i in range(12)
+    ]
+    verdicts: list[dict[str, object]] = []
+    for i in range(12):
+        verdicts.append(
+            make_eval_result_row(
+                f"ev-a1-old-{i:02d}",
+                "run-stale",
+                f"tr-a1-{i:02d}",
+                "a1-app",
+                sampling_stratum="HEALTHY_POPULATION",
+                passed=True,
+                judge_model_snapshot_id="gemini-3.8-flash-stale",
+                evaluated_at="2026-11-25T10:05:00+00:00",
+            )
+            | {"case_id": f"case-a1-{i:02d}"}
+        )
+        verdicts.append(
+            make_eval_result_row(
+                f"ev-a1-new-{i:02d}",
+                "run-cal",
+                f"tr-a1-{i:02d}",
+                "a1-app",
+                sampling_stratum="HEALTHY_POPULATION",
+                passed=i < 6,
+                judge_model_snapshot_id="gemini-3.8-flash-001",
+                evaluated_at="2026-11-25T10:10:00+00:00",
+            )
+            | {"case_id": f"case-a1-{i:02d}"}
+        )
+    with (
+        open_regional_runner(source_region=_REGION) as region,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        populate_runner_from_spans(region, spans)
+        region.load_rows("agent_eval_internal.eval_results", verdicts, append=True)
+        seed_sme_confusion(
+            region,
+            "a1-app",
+            ConfusionMatrix(tp=12, fn=1, tn=8, fp=1),
+            sampling_stratum="HEALTHY_POPULATION",
+        )
+        region.call_procedure("agent_eval.refresh_gold_open_staging", WINDOW_FROM, WINDOW_TO)
+        region.call_procedure(
+            "agent_eval_internal.refresh_gold_restricted_staging", WINDOW_FROM, WINDOW_TO
+        )
+        transfer_region_to_hub_offline(
+            region, hub, source_region=_REGION, from_time=WINDOW_FROM, to_time=WINDOW_TO
+        )
+        for label, runner in (("region", region), ("hub", hub)):
+            runs = {
+                str(r["eval_run_id"]): dict(r)
+                for r in runner.query(
+                    "SELECT eval_run_id, rubric_pass_rate, verified_outcome_rate "
+                    "FROM `agent_eval.v_step3_eval_runs` WHERE apphub_application_id = 'a1-app'"
+                ).rows
+            }
+            assert float(str(runs["run-stale"]["rubric_pass_rate"])) == pytest.approx(1.0), label
+            assert runs["run-stale"]["verified_outcome_rate"] is None, label
+            assert float(str(runs["run-cal"]["verified_outcome_rate"])) == pytest.approx(0.5), label
+
+            gate = runner.query(
+                "SELECT calibration_status, baseline_verified_outcomes, candidate_verified_outcomes, "
+                "baseline_cpvo_usd, cpvo_delta_usd, baseline_cpvo_status, paired_cpvo_status "
+                "FROM `agent_eval.v_step3_policy_nfr_gate` "
+                "WHERE apphub_application_id = 'a1-app' "
+                "AND baseline_run_id = 'run-stale' AND candidate_run_id = 'run-cal'"
+            ).rows[0]
+            assert gate["baseline_verified_outcomes"] is None, label
+            assert gate["baseline_cpvo_usd"] is None, label
+            assert gate["cpvo_delta_usd"] is None, label
+            assert gate["baseline_cpvo_status"] == "UNCALIBRATED", label
+            assert gate["paired_cpvo_status"] == "UNCALIBRATED", label
+            assert int(str(gate["candidate_verified_outcomes"])) == 6, label

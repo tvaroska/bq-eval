@@ -229,6 +229,43 @@ def _allocate_hour(
                 ledger.pool3_burst[k] += spill_usd
 
 
+def _resolve_hourly_schedule(
+    max_hours: int,
+    scalar_cap: float,
+    scalar_fixed: float,
+    cap_by_hour: Sequence[float] | None,
+    fixed_by_hour: Sequence[float] | None,
+) -> tuple[list[float], list[float], float]:
+    caps = (
+        [float(v) for v in cap_by_hour]
+        if cap_by_hour is not None
+        else [float(scalar_cap)] * max_hours
+    )
+    if fixed_by_hour is not None:
+        fixed = [float(v) for v in fixed_by_hour]
+        total_fixed = sum(fixed)
+    elif cap_by_hour is not None and any(c == 0.0 for c in caps) and sum(caps) > 0.0:
+        cap_sum = sum(caps)
+        fixed = [float(scalar_fixed) * (c / cap_sum) for c in caps]
+        total_fixed = float(scalar_fixed)
+    else:
+        fixed = [float(scalar_fixed) / max_hours] * max_hours
+        total_fixed = float(scalar_fixed)
+    if len(caps) != max_hours or len(fixed) != max_hours:
+        raise ValueError(
+            f"Per-hour reservation series must match window length {max_hours} "
+            f"(got cap={len(caps)}, fixed={len(fixed)})."
+        )
+    for idx, (c_h, f_h) in enumerate(zip(caps, fixed, strict=True)):
+        if not math.isfinite(c_h) or c_h < 0.0:
+            raise ValueError(f"Hour {idx} reserved capacity must be finite and non-negative.")
+        if not math.isfinite(f_h) or f_h < 0.0:
+            raise ValueError(f"Hour {idx} reserved fixed cost must be finite and non-negative.")
+        if c_h == 0.0 and f_h > 0.0:
+            raise ValueError(f"Hour {idx} reservation with no capacity cannot carry a fixed cost.")
+    return caps, fixed, total_fixed
+
+
 def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
     hourly_demand_by_app_lane: Mapping[tuple[str, TrafficLane], Sequence[float]],
     app_cost_centers: Mapping[str, str],
@@ -240,6 +277,8 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
     source_region: str = "local",
     platform_owner_id: str = "platform-shared-reservation",
     platform_cost_center: str = "CC-PLATFORM-IDLE",
+    hourly_reserved_pt_capacity_tokens_by_hour: Sequence[float] | None = None,
+    hourly_reserved_pt_fixed_cost_usd_by_hour: Sequence[float] | None = None,
 ) -> ThreePoolChargebackSummary:
     """Split a reserved-capacity bill and its overflow across apps, hour by hour.
 
@@ -251,20 +290,35 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
     The pools add up to the fixed cost plus overflow within `1e-12` USD. A reservation with
     zero capacity and zero fixed cost is accepted: every token is then overflow.
     """
-    _validate_three_pool_scalars(
-        hourly_reserved_pt_capacity_tokens, reserved_pt_fixed_cost_usd, funded_gsus_by_app
-    )
+    if hourly_reserved_pt_capacity_tokens_by_hour is None:
+        _validate_three_pool_scalars(
+            hourly_reserved_pt_capacity_tokens, reserved_pt_fixed_cost_usd, funded_gsus_by_app
+        )
+    else:
+        for app_id, gsus in funded_gsus_by_app.items():
+            if not math.isfinite(gsus) or gsus < 0.0:
+                raise ValueError(f"funded_gsus_by_app[{app_id!r}] must be finite and non-negative.")
     padded, max_hours = _normalize_hourly_lane_matrix(hourly_demand_by_app_lane)
-    hourly_commit_usd = reserved_pt_fixed_cost_usd / max_hours
-    ledger = _PoolLedger(keys=sorted(padded))
-    hour_spec = _HourAllocationSpec(
-        capacity_tokens=hourly_reserved_pt_capacity_tokens,
-        hourly_commit_usd=hourly_commit_usd,
-        funded_gsus_by_app=funded_gsus_by_app,
-        paygo_rates=paygo_spillover_usd_per_1m_by_app,
+    cap_by_hour, fixed_by_hour, effective_fixed_cost = _resolve_hourly_schedule(
+        max_hours,
+        hourly_reserved_pt_capacity_tokens,
+        reserved_pt_fixed_cost_usd,
+        hourly_reserved_pt_capacity_tokens_by_hour,
+        hourly_reserved_pt_fixed_cost_usd_by_hour,
     )
+    ledger = _PoolLedger(keys=sorted(padded))
     for hour in range(max_hours):
-        _allocate_hour(ledger, padded, hour, hour_spec)
+        _allocate_hour(
+            ledger,
+            padded,
+            hour,
+            _HourAllocationSpec(
+                capacity_tokens=cap_by_hour[hour],
+                hourly_commit_usd=fixed_by_hour[hour],
+                funded_gsus_by_app=funded_gsus_by_app,
+                paygo_rates=paygo_spillover_usd_per_1m_by_app,
+            ),
+        )
 
     rows = [
         ThreePoolFocusRow(
@@ -309,10 +363,10 @@ def allocate_focus_three_pool_hourly_chargeback(  # noqa: PLR0913
     total_allocated = sum(r.total_allocated_usd for r in rows)
     return ThreePoolChargebackSummary(
         rows=tuple(rows),
-        reserved_pt_fixed_cost_usd=reserved_pt_fixed_cost_usd,
+        reserved_pt_fixed_cost_usd=effective_fixed_cost,
         total_paygo_spillover_usd=total_paygo,
         total_allocated_usd=total_allocated,
-        reconciliation_drift_usd=abs(total_allocated - (reserved_pt_fixed_cost_usd + total_paygo)),
+        reconciliation_drift_usd=abs(total_allocated - (effective_fixed_cost + total_paygo)),
         prod_total_usd=lane_totals["prod"],
         eval_total_usd=lane_totals["eval"],
         optimize_total_usd=lane_totals["optimize"],

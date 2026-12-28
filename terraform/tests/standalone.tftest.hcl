@@ -533,3 +533,40 @@ run "reject_invalid_scheduled_query_autoscale_slots" {
 
   expect_failures = [var.scheduled_query_reservation_autoscale_max_slots]
 }
+
+run "focus_billing_sync_guards_usd_and_converts_explicit_fx" {
+  command = plan
+
+  variables {
+    project_id                   = "demo-bq-eval-fx"
+    focus_billing_project_id     = "demo-billing-01"
+    focus_billing_dataset_id     = "billing_export"
+    focus_billing_table_id       = "focus_v1"
+    focus_billing_currency       = "EUR"
+    focus_billing_fx_rate_to_usd = 1.1
+  }
+
+  assert {
+    condition = (
+      length(google_bigquery_data_transfer_config.focus_billing_sync) == 1
+      && strcontains(google_bigquery_data_transfer_config.focus_billing_sync[0].params["query"], "src.BillingCurrency")
+      && strcontains(google_bigquery_data_transfer_config.focus_billing_sync[0].params["query"], "BillingCurrency=EUR")
+      && strcontains(google_bigquery_data_transfer_config.focus_billing_sync[0].params["query"], "CAST(src.EffectiveCost AS FLOAT64) * 1.1")
+    )
+    error_message = "FOCUS sync query must reject unexpected BillingCurrency values and apply the explicit FX multiplier."
+  }
+}
+
+run "reject_focus_billing_non_usd_without_fx_rate" {
+  command = plan
+
+  variables {
+    project_id               = "demo-bq-eval-badfx"
+    focus_billing_project_id = "demo-billing-01"
+    focus_billing_dataset_id = "billing_export"
+    focus_billing_table_id   = "focus_v1"
+    focus_billing_currency   = "EUR"
+  }
+
+  expect_failures = [google_bigquery_data_transfer_config.focus_billing_sync]
+}

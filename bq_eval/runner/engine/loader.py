@@ -183,6 +183,9 @@ class OfflineSqlRunner:
         extra_columns: Sequence[str] = (),
     ) -> FixtureTableLoadResult:
         """Load JSON/trace-store rows with nested record and list fields into SQLite."""
+        # Flush cached stages if prior DML/DDL moved the snapshot before `_bump_table_version` updates it (`T-1`).
+        if self._live_stage_sigs and self._current_stage_snapshot() != self._stage_snapshot:
+            self.clear_temp_stages()
         sqlite_name = self._resolve_sqlite_table_name(target_table)
         result = load_rows_into_sqlite(
             self.conn,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from bq_eval.core.contract.results import ConfusionMatrix
 from bq_eval.core.contract.types import UnitFloat
@@ -88,3 +88,14 @@ class SmeImportReceipt(BaseModel):
     calibrated_ci_95_upper: UnitFloat | None = None
     confusion_matrix: ConfusionMatrix
     raw_report: SmeRawReportSummary
+    judge_dev_trace_count: int | None = Field(default=None, ge=0)
+    judge_test_trace_count: int | None = Field(default=None, ge=0)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_splits(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data: dict[str, object] = handler(self)
+        if data.get("judge_dev_trace_count") is None:
+            data.pop("judge_dev_trace_count", None)
+        if data.get("judge_test_trace_count") is None:
+            data.pop("judge_test_trace_count", None)
+        return data

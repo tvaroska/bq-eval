@@ -54,6 +54,9 @@ CREATE TABLE IF NOT EXISTS `agent_eval.gold_staged_open_waterfall` (
   is_long_context_cliff BOOL,
   weighted_burndown_tokens FLOAT64,
   span_cost_usd FLOAT64,
+  pt_weighted_burndown_tokens FLOAT64,
+  paygo_weighted_burndown_tokens FLOAT64,
+  paygo_span_cost_usd FLOAT64,
   sandbox_cpu_sec FLOAT64,
   sandbox_mem_gb_sec FLOAT64,
   caller_retry_count INT64,
@@ -75,7 +78,10 @@ ALTER TABLE `agent_eval.gold_staged_open_waterfall`
   ADD COLUMN IF NOT EXISTS turn_index INT64,
   ADD COLUMN IF NOT EXISTS guardrail_blocked BOOL,
   ADD COLUMN IF NOT EXISTS skill_sha256 STRING,
-  ADD COLUMN IF NOT EXISTS ttft_ms FLOAT64;
+  ADD COLUMN IF NOT EXISTS ttft_ms FLOAT64,
+  ADD COLUMN IF NOT EXISTS pt_weighted_burndown_tokens FLOAT64,
+  ADD COLUMN IF NOT EXISTS paygo_weighted_burndown_tokens FLOAT64,
+  ADD COLUMN IF NOT EXISTS paygo_span_cost_usd FLOAT64;
 
 CREATE TABLE IF NOT EXISTS `agent_eval.gold_staged_open_kpi` (
   usage_hour TIMESTAMP NOT NULL,
@@ -165,7 +171,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_waterfall`
       turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
-      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      weighted_burndown_tokens, span_cost_usd, pt_weighted_burndown_tokens, paygo_weighted_burndown_tokens, paygo_span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
       caller_retry_count, gateway_failover_attempts,
       IF(REGEXP_CONTAINS(pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(pool_id) > 64, TO_HEX(SHA256(pool_id)), pool_id) AS pool_id,
       IF(REGEXP_CONTAINS(runtime_pool_id, r'[^A-Za-z0-9_.:-]|\b\d{3}-\d{2}-\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b') OR LENGTH(runtime_pool_id) > 64, TO_HEX(SHA256(runtime_pool_id)), runtime_pool_id) AS runtime_pool_id,
@@ -182,7 +188,7 @@ CREATE OR REPLACE TABLE FUNCTION `agent_eval.gold_source_handoff_open_waterfall`
     session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
     input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
     output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
-    weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+    weighted_burndown_tokens, span_cost_usd, pt_weighted_burndown_tokens, paygo_weighted_burndown_tokens, paygo_span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
     caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
     thought_signature_present, tool_definitions_sha256,
     IF(trace_id != r1, 1, 0) + IF(span_id != r2, 1, 0) + IF(parent_span_id != r3, 1, 0)

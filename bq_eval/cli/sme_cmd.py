@@ -29,11 +29,22 @@ def register_sme_kit_subparser(
     exp.add_argument("--out-dir", type=Path, required=True)
     exp.add_argument("--sealed-key-out", type=Path, required=True)
     exp.add_argument("--rubric-id", default="kyc_policy_compliance_4pt_v1")
-    exp.add_argument("--min-cases", type=int, default=100)
+    exp.add_argument("--min-cases", type=int, default=None)
     exp.add_argument("--max-cases", type=int, default=None)
     exp.add_argument("--policy-handbook", type=Path, default=None)
     exp.add_argument("--exported-date", default=None)
     exp.add_argument("--validation-expiry-date", default=None)
+    exp.add_argument(
+        "--discovery-pack",
+        action="store_true",
+        help="Export a 20-30 trace structurally stratified open-coding pack (turn/tool/cause/write).",
+    )
+    exp.add_argument(
+        "--dev-split-pct",
+        type=int,
+        default=0,
+        help="Optional deterministic JUDGE_DEV holdout percentage (0..80) isolated from JUDGE_TEST calibration.",
+    )
 
     imp = sme_sub.add_parser("import", help="Validate completed Rater A & B CSVs vs sealed key.")
     imp.add_argument("--rater-a-csv", type=Path, required=True)
@@ -57,22 +68,28 @@ def register_sme_kit_subparser(
     imp.add_argument("--calibration-snapshot-id", default=None)
     imp.add_argument("--context-layer-sha256", default=None)
     imp.add_argument("--validation-expiry-date", default=None)
+    imp.add_argument("--evaluation-date", default=None)
 
 
 def run_sme_kit_command(args: argparse.Namespace) -> int:
     """Execute `bq-eval sme-kit {export,import}` and emit typed JSON output."""
     try:
         if args.sme_cmd == "export":
+            is_discovery = bool(getattr(args, "discovery_pack", False))
+            raw_min = args.min_cases
+            min_cases = (20 if is_discovery else 100) if raw_min is None else int(raw_min)
             raw = export_blind_sme_kit(
                 traces_jsonl=args.traces_jsonl,
                 out_dir=args.out_dir,
                 sealed_key_out=args.sealed_key_out,
                 rubric_id=args.rubric_id,
-                min_cases=args.min_cases,
+                min_cases=min_cases,
                 max_cases=args.max_cases,
                 policy_handbook=args.policy_handbook,
                 exported_date=args.exported_date,
                 validation_expiry_date=args.validation_expiry_date,
+                discovery_pack=is_discovery,
+                dev_split_pct=int(getattr(args, "dev_split_pct", 0)),
             )
             validated = SmeExportManifest.model_validate(raw).model_dump(mode="json")
         else:
@@ -98,6 +115,7 @@ def run_sme_kit_command(args: argparse.Namespace) -> int:
                 calibration_snapshot_id=args.calibration_snapshot_id,
                 context_layer_sha256=args.context_layer_sha256,
                 validation_expiry_date=args.validation_expiry_date,
+                evaluation_date=getattr(args, "evaluation_date", None),
             )
             validated = SmeImportReceipt.model_validate(raw).model_dump(mode="json")
     except (OSError, ValueError, KeyError) as exc:

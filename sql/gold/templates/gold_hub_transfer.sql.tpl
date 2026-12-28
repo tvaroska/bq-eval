@@ -531,7 +531,10 @@ BEGIN TRANSACTION;
           COALESCE(serving_traffic_type, ''), '|', COALESCE(CAST(input_tokens AS STRING), ''), '|',
           COALESCE(CAST(output_tokens AS STRING), ''), '|',
           IF(weighted_burndown_tokens IS NULL, '', CAST(CAST(ROUND(weighted_burndown_tokens * 1000000.0) AS INT64) AS STRING)), '|',
-          IF(span_cost_usd IS NULL, '', CAST(CAST(ROUND(span_cost_usd * 1000000.0) AS INT64) AS STRING))
+          IF(span_cost_usd IS NULL, '', CAST(CAST(ROUND(span_cost_usd * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(pt_weighted_burndown_tokens IS NULL, '', CAST(CAST(ROUND(pt_weighted_burndown_tokens * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(paygo_weighted_burndown_tokens IS NULL, '', CAST(CAST(ROUND(paygo_weighted_burndown_tokens * 1000000.0) AS INT64) AS STRING)), '|',
+          IF(paygo_span_cost_usd IS NULL, '', CAST(CAST(ROUND(paygo_span_cost_usd * 1000000.0) AS INT64) AS STRING))
         ))) AS rh FROM _xfer_gold_handoff_open_waterfall
       )), 'empty'), '|',
       COALESCE((SELECT TO_HEX(SHA256(STRING_AGG(rh, ',' ORDER BY rh))) FROM (

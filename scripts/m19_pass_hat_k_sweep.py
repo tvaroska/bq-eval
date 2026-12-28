@@ -355,7 +355,7 @@ def evaluate_in_silver_gold(
         pk = [
             dict(r)
             for r in runner.query(
-                "SELECT eval_run_id, candidate_id, distinct_tasks, total_trials, pass_hat_1, pass_hat_3, pass_hat_5, pass_hat_8, combinatorial_pass_hat_3, rule0_pass_rate, verdict_scored_trials FROM `agent_eval.v_pass_hat_k` ORDER BY eval_run_id, candidate_id"
+                "SELECT eval_run_id, candidate_id, rubric_id, calibration_status, is_calibrated, distinct_tasks, total_trials, raw_pass_hat_1, raw_pass_hat_3, raw_pass_hat_5, raw_pass_hat_8, raw_combinatorial_pass_hat_3, pass_hat_1, pass_hat_3, pass_hat_5, pass_hat_8, combinatorial_pass_hat_3, rule0_pass_rate, verdict_scored_trials FROM `agent_eval.v_pass_hat_k` ORDER BY eval_run_id, candidate_id, rubric_id"
             ).rows
         ]
         cl = [

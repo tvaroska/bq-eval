@@ -11,7 +11,10 @@ WITH normalized_results AS (
     e.trace_id,
     e.apphub_application_id,
     e.rubric_id,
+    e.rubric_version,
     e.judge_model,
+    e.judge_model_snapshot_id,
+    e.judge_prompt_sha256,
     e.sampling_stratum,
     e.rule0_pass,
     e.binary_pass,
@@ -29,10 +32,21 @@ deduped_results AS (
   ) = 1
 ),
 calibrated_judges AS (
-  SELECT source_region, apphub_application_id, rubric_id
+  SELECT
+    source_region,
+    apphub_application_id,
+    rubric_id,
+    calibrated_judge_model_snapshot_id,
+    calibrated_judge_prompt_sha256,
+    calibrated_rubric_version
   FROM `${STEP3_CALIBRATION_STATUS_RELATION}`
   WHERE calibration_status = 'CALIBRATED'
-  GROUP BY 1, 2, 3
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY source_region, apphub_application_id, rubric_id
+    ORDER BY
+      IF(calibrated_judge_model_snapshot_id IS NOT NULL, 0, 1) ASC,
+      COALESCE(calibrated_judge_model_snapshot_id, '') DESC
+  ) = 1
 )
 SELECT
   e.source_region,
@@ -46,8 +60,24 @@ SELECT
   COUNTIF(e.is_synthetic) AS synthetic_traces,
   AVG(CASE WHEN NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass, 1.0, 0.0) END) AS step1_pass_rate,
   AVG(CASE WHEN NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.binary_pass, 1.0, 0.0) END) AS rubric_pass_rate,
+  -- Bind verification to each run's exact judge snapshot, prompt digest, and rubric version (`A-1`).
   IF(
-    MAX(IF(cj.rubric_id IS NOT NULL, 1, 0)) = 1,
+    MAX(IF(cj.rubric_id IS NOT NULL, 1, 0)) = 1
+      AND COUNTIF(NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL) > 0
+      AND COUNTIF(
+        NOT e.is_synthetic
+        AND e.judge_status = 'SCORED'
+        AND e.binary_pass IS NOT NULL
+        AND NOT COALESCE(
+          cj.calibrated_judge_model_snapshot_id IS NOT NULL
+          AND cj.calibrated_judge_prompt_sha256 IS NOT NULL
+          AND cj.calibrated_rubric_version IS NOT NULL
+          AND NULLIF(TRIM(e.judge_model_snapshot_id), '') = cj.calibrated_judge_model_snapshot_id
+          AND NULLIF(TRIM(e.judge_prompt_sha256), '') = cj.calibrated_judge_prompt_sha256
+          AND NULLIF(TRIM(e.rubric_version), '') = cj.calibrated_rubric_version,
+          FALSE
+        )
+      ) = 0,
     AVG(CASE WHEN NOT e.is_synthetic AND e.judge_status = 'SCORED' AND e.binary_pass IS NOT NULL THEN IF(e.rule0_pass AND e.binary_pass, 1.0, 0.0) END),
     CAST(NULL AS FLOAT64)
   ) AS verified_outcome_rate,
@@ -75,7 +105,10 @@ WITH cal_status AS (
     apphub_application_id,
     rubric_id,
     calibration_status,
-    (calibration_status = 'CALIBRATED') AS is_calibrated
+    (calibration_status = 'CALIBRATED') AS is_calibrated,
+    calibrated_judge_model_snapshot_id,
+    calibrated_judge_prompt_sha256,
+    calibrated_rubric_version
   FROM `${STEP3_CALIBRATION_STATUS_RELATION}`
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY source_region, apphub_application_id, rubric_id
@@ -89,8 +122,44 @@ paired_agg AS (
     p.rubric_id,
     p.baseline_run_id,
     p.candidate_run_id,
-    COALESCE(MAX(cs.calibration_status), 'UNCALIBRATED') AS calibration_status,
-    COALESCE(LOGICAL_AND(COALESCE(cs.is_calibrated, FALSE)), FALSE) AS is_calibrated,
+    COALESCE(MAX(cs.calibration_status), 'UNCALIBRATED') AS raw_calibration_status,
+    COALESCE(
+      LOGICAL_AND(
+        COALESCE(
+          COALESCE(cs.is_calibrated, FALSE)
+          AND cs.calibrated_judge_model_snapshot_id IS NOT NULL
+          AND cs.calibrated_judge_prompt_sha256 IS NOT NULL
+          AND cs.calibrated_rubric_version IS NOT NULL
+          AND NULLIF(TRIM(p.baseline_judge_model_snapshot_id), '') = cs.calibrated_judge_model_snapshot_id
+          AND NULLIF(TRIM(p.baseline_judge_prompt_sha256), '') = cs.calibrated_judge_prompt_sha256
+          AND NULLIF(TRIM(p.baseline_rubric_version), '') = cs.calibrated_rubric_version,
+          FALSE
+        )
+      ),
+      FALSE
+    ) AS baseline_is_calibrated,
+    (
+      COUNTIF(NOT p.candidate_missing_or_unscored) > 0
+      AND COUNTIF(p.candidate_missing_or_unscored) = 0
+      AND COALESCE(
+        LOGICAL_AND(
+          COALESCE(
+            p.candidate_missing_or_unscored
+            OR (
+              COALESCE(cs.is_calibrated, FALSE)
+              AND cs.calibrated_judge_model_snapshot_id IS NOT NULL
+              AND cs.calibrated_judge_prompt_sha256 IS NOT NULL
+              AND cs.calibrated_rubric_version IS NOT NULL
+              AND NULLIF(TRIM(p.candidate_judge_model_snapshot_id), '') = cs.calibrated_judge_model_snapshot_id
+              AND NULLIF(TRIM(p.candidate_judge_prompt_sha256), '') = cs.calibrated_judge_prompt_sha256
+              AND NULLIF(TRIM(p.candidate_rubric_version), '') = cs.calibrated_rubric_version
+            ),
+            FALSE
+          )
+        ),
+        FALSE
+      )
+    ) AS candidate_is_calibrated,
     COUNTIF(NOT p.candidate_missing_or_unscored) AS paired_traces,
     COUNT(*) AS baseline_total_traces,
     COUNTIF(p.candidate_missing_or_unscored) AS missing_or_unscored_candidates,
@@ -159,14 +228,22 @@ paired_agg AS (
 with_cpvo AS (
   SELECT
     a.*,
-    IF(a.is_calibrated, a.raw_baseline_verified_outcomes, CAST(NULL AS INT64)) AS baseline_verified_outcomes,
+    CASE
+      WHEN a.raw_calibration_status = 'CALIBRATED'
+        AND NOT a.baseline_is_calibrated
+        AND NOT a.candidate_is_calibrated
+        THEN 'STALE_CALIBRATION'
+      ELSE a.raw_calibration_status
+    END AS calibration_status,
+    (a.baseline_is_calibrated AND a.candidate_is_calibrated) AS paired_is_calibrated,
+    IF(a.baseline_is_calibrated, a.raw_baseline_verified_outcomes, CAST(NULL AS INT64)) AS baseline_verified_outcomes,
     IF(
-      a.is_calibrated AND a.missing_or_unscored_candidates = 0,
+      a.candidate_is_calibrated AND a.missing_or_unscored_candidates = 0,
       a.raw_candidate_verified_outcomes,
       CAST(NULL AS INT64)
     ) AS candidate_verified_outcomes,
     IF(
-      a.is_calibrated
+      a.baseline_is_calibrated
         AND a.baseline_waterfall_traces = a.baseline_total_traces
         AND a.baseline_span_cost_usd IS NOT NULL
         AND a.raw_baseline_verified_outcomes > 0,
@@ -174,7 +251,7 @@ with_cpvo AS (
       CAST(NULL AS FLOAT64)
     ) AS baseline_cpvo_usd,
     IF(
-      a.is_calibrated
+      a.candidate_is_calibrated
         AND a.missing_or_unscored_candidates = 0
         AND a.candidate_waterfall_traces = a.paired_traces
         AND a.span_cost_usd IS NOT NULL
@@ -249,19 +326,19 @@ SELECT
     CAST(NULL AS FLOAT64)
   ) AS cpvo_delta_usd,
   CASE
-    WHEN NOT is_calibrated THEN 'UNCALIBRATED'
+    WHEN NOT baseline_is_calibrated THEN 'UNCALIBRATED'
     WHEN baseline_verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
     WHEN baseline_cpvo_usd IS NOT NULL THEN 'VALID'
     ELSE 'UNPRICED'
   END AS baseline_cpvo_status,
   CASE
-    WHEN NOT is_calibrated OR missing_or_unscored_candidates > 0 THEN 'UNCALIBRATED'
+    WHEN NOT candidate_is_calibrated OR missing_or_unscored_candidates > 0 THEN 'UNCALIBRATED'
     WHEN candidate_verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
     WHEN candidate_cpvo_usd IS NOT NULL THEN 'VALID'
     ELSE 'UNPRICED'
   END AS candidate_cpvo_status,
   CASE
-    WHEN NOT is_calibrated OR missing_or_unscored_candidates > 0 THEN 'UNCALIBRATED'
+    WHEN NOT paired_is_calibrated OR missing_or_unscored_candidates > 0 THEN 'UNCALIBRATED'
     WHEN baseline_verified_outcomes > 0 AND candidate_verified_outcomes = 0 THEN 'REGRESSION_TO_ZERO_VERIFIED_OUTCOMES'
     WHEN baseline_verified_outcomes = 0 AND candidate_verified_outcomes = 0 THEN 'ZERO_VERIFIED_OUTCOMES'
     WHEN baseline_verified_outcomes = 0 AND candidate_verified_outcomes > 0 THEN 'RECOVERED_FROM_ZERO_VERIFIED_OUTCOMES'

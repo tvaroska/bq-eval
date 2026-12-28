@@ -110,7 +110,7 @@ BEGIN
       session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
-      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      weighted_burndown_tokens, span_cost_usd, pt_weighted_burndown_tokens, paygo_weighted_burndown_tokens, paygo_span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
       caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
       thought_signature_present, tool_definitions_sha256, staged_at
     )
@@ -122,7 +122,7 @@ BEGIN
       session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
-      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      weighted_burndown_tokens, span_cost_usd, pt_weighted_burndown_tokens, paygo_weighted_burndown_tokens, paygo_span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
       caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
       thought_signature_present, tool_definitions_sha256, v_now AS staged_at
     FROM _tmp_open_waterfall;
@@ -142,7 +142,7 @@ BEGIN
       session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
-      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      weighted_burndown_tokens, span_cost_usd, pt_weighted_burndown_tokens, paygo_weighted_burndown_tokens, paygo_span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
       caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
       thought_signature_present, tool_definitions_sha256, staged_at
     )
@@ -155,7 +155,7 @@ BEGIN
       session_id, turn_index, start_time, end_time, receive_time, latency_ms, ttft_ms, ingestion_lag_ms,
       input_tokens, cached_input_tokens, cache_write_5m_tokens, cache_write_1h_tokens, uncached_input_tokens,
       output_tokens, thinking_tokens, min_cache_tokens, meets_min_cache_floor, is_long_context_cliff,
-      weighted_burndown_tokens, span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
+      weighted_burndown_tokens, span_cost_usd, pt_weighted_burndown_tokens, paygo_weighted_burndown_tokens, paygo_span_cost_usd, sandbox_cpu_sec, sandbox_mem_gb_sec,
       caller_retry_count, gateway_failover_attempts, pool_id, runtime_pool_id, tier_source,
       thought_signature_present, tool_definitions_sha256, v_now AS staged_at
     FROM _tmp_open_waterfall;

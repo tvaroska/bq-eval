@@ -643,7 +643,8 @@ def test_dec11_pass_hat_k_and_frontier_fail_closed_on_rejected_and_uncalibrated(
         populate_runner_from_spans(region, spans)
         region.load_rows("agent_eval_internal.eval_results", verdicts, append=True)
         pk = region.query(
-            "SELECT total_trials, verdict_scored_trials, pass_hat_1 "
+            "SELECT total_trials, verdict_scored_trials, rubric_id, calibration_status, "
+            "is_calibrated, pass_hat_1, raw_pass_hat_1 "
             "FROM `agent_eval.v_pass_hat_k` WHERE apphub_application_id = 'd11-app'"
         ).rows[0]
         fr = region.query(
@@ -653,7 +654,10 @@ def test_dec11_pass_hat_k_and_frontier_fail_closed_on_rejected_and_uncalibrated(
         ).rows[0]
     assert int(str(pk["total_trials"])) == 4
     assert int(str(pk["verdict_scored_trials"])) == 2
-    assert float(str(pk["pass_hat_1"])) == pytest.approx(0.5)
+    assert pk["rubric_id"] == "groundedness_4pt_v1"
+    assert int(str(pk["is_calibrated"])) == 0
+    assert pk["pass_hat_1"] is None
+    assert float(str(pk["raw_pass_hat_1"])) == pytest.approx(0.5)
     assert fr["calibrated_pass_rate"] is None
     assert fr["nines_lb"] is None
     assert int(str(fr["is_pareto_frontier"])) == 0

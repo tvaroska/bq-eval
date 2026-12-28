@@ -160,6 +160,8 @@ def export_blind_sme_kit(  # noqa: PLR0913
     policy_handbook: Path | None = None,
     exported_date: str | None = None,
     validation_expiry_date: str | None = None,
+    discovery_pack: bool = False,
+    dev_split_pct: int = 0,
 ) -> dict[str, Any]:
     """Export blind Rater A & Rater B CSV + HTML sheets with zero judge-score leakage."""
     handbook_text = (
@@ -185,6 +187,8 @@ def export_blind_sme_kit(  # noqa: PLR0913
             source_label=str(traces_jsonl),
             exported_date=exported_date,
             validation_expiry_date=validation_expiry_date,
+            discovery_pack=discovery_pack,
+            dev_split_pct=dev_split_pct,
         ),
     )
 
@@ -245,6 +249,7 @@ def import_blind_sme_annotations(  # noqa: PLR0913
     calibration_snapshot_id: str | None = None,
     context_layer_sha256: str | None = None,
     validation_expiry_date: str | None = None,
+    evaluation_date: str | None = None,
 ) -> dict[str, Any]:
     """Validate dual-human blind CSVs against the sealed judge key and emit receipts + SQL."""
     clean_a = validate_human_rater_id(rater_a_id)
@@ -274,6 +279,11 @@ def import_blind_sme_annotations(  # noqa: PLR0913
         rater_a_csv, rater_b_csv, clean_a, clean_b, set(ordered_traces)
     )
 
+    raw_sealed_expiry = sealed.get("validation_expiry_date")
+    sealed_expiry = str(raw_sealed_expiry).strip() if raw_sealed_expiry else None
+    raw_pop_strata = sealed.get("population_strata")
+    pop_strata = raw_pop_strata if isinstance(raw_pop_strata, dict) else None
+    pack_mode = str(sealed.get("pack_mode") or "calibration").strip() or "calibration"
     decision = evaluate_blind_sme_import(
         SmeImportDecisionInput(
             rubric_id=rubric_id,
@@ -287,6 +297,17 @@ def import_blind_sme_annotations(  # noqa: PLR0913
             population_pass_rate=population_pass_rate,
             population_sample_size=population_sample_size,
             risk_tier=risk_tier,
+            population_strata=pop_strata,
+            validation_expiry_date=validation_expiry_date,
+            sealed_validation_expiry_date=sealed_expiry,
+            evaluation_date=evaluation_date,
+            pack_mode=pack_mode,
+            default_provenance={
+                "judge_model_snapshot_id": judge_model_snapshot_id,
+                "judge_prompt_sha256": judge_prompt_sha256,
+                "calibration_snapshot_id": calibration_snapshot_id,
+                "context_layer_sha256": context_layer_sha256,
+            },
         )
     )
     receipt = decision.model_dump(mode="json")
@@ -294,8 +315,6 @@ def import_blind_sme_annotations(  # noqa: PLR0913
     receipt_out.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     if bq_sql_out is not None:
-        raw_sealed_expiry = sealed.get("validation_expiry_date")
-        sealed_expiry = str(raw_sealed_expiry).strip() if raw_sealed_expiry else None
         merge_sql = build_sme_labels_merge_sql(
             SmeMergeSqlInput(
                 project_id=clean_project,

@@ -618,7 +618,12 @@ def _sqlite_generate_uuid() -> str:
     return str(uuid.uuid4())
 
 
+def _sqlite_bq_error(message: object) -> SqliteValue:
+    raise ValueError(str(message) if message is not None else "BigQuery ERROR()")
+
+
 _STATIC_SCALAR_UDFS: tuple[tuple[str, int, Callable[..., SqliteValue]], ...] = (
+    ("ERROR", 1, _sqlite_bq_error),
     ("JSON_VALUE", 2, _sqlite_json_value),
     ("BQ_JSON_VALUE", 2, _sqlite_json_value),
     ("BQ_STRUCT_FIELD", 2, _sqlite_struct_field),

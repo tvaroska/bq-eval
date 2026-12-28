@@ -53,6 +53,7 @@ class MultiRubricJudgeConfig:
     dedup_equivalence_clusters: bool = False
     gold_lookback_hours: int = 720
     failure_first_sampling: bool = False
+    source_region: str | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ class ValidatedJudgeSqlArgs:
     dedup_equivalence_clusters: bool = False
     gold_lookback_hours: int = 720
     failure_first_sampling: bool = False
+    valid_source_region: str = ""
 
 
 def escape_sql_xml_expr(column_expr: str) -> str:
@@ -214,54 +216,100 @@ def build_combined_autorater_system_prompt(
     )
 
 
-def _build_active_model_rules_cte(valid_project: str, valid_ref: str, selected_model: str) -> str:
+def _build_active_model_rules_cte(valid_project: str, valid_ref: str) -> str:
     return f"""active_allowlist_state AS (
   SELECT COUNT(*) > 0 AS has_active_rules
   FROM `{valid_project}.{valid_ref}.allowed_models`
   WHERE effective_from <= CURRENT_TIMESTAMP()
     AND (effective_to IS NULL OR effective_to > CURRENT_TIMESTAMP())
 ),
-active_model_rules AS (
+active_apps AS (
   SELECT
     app_id,
-    rule_permits
-  FROM (
-    SELECT
-      app_id,
-      effective_from,
-      (
-        is_allowed
-        AND zdr_allowed
-        AND invokable_status = 'active'
-        AND (eol_date IS NULL OR eol_date >= CURRENT_DATE('UTC'))
-      ) AS rule_permits
-    FROM `{valid_project}.{valid_ref}.allowed_models`
-    WHERE model = '{selected_model}'
-      AND effective_from <= CURRENT_TIMESTAMP()
-      AND (effective_to IS NULL OR effective_to > CURRENT_TIMESTAMP())
-  )
+    environment,
+    business_unit,
+    risk_tier
+  FROM `{valid_project}.{valid_ref}.app_registry`
+  WHERE effective_to IS NULL
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY app_id
-    ORDER BY effective_from DESC, IF(rule_permits, 1, 0) ASC
+    ORDER BY effective_from DESC, COALESCE(risk_tier, '') DESC, COALESCE(business_unit, '') DESC
   ) = 1
 )"""  # noqa: S608
 
 
-def _build_zdr_scoped_traces_cte(valid_project: str, valid_dataset: str) -> str:
+def _build_zdr_scoped_traces_cte(
+    valid_project: str,
+    valid_dataset: str,
+    valid_ref: str,
+    selected_model: str,
+    valid_source_region: str,
+) -> str:
+    # Mirror `sql/gold/regional/quota_guard.sql` scope matching, suffix normalization, specificity, and DENY-before-ALLOW (`ARCH-011`).
+    norm_model_expr = (
+        f"REGEXP_REPLACE(\n"
+        f"      REGEXP_REPLACE(REGEXP_REPLACE(TRIM('{selected_model}'), r'@.*$', ''), r'^.*/', ''),\n"
+        f"      r'-(?:\\d{{3}}|ga|rc|qcd|preview)$',\n"
+        f"      ''\n"
+        f"    )"
+    )
+    permits_expr = (
+        "COALESCE(\n"
+        "        am.is_allowed\n"
+        "        AND am.zdr_allowed\n"
+        "        AND am.invokable_status = 'active'\n"
+        "        AND (am.eol_date IS NULL OR am.eol_date >= CURRENT_DATE('UTC')),\n"
+        "        FALSE\n"
+        "      )"
+    )
     return f"""zdr_scoped_traces AS (
   SELECT
     t0.*,
-    COALESCE(
-      amr_app.rule_permits,
-      amr_star.rule_permits,
-      NOT als.has_active_rules
-    ) AS zdr_permitted
+    IF(am.model IS NOT NULL, {permits_expr}, NOT als.has_active_rules) AS zdr_permitted
   FROM `{valid_project}.{valid_dataset}.v_trace_sql_evaluation` AS t0
   CROSS JOIN active_allowlist_state AS als
-  LEFT JOIN active_model_rules AS amr_app
-    ON amr_app.app_id = COALESCE(t0.apphub_application_id, 'unregistered_app')
-  LEFT JOIN active_model_rules AS amr_star
-    ON amr_star.app_id = '*'
+  LEFT JOIN active_apps AS ar
+    ON COALESCE(t0.apphub_application_id, 'unregistered_app') = ar.app_id
+  LEFT JOIN `{valid_project}.{valid_ref}.allowed_models` AS am
+    ON am.model = {norm_model_expr}
+    AND am.effective_from <= CURRENT_TIMESTAMP()
+    AND (am.effective_to IS NULL OR am.effective_to > CURRENT_TIMESTAMP())
+    AND (
+      am.app_id IS NULL
+      OR am.app_id = '*'
+      OR am.app_id = COALESCE(t0.apphub_application_id, 'unregistered_app')
+    )
+    AND (
+      am.region IS NULL
+      OR am.region = '*'
+      OR LOWER(am.region) = LOWER('{valid_source_region}')
+    )
+    AND (
+      am.environment IS NULL
+      OR am.environment = '*'
+      OR LOWER(am.environment) = LOWER(COALESCE(ar.environment, ''))
+    )
+    AND (
+      am.business_unit IS NULL
+      OR am.business_unit = '*'
+      OR LOWER(am.business_unit) = LOWER(COALESCE(t0.business_unit, ar.business_unit, 'unassigned_bu'))
+    )
+    AND (
+      am.risk_tier IS NULL
+      OR am.risk_tier = '*'
+      OR am.risk_tier = COALESCE(ar.risk_tier, 'RL-1')
+    )
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY t0.trace_id
+    ORDER BY
+      IF(am.app_id = COALESCE(t0.apphub_application_id, 'unregistered_app'), 0, 1) ASC,
+      IF(am.business_unit IS NOT NULL AND am.business_unit != '*', 0, 1) ASC,
+      IF(am.risk_tier IS NOT NULL AND am.risk_tier != '*', 0, 1) ASC,
+      IF(am.environment IS NOT NULL AND am.environment != '*', 0, 1) ASC,
+      IF(am.region IS NOT NULL AND am.region != '*', 0, 1) ASC,
+      am.effective_from DESC,
+      IF({permits_expr}, 1, 0) ASC
+  ) = 1
 )"""  # noqa: S608
 
 
@@ -273,6 +321,11 @@ def validate_common_judge_args(config: MultiRubricJudgeConfig) -> ValidatedJudge
         config.silver_restricted_dataset, "silver_restricted_dataset"
     )
     valid_ref = validate_sql_identifier(config.silver_ref_dataset, "silver_ref_dataset")
+    valid_source_region = (
+        validate_sql_identifier(config.source_region, "source_region", allow_hyphen=True)
+        if config.source_region is not None and config.source_region.strip()
+        else ""
+    )
     valid_policy_sha256 = validate_policy_sha256(config.policy_sha256)
     valid_clauses_csv = validate_amended_clause_ids(config.amended_clause_ids)
     validate_canary_pct(config.canary_sample_pct)
@@ -310,6 +363,7 @@ def validate_common_judge_args(config: MultiRubricJudgeConfig) -> ValidatedJudge
         dedup_equivalence_clusters=config.dedup_equivalence_clusters,
         gold_lookback_hours=config.gold_lookback_hours,
         failure_first_sampling=config.failure_first_sampling,
+        valid_source_region=valid_source_region,
     )
 
 
@@ -452,10 +506,14 @@ case_bimodal AS (
             f"    ){run_filter}"
         )
     stratum_case_sql = "\n".join(stratum_cases)
-    rules_cte = _build_active_model_rules_cte(
-        common.valid_project, common.valid_ref, common.selected_model
+    rules_cte = _build_active_model_rules_cte(common.valid_project, common.valid_ref)
+    zdr_cte = _build_zdr_scoped_traces_cte(
+        common.valid_project,
+        common.valid_dataset,
+        common.valid_ref,
+        common.selected_model,
+        common.valid_source_region,
     )
-    zdr_cte = _build_zdr_scoped_traces_cte(common.valid_project, common.valid_dataset)
     cluster_join = (
         f"\n  INNER JOIN `{common.valid_project}.{common.valid_dataset}.v_step2_trace_equivalence_clusters` AS eq\n"
         "    ON t.trace_id = eq.trace_id\n"

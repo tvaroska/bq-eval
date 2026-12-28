@@ -843,6 +843,17 @@ resource "google_bigquery_data_transfer_config" "focus_billing_sync" {
   destination_dataset_id = local.effective_eval_dataset_id
   service_account_name   = var.hub_project_id != "" ? local.effective_handoff_transfer_sa_email : local.effective_open_staging_sa_email
 
+  lifecycle {
+    precondition {
+      condition     = var.focus_billing_currency == "USD" ? true : (var.focus_billing_fx_rate_to_usd == null ? false : var.focus_billing_fx_rate_to_usd > 0)
+      error_message = "Non-USD focus_billing_currency requires a positive focus_billing_fx_rate_to_usd conversion rate."
+    }
+    precondition {
+      condition     = var.focus_billing_currency != "USD" ? true : (var.focus_billing_fx_rate_to_usd == null ? true : var.focus_billing_fx_rate_to_usd == 1)
+      error_message = "focus_billing_fx_rate_to_usd must be null or 1 when focus_billing_currency is USD."
+    }
+  }
+
   params = {
     query = <<-SQL
       MERGE INTO `${local.focus_target_project_id}.${local.effective_eval_dataset_id}.cloud_billing_focus_export` AS target
@@ -878,10 +889,10 @@ resource "google_bigquery_data_transfer_config" "focus_billing_sync" {
                 AND NULLIF(TRIM(t.value), '') IS NOT NULL
               LIMIT 1
             ) AS cost_center,
-            CAST(src.ListCost AS FLOAT64) AS list_cost_usd,
-            CAST(src.ContractedCost AS FLOAT64) AS contracted_cost_usd,
-            CAST(src.EffectiveCost AS FLOAT64) AS effective_cost_usd,
-            CAST(src.BilledCost AS FLOAT64) AS billed_cost_usd,
+            IF(UPPER(TRIM(COALESCE(src.BillingCurrency, ''))) != '${var.focus_billing_currency}', CAST(ERROR(CONCAT('FOCUS sync expected BillingCurrency=${var.focus_billing_currency}, got ', COALESCE(src.BillingCurrency, '<NULL>'))) AS FLOAT64), CAST(src.ListCost AS FLOAT64) * ${coalesce(var.focus_billing_fx_rate_to_usd, 1)}) AS list_cost_usd,
+            IF(UPPER(TRIM(COALESCE(src.BillingCurrency, ''))) != '${var.focus_billing_currency}', CAST(ERROR(CONCAT('FOCUS sync expected BillingCurrency=${var.focus_billing_currency}, got ', COALESCE(src.BillingCurrency, '<NULL>'))) AS FLOAT64), CAST(src.ContractedCost AS FLOAT64) * ${coalesce(var.focus_billing_fx_rate_to_usd, 1)}) AS contracted_cost_usd,
+            IF(UPPER(TRIM(COALESCE(src.BillingCurrency, ''))) != '${var.focus_billing_currency}', CAST(ERROR(CONCAT('FOCUS sync expected BillingCurrency=${var.focus_billing_currency}, got ', COALESCE(src.BillingCurrency, '<NULL>'))) AS FLOAT64), CAST(src.EffectiveCost AS FLOAT64) * ${coalesce(var.focus_billing_fx_rate_to_usd, 1)}) AS effective_cost_usd,
+            IF(UPPER(TRIM(COALESCE(src.BillingCurrency, ''))) != '${var.focus_billing_currency}', CAST(ERROR(CONCAT('FOCUS sync expected BillingCurrency=${var.focus_billing_currency}, got ', COALESCE(src.BillingCurrency, '<NULL>'))) AS FLOAT64), CAST(src.BilledCost AS FLOAT64) * ${coalesce(var.focus_billing_fx_rate_to_usd, 1)}) AS billed_cost_usd,
             CAST(src.ConsumedQuantity AS FLOAT64) AS consumed_quantity,
             src.ConsumedUnit AS consumed_unit,
             TO_JSON_STRING(src.Tags) AS tags_json

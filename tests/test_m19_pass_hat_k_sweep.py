@@ -127,11 +127,14 @@ def test_silver_gold_pass_hat_k_and_equivalence_clusters_twin() -> None:
     pk_rows = cast("list[dict[str, object]]", res["v_pass_hat_k"])
     pk_by_run = {str(r["eval_run_id"]): r for r in pk_rows}
     assert int(str(pk_by_run["m19-frozen-n2"]["distinct_tasks"])) == 20
-    assert float(str(pk_by_run["m19-frozen-n2"]["pass_hat_1"])) == pytest.approx(0.25)
-    assert float(str(pk_by_run["m19-live-n2"]["pass_hat_1"])) == pytest.approx(1.0)
+    assert pk_by_run["m19-frozen-n2"]["pass_hat_1"] is None
+    assert pk_by_run["m19-live-n2"]["pass_hat_1"] is None
+    assert float(str(pk_by_run["m19-frozen-n2"]["raw_pass_hat_1"])) == pytest.approx(0.25)
+    assert float(str(pk_by_run["m19-live-n2"]["raw_pass_hat_1"])) == pytest.approx(1.0)
     sweep_pk = pk_by_run["m19-live-sweep-n10"]
     assert int(str(sweep_pk["total_trials"])) == 200
-    assert float(str(sweep_pk["pass_hat_1"])) >= float(str(sweep_pk["pass_hat_8"]))
+    assert sweep_pk["pass_hat_1"] is None
+    assert float(str(sweep_pk["raw_pass_hat_1"])) >= float(str(sweep_pk["raw_pass_hat_8"]))
 
     cl_rows = cast("list[dict[str, object]]", res["v_step2_trace_equivalence_clusters"])
     cl_by_run = {str(r["eval_run_id"]): r for r in cl_rows}

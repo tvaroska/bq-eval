@@ -137,6 +137,8 @@ def _stub_query_runner(sql):
             "effective_from": "2026-01-01T00:00:00Z",
             "effective_to": None,
         }]
+    if "v_focus_three_pool_hourly_chargeback" in sql:
+        return ()
     raise AssertionError(f"Unexpected query: {sql}")
 """
 
