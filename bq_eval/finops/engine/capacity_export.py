@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 
 from bq_eval.core.contract.otel import OTelGenAISpanRecord
@@ -14,7 +15,11 @@ from bq_eval.core.engine.summary_rows import (
 )
 from bq_eval.finops.contract.chargeback import ThreePoolChargebackSummary, ThreePoolFocusRow
 from bq_eval.finops.contract.results import HourlyBurndownExportRow
-from bq_eval.finops.engine.chargeback_three_pool import contiguous_utc_hours
+from bq_eval.finops.engine.chargeback_three_pool import (
+    contiguous_utc_hours,
+    parse_utc_hour,
+    window_utc_hours,
+)
 
 
 def mapping_to_hourly_row(row: Mapping[str, object]) -> HourlyBurndownExportRow:
@@ -74,9 +79,8 @@ def _float_or_none(raw: object) -> float | None:
     return float(str(raw))
 
 
-def _pool_row_active_for_hour(
+def _pool_matches_scope(
     row: Mapping[str, object],
-    hour_dt: datetime,
     active_pairs: set[tuple[str, str]],
     active_models: set[str],
     allow_single_region_local: bool,
@@ -84,20 +88,139 @@ def _pool_row_active_for_hour(
     row_region = str(row.get("source_region") or row.get("region") or "").strip()
     row_model = str(row.get("model") or "").strip()
     if row_region and row_model:
-        if (row_region, row_model) not in active_pairs and not (
+        return (row_region, row_model) in active_pairs or (
             allow_single_region_local and row_model in active_models
-        ):
-            return False
-    elif row_model and active_models and row_model not in active_models:
+        )
+    if row_model and active_models and row_model not in active_models:
         return False
-    elif row_region and not allow_single_region_local:
-        if row_region not in {reg for reg, _ in active_pairs}:
-            return False
+    if row_region and not allow_single_region_local:
+        return row_region in {reg for reg, _ in active_pairs}
+    return True
+
+
+def _pool_row_active_for_hour(
+    row: Mapping[str, object],
+    hour_dt: datetime,
+    active_pairs: set[tuple[str, str]],
+    active_models: set[str],
+    allow_single_region_local: bool,
+) -> bool:
+    if not _pool_matches_scope(row, active_pairs, active_models, allow_single_region_local):
+        return False
     eff_from = _parse_pool_ts(row.get("effective_from"))
     eff_to = _parse_pool_ts(row.get("effective_to"))
     if eff_from is not None and hour_dt < eff_from:
         return False
     return eff_to is None or hour_dt < eff_to
+
+
+def _ceil_utc_hour(dt: datetime) -> datetime:
+    floored = dt.replace(minute=0, second=0, microsecond=0)
+    return floored if dt == floored else floored + timedelta(hours=1)
+
+
+def _last_inclusive_hour(end_excl: datetime) -> datetime:
+    return (end_excl - timedelta(microseconds=1)).replace(minute=0, second=0, microsecond=0)
+
+
+def _observed_scope(
+    hourly_rows: Sequence[HourlyBurndownExportRow],
+    pool_rows: Sequence[Mapping[str, object]],
+    *,
+    model: str | None,
+) -> tuple[set[tuple[str, str]], set[str], bool]:
+    active_pairs = {
+        (r.source_region, r.model_name)
+        for r in hourly_rows
+        if r.model_name and r.model_name != "none" and (model is None or r.model_name == model)
+    }
+    active_models = {m for _, m in active_pairs}
+    active_regions = {reg for reg, _ in active_pairs}
+    distinct_pool_regions = {
+        str(r.get("source_region") or r.get("region") or "").strip()
+        for r in pool_rows
+        if str(r.get("source_region") or r.get("region") or "").strip()
+    }
+    allow_single_region_local = active_regions == {"local"} and len(distinct_pool_regions) == 1
+    return active_pairs, active_models, allow_single_region_local
+
+
+def _expand_with_overlapping_bounded_orders(
+    obs_min: datetime,
+    obs_max: datetime,
+    pool_rows: Sequence[Mapping[str, object]],
+    scope: tuple[set[tuple[str, str]], set[str], bool],
+) -> tuple[datetime, datetime]:
+    active_pairs, active_models, allow_single_region_local = scope
+    min_h, max_h = obs_min, obs_max
+    obs_end_excl = obs_max + timedelta(hours=1)
+    for row in pool_rows:
+        if active_pairs and not _pool_matches_scope(
+            row, active_pairs, active_models, allow_single_region_local
+        ):
+            continue
+        eff_from = _parse_pool_ts(row.get("effective_from"))
+        eff_to = _parse_pool_ts(row.get("effective_to"))
+        if eff_from is None or eff_to is None or eff_to <= eff_from:
+            continue
+        if eff_from < obs_end_excl and eff_to > obs_min:
+            order_start = _ceil_utc_hour(eff_from)
+            order_last = _last_inclusive_hour(eff_to)
+            if order_start <= order_last:
+                min_h = min(min_h, order_start)
+                max_h = max(max_h, order_last)
+    return min_h, max_h
+
+
+def _resolve_pool_grid(  # noqa: PLR0913
+    hourly_rows: Sequence[HourlyBurndownExportRow],
+    pool_rows: Sequence[Mapping[str, object]],
+    *,
+    model: str | None,
+    from_time: str | None,
+    to_time: str | None,
+    max_hours: int,
+    include_idle_model_regions: bool = False,
+) -> tuple[datetime, ...]:
+    if from_time is not None and to_time is not None:
+        return window_utc_hours(from_time, to_time, max_hours=max_hours)
+    if not hourly_rows:
+        return ()
+    obs_hours = sorted({parse_utc_hour(r.timestamp or r.usage_hour) for r in hourly_rows})
+    active_pairs, active_models, allow_single_region_local = _observed_scope(
+        hourly_rows, pool_rows, model=model
+    )
+    if include_idle_model_regions and model is not None and not allow_single_region_local:
+        active_pairs = set(active_pairs)
+        for row in pool_rows:
+            if str(row.get("model") or "").strip() == model:
+                reg = str(row.get("source_region") or row.get("region") or "").strip() or "local"
+                active_pairs.add((reg, model))
+    min_h, max_h = _expand_with_overlapping_bounded_orders(
+        obs_hours[0],
+        obs_hours[-1],
+        pool_rows,
+        (active_pairs, active_models, allow_single_region_local),
+    )
+    if from_time is not None:
+        min_h = parse_utc_hour(from_time)
+    if to_time is not None:
+        parsed_to = _parse_pool_ts(to_time)
+        if parsed_to is not None:
+            max_h = _last_inclusive_hour(parsed_to)
+    if max_h < min_h:
+        return ()
+    return contiguous_utc_hours([min_h.isoformat(), max_h.isoformat()], max_hours=max_hours)
+
+
+def _uniform_positive_int_units(units_by_hour: Sequence[float]) -> int | None:
+    positive = [u for u in units_by_hour if u > 0.0]
+    if not positive:
+        return None
+    rounded = round(positive[0])
+    if rounded < 1 or any(abs(u - rounded) > 1e-9 for u in positive):
+        return None
+    return int(rounded)
 
 
 def highest_burndown_model(hourly_rows: Sequence[HourlyBurndownExportRow]) -> str | None:
@@ -112,43 +235,63 @@ def highest_burndown_model(hourly_rows: Sequence[HourlyBurndownExportRow]) -> st
     return max(sorted(totals), key=lambda m: totals[m])
 
 
-def hourly_reservation_from_capacity_pools(  # noqa: PLR0913
-    hourly_rows: Sequence[HourlyBurndownExportRow],
-    pool_rows: Sequence[Mapping[str, object]],
-    *,
-    model: str | None = None,
-    max_hours: int = 720,
-    fixed_cost_override_usd: float | None = None,
-    capacity_tokens_override: float | None = None,
-) -> tuple[tuple[float, ...] | None, tuple[float, ...] | None]:
-    """Derive per-hour fixed cost and reserved token capacity aligned to the contiguous UTC grid (`C-2`)."""
-    if not hourly_rows or not pool_rows:
-        return None, None
-    grid = contiguous_utc_hours(
-        [r.timestamp or r.usage_hour for r in hourly_rows], max_hours=max_hours
-    )
-    active_pairs = {
-        (r.source_region, r.model_name)
-        for r in hourly_rows
-        if r.model_name and r.model_name != "none" and (model is None or r.model_name == model)
-    }
-    if not active_pairs:
-        return None, None
-    active_models = {m for _, m in active_pairs}
-    active_regions = {reg for reg, _ in active_pairs}
-    distinct_pool_regions = {
-        str(r.get("source_region") or r.get("region") or "").strip()
-        for r in pool_rows
-        if str(r.get("source_region") or r.get("region") or "").strip()
-    }
-    allow_single_region_local = active_regions == {"local"} and len(distinct_pool_regions) == 1
+@dataclass(frozen=True)
+class CapacityPoolReservation:
+    """Resolved warehouse window grid, hourly reservation series, and purchased whole units."""
 
+    grid: tuple[datetime, ...]
+    selected_model: str | None
+    hourly_fixed_usd: tuple[float, ...] | None
+    hourly_capacity_tokens: tuple[float, ...] | None
+    committed_units: int | None
+    active_regions: tuple[str, ...]
+
+
+def _zero_traffic_pool_scope(
+    pool_rows: Sequence[Mapping[str, object]],
+    grid: Sequence[datetime],
+    *,
+    requested_model: str | None,
+) -> tuple[str | None, set[tuple[str, str]], set[str]]:
+    if not grid:
+        return requested_model, set(), set()
+    active_rows: list[tuple[str, str]] = []
+    for row in pool_rows:
+        row_model = str(row.get("model") or "").strip()
+        if not row_model or (requested_model is not None and row_model != requested_model):
+            continue
+        eff_from = _parse_pool_ts(row.get("effective_from"))
+        eff_to = _parse_pool_ts(row.get("effective_to"))
+        if any(
+            (eff_from is None or hour_dt >= eff_from) and (eff_to is None or hour_dt < eff_to)
+            for hour_dt in grid
+        ):
+            row_region = str(row.get("source_region") or row.get("region") or "").strip() or "local"
+            active_rows.append((row_region, row_model))
+    distinct_models = sorted({m for _, m in active_rows})
+    resolved_model = requested_model
+    if resolved_model is None and len(distinct_models) == 1:
+        resolved_model = distinct_models[0]
+    if resolved_model is None:
+        return None, set(), set()
+    pairs = {(reg, m) for reg, m in active_rows if m == resolved_model}
+    return resolved_model, pairs, {resolved_model} if pairs else set()
+
+
+def _accumulate_pool_hours(
+    grid: Sequence[datetime],
+    pool_rows: Sequence[Mapping[str, object]],
+    scope: tuple[set[tuple[str, str]], set[str], bool],
+) -> tuple[list[float], list[float], list[float], bool]:
+    active_pairs, active_models, allow_single_region_local = scope
     fixed_by_hour: list[float] = []
     cap_by_hour: list[float] = []
+    units_by_hour: list[float] = []
     has_missing_tpm = False
     for hour_dt in grid:
         h_fixed = 0.0
         h_cap = 0.0
+        h_units = 0.0
         for row in pool_rows:
             if not _pool_row_active_for_hour(
                 row, hour_dt, active_pairs, active_models, allow_single_region_local
@@ -156,6 +299,8 @@ def hourly_reservation_from_capacity_pools(  # noqa: PLR0913
                 continue
             units = _float_or_none(row.get("committed_units")) or 0.0
             rate = _float_or_none(row.get("unit_rate")) or 0.0
+            if units > 0.0:
+                h_units += units
             if units > 0.0 and rate > 0.0:
                 h_fixed += units * rate
             tpm = _float_or_none(row.get("reserved_capacity_tpm"))
@@ -165,7 +310,59 @@ def hourly_reservation_from_capacity_pools(  # noqa: PLR0913
                 h_cap += tpm * 60.0
         fixed_by_hour.append(h_fixed)
         cap_by_hour.append(h_cap)
+        units_by_hour.append(h_units)
+    return fixed_by_hour, cap_by_hour, units_by_hour, has_missing_tpm
 
+
+def resolve_capacity_pool_reservation(  # noqa: PLR0913
+    hourly_rows: Sequence[HourlyBurndownExportRow],
+    pool_rows: Sequence[Mapping[str, object]],
+    *,
+    model: str | None = None,
+    from_time: str | None = None,
+    to_time: str | None = None,
+    max_hours: int = 720,
+    fixed_cost_override_usd: float | None = None,
+    capacity_tokens_override: float | None = None,
+    bind_highest_model: bool = True,
+) -> CapacityPoolReservation:
+    """Intersect the requested window (or overlapping bounded orders) with `capacity_pools` (`PUB-2`, `S-6`)."""
+    selected_model = (
+        model
+        if (model is not None or not bind_highest_model)
+        else highest_burndown_model(hourly_rows)
+    )
+    include_idle_regions = bind_highest_model and selected_model is not None
+    grid = _resolve_pool_grid(
+        hourly_rows,
+        pool_rows,
+        model=selected_model,
+        from_time=from_time,
+        to_time=to_time,
+        max_hours=max_hours,
+        include_idle_model_regions=include_idle_regions,
+    )
+    if not grid or not pool_rows:
+        return CapacityPoolReservation(grid, selected_model, None, None, None, ())
+    if hourly_rows:
+        active_pairs, active_models, allow_single_region_local = _observed_scope(
+            hourly_rows, pool_rows, model=selected_model
+        )
+        if include_idle_regions and not allow_single_region_local:
+            _, pool_pairs, _ = _zero_traffic_pool_scope(
+                pool_rows, grid, requested_model=selected_model
+            )
+            active_pairs |= pool_pairs
+    else:
+        selected_model, active_pairs, active_models = _zero_traffic_pool_scope(
+            pool_rows, grid, requested_model=selected_model
+        )
+        allow_single_region_local = False
+    if not active_pairs:
+        return CapacityPoolReservation(grid, selected_model, None, None, None, ())
+    fixed_by_hour, cap_by_hour, units_by_hour, has_missing_tpm = _accumulate_pool_hours(
+        grid, pool_rows, (active_pairs, active_models, allow_single_region_local)
+    )
     resolved_fixed = (
         None
         if fixed_cost_override_usd is not None or sum(fixed_by_hour) <= 0.0
@@ -176,7 +373,41 @@ def hourly_reservation_from_capacity_pools(  # noqa: PLR0913
         if capacity_tokens_override is not None or has_missing_tpm or sum(cap_by_hour) <= 0.0
         else tuple(cap_by_hour)
     )
-    return resolved_fixed, resolved_cap
+    active_regions = tuple(sorted({reg for reg, _ in active_pairs}))
+    return CapacityPoolReservation(
+        grid=grid,
+        selected_model=selected_model,
+        hourly_fixed_usd=resolved_fixed,
+        hourly_capacity_tokens=resolved_cap,
+        committed_units=_uniform_positive_int_units(units_by_hour),
+        active_regions=active_regions,
+    )
+
+
+def hourly_reservation_from_capacity_pools(  # noqa: PLR0913
+    hourly_rows: Sequence[HourlyBurndownExportRow],
+    pool_rows: Sequence[Mapping[str, object]],
+    *,
+    model: str | None = None,
+    from_time: str | None = None,
+    to_time: str | None = None,
+    max_hours: int = 720,
+    fixed_cost_override_usd: float | None = None,
+    capacity_tokens_override: float | None = None,
+) -> tuple[tuple[float, ...] | None, tuple[float, ...] | None]:
+    """Derive per-hour fixed cost and reserved token capacity aligned to the contiguous UTC grid (`C-2`, `PUB-2`)."""
+    res = resolve_capacity_pool_reservation(
+        hourly_rows,
+        pool_rows,
+        model=model,
+        from_time=from_time,
+        to_time=to_time,
+        max_hours=max_hours,
+        fixed_cost_override_usd=fixed_cost_override_usd,
+        capacity_tokens_override=capacity_tokens_override,
+        bind_highest_model=False,
+    )
+    return res.hourly_fixed_usd, res.hourly_capacity_tokens
 
 
 def reservation_from_capacity_pools(  # noqa: PLR0913
@@ -184,6 +415,8 @@ def reservation_from_capacity_pools(  # noqa: PLR0913
     pool_rows: Sequence[Mapping[str, object]],
     *,
     model: str | None = None,
+    from_time: str | None = None,
+    to_time: str | None = None,
     max_hours: int = 720,
     fixed_cost_override_usd: float | None = None,
     capacity_tokens_override: float | None = None,
@@ -193,6 +426,8 @@ def reservation_from_capacity_pools(  # noqa: PLR0913
         hourly_rows,
         pool_rows,
         model=model,
+        from_time=from_time,
+        to_time=to_time,
         max_hours=max_hours,
         fixed_cost_override_usd=fixed_cost_override_usd,
         capacity_tokens_override=capacity_tokens_override,

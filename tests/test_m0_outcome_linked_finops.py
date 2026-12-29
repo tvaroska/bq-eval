@@ -177,8 +177,8 @@ def _seed_pool_and_registry(  # noqa: PLR0913
                 "min_cache_tokens": 2048,
                 "supports_priority_paygo": True,
                 "emits_traffic_type": True,
-                "effective_from": "2020-01-01T00:00:00+00:00",
-                "effective_to": None,
+                "effective_from": "2026-11-25T08:00:00+00:00",
+                "effective_to": "2026-11-25T11:00:00+00:00",
             }
         ],
         append=False,

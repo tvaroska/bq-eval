@@ -292,7 +292,7 @@
     "demo/demo_time_shift_loadgen.sql": "813c63678e93194da26c9d6fba48cecd359957b552d4e7bf844c60d8adbb6e51",
     "gold/hub/billing_reconciliation.sql": "423f6dff27c4eb801262f85b0622d7ae2cbc24fead8f0970773c277d8dd0395e",
     "gold/hub/cpvo_views.sql": "3dba3b134509d0e8b1819618910b23fe4f4dc5dad2f3b202ea3ab3b1501f6ad7",
-    "gold/hub/finops_cost.sql": "41326a3e35fac2db59e421903b9fc4d262b3f25aa87960fd2645c5fa03a7685b",
+    "gold/hub/finops_cost.sql": "3dee2f5634ad3fc1ac84f923af10498c2408514547dfb1f3a4bc368eb745585c",
     "gold/hub/finops_monitoring.sql": "2029aa53b953de34dd1123b215c0ca722232c8495e5786021d94e3f479eb9891",
     "gold/hub/handoff_health.sql": "ce88f42ca945b0b7fb74707bed7750fdad305a7347a1ff1af978e8472ca7927f",
     "gold/outward/hub_capacity_and_governance.sql": "0019647e4e5932f298d8b0b32ed0a9eacdde27527da85fe89dfdf784994ea361",

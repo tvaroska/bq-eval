@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -375,11 +376,33 @@ def test_wheel_contains_sql_and_receipt(tmp_path: Path) -> None:
             "bq_eval/_bundled/benchmarks/results/m2_live_receipt.json",
             "bq_eval/_bundled/benchmarks/results/m16_live_cloud_proof.json",
             "bq_eval/_bundled/benchmarks/results/m20_silver_gold_live_receipt.json",
+            "bq_eval/_bundled/benchmarks/results/region_hub_live_receipt.json",
             "bq_eval/_bundled/benchmarks/results/SHA256SUMS",
             "bq_eval/_bundled/benchmarks/results/bq_dry_run_receipt.json",
         ):
             assert required in names, f"Missing {required} inside wheel"
         zf.extractall(unpacked)
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    expected_version = str(pyproject["project"]["version"])
+    assert expected_version in wheels[0].name
+    bundled_res = unpacked / "bq_eval" / "_bundled" / "benchmarks" / "results"
+    listed_sums: dict[str, str] = {}
+    for raw_line in (bundled_res / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        digest, fname = line.split(None, 1)
+        clean_name = fname.strip().lstrip("*").replace("\\", "/").removeprefix("./")
+        assert clean_name not in listed_sums, f"Duplicate wheel SHA256SUMS entry: {clean_name}"
+        target = bundled_res / clean_name
+        assert target.is_file(), f"Wheel SHA256SUMS names absent file: {clean_name}"
+        assert hashlib.sha256(target.read_bytes()).hexdigest() == digest.strip(), clean_name
+        listed_sums[clean_name] = digest.strip()
+    actual_receipts = {
+        p.name for p in bundled_res.iterdir() if p.is_file() and p.suffix in {".json", ".jsonl"}
+    }
+    assert set(listed_sums) == actual_receipts
 
     purelib = sysconfig.get_path("purelib")
     platlib = sysconfig.get_path("platlib")

@@ -520,3 +520,213 @@ def test_finops_pareto_calibrated_ci_autonomy_nines_lb_and_marginal_cost() -> No
     assert missing_out.marginal_cost_per_nine_usd is None
     assert "uncal-point" not in uncal_res.nines_lb_by_config
     assert compute_nines_lb(1.0, 1.0) == pytest.approx(6.0, abs=1e-12)
+
+
+@pytest.mark.sql_runner
+@pytest.mark.parametrize(
+    ("active_hours", "expected_idle"),
+    [((9,), 20.0), ((8, 10), 10.0), ((), 30.0)],
+    ids=["single_mid_hour_09", "edge_hours_08_10", "no_traffic"],
+)
+def test_pub2_bills_every_purchased_hour_in_sql_and_python(
+    active_hours: tuple[int, ...],
+    expected_idle: float,
+) -> None:
+    """`PUB-2`: 08:00-11:00 UTC order at $10/hr bills $30 independently in SQL and Python."""
+    from bq_eval.core.contract.otel import OTelGenAISpanRecord
+
+    order_from = "2026-11-25T08:00:00+00:00"
+    order_to = "2026-11-25T11:00:00+00:00"
+    # Order-derived truth: 3 hours * 1 unit * $10/hr = $30; 1,000 TPM * 60 = 60,000 tokens/hr.
+    expected_total = 3.0 * 10.0
+    spans: list[OTelGenAISpanRecord] = [
+        make_span(
+            f"tr-pub2-h{hr}",
+            f"sp-pub2-h{hr}",
+            app_id="pub2-app",
+            input_tokens=60_000,
+            cached_input_tokens=0,
+            output_tokens=0,
+            thinking_tokens=0,
+            finops_traffic_type=FinOpsTrafficType.PRODUCTION_INFERENCE,
+            serving_traffic_type=ServingTrafficType.PROVISIONED_THROUGHPUT,
+            base_time=datetime(2026, 11, 25, hr, 15, 0, tzinfo=UTC),
+        )
+        for hr in active_hours
+    ]
+    pool_row = {
+        "order_id": "ord-pub2",
+        "pool_id": "rt-pub2",
+        "runtime_pool_id": "rt-pub2",
+        "cloud_provider": "gcp",
+        "scope_key": "gcp:us-central1:gemini-3.8-flash",
+        "model": "gemini-3.8-flash",
+        "region": "us-central1",
+        "committed_units": 1.0,
+        "unit_rate": 10.0,
+        "reserved_capacity_tpm": 1_000.0,
+        "renewal_type": "FIXED_TERM",
+        "effective_from": order_from,
+        "effective_to": order_to,
+    }
+    alloc_row = {
+        "allocation_id": "alloc-pub2",
+        "pool_id": "rt-pub2",
+        "order_id": "ord-pub2",
+        "runtime_pool_id": "rt-pub2",
+        "app_id": "pub2-app",
+        "business_unit": "retail",
+        "cost_center": "CC-PUB2",
+        "funded_units": 1.0,
+        "effective_from": order_from,
+        "effective_to": order_to,
+    }
+    with (
+        open_regional_runner(source_region="us-central1") as reg,
+        open_isolated_gold_hub_runner() as hub,
+    ):
+        populate_runner_from_spans(reg, spans)
+        reg.load_rows("silver_ref.capacity_pools", [pool_row], append=False)
+        reg.load_rows("silver_ref.capacity_allocations", [alloc_row], append=False)
+        w_from, w_to = "2026-11-25T07:00:00+00:00", "2026-11-25T11:30:00+00:00"
+        reg.call_procedure("agent_eval.refresh_gold_open_staging", w_from, w_to)
+        reg.call_procedure("agent_eval_internal.refresh_gold_restricted_staging", w_from, w_to)
+        transfer_region_to_hub_offline(
+            reg, hub, source_region="us-central1", from_time=w_from, to_time=w_to
+        )
+        sql_rows = hub.query(
+            "SELECT usage_hour, pool1_active_pt_usd, pool2_waterfill_pt_usd, pool2_unutilized_idle_usd "
+            "FROM `agent_eval.v_focus_three_pool_hourly_chargeback`"
+        ).rows
+        sql_hours = {str(r["usage_hour"]) for r in sql_rows}
+        sql_idle = sum(float(str(r["pool2_unutilized_idle_usd"])) for r in sql_rows)
+        sql_total = sum(
+            float(str(r["pool1_active_pt_usd"]))
+            + float(str(r["pool2_waterfill_pt_usd"]))
+            + float(str(r["pool2_unutilized_idle_usd"]))
+            for r in sql_rows
+        )
+    assert sql_hours == {
+        "2026-11-25T08:00:00+00:00",
+        "2026-11-25T09:00:00+00:00",
+        "2026-11-25T10:00:00+00:00",
+    }
+    assert sql_total == pytest.approx(expected_total, abs=1e-6)
+    assert sql_idle == pytest.approx(expected_idle, abs=1e-6)
+
+    py_rows = [
+        {
+            **_c2_hour_row(f"2026-11-25T{hr:02d}:00:00Z"),
+            "weighted_burndown_tokens": 60_000.0,
+            "precomputed_weighted_burndown_tokens": 60_000.0,
+        }
+        for hr in active_hours
+    ]
+    py_pools = [{**pool_row, "source_region": "us-central1"}]
+
+    def _py_q(sql: str) -> Sequence[Mapping[str, object]]:
+        if "v_staged_capacity_hourly_burndown_export" in sql:
+            return py_rows
+        if "gold_handoff_capacity_pools" in sql:
+            return py_pools
+        return ()
+
+    windows: list[tuple[str | None, str | None]] = [
+        ("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")
+    ]
+    if active_hours:
+        windows.extend(
+            [(None, None), ("2026-11-25T08:00:00Z", None), (None, "2026-11-25T11:00:00Z")]
+        )
+    for wf, wt in windows:
+        ns = argparse.Namespace(
+            **{**vars(_hub_ns("gemini-3.8-flash", 1)), "from_time": wf, "to_time": wt}
+        )
+        env = build_capacity_export_envelope(ns, query_runner=_py_q)
+        assert len(env.hours) == 3
+        assert env.three_pool_chargeback.total_allocated_usd == pytest.approx(
+            expected_total, abs=1e-6
+        )
+        assert env.three_pool_chargeback.platform_idle_usd == pytest.approx(expected_idle, abs=1e-6)
+
+    if active_hours == (9,):
+        _assert_pub2_historical_and_multiregion(spans, pool_row, alloc_row, w_from, w_to, py_rows)
+
+
+def _assert_pub2_historical_and_multiregion(  # noqa: PLR0913
+    spans: Sequence[object],
+    pool_row: Mapping[str, object],
+    alloc_row: Mapping[str, object],
+    w_from: str,
+    w_to: str,
+    py_rows: list[dict[str, object]],
+) -> None:
+    from bq_eval.core.contract.otel import OTelGenAISpanRecord
+    from bq_eval.runner.contract.spec import RunnerConfig
+    from bq_eval.runner.engine.bronze_bridge import copy_runner
+
+    old_cfg = RunnerConfig(
+        current_date_utc="2026-12-29",
+        current_timestamp_utc="2026-12-29T12:00:00+00:00",
+        default_dataset="agent_eval",
+    )
+    typed_spans = [s for s in spans if isinstance(s, OTelGenAISpanRecord)]
+    with (
+        open_regional_runner(source_region="us-central1") as oreg,
+        open_isolated_gold_hub_runner() as base_hub,
+    ):
+        populate_runner_from_spans(oreg, typed_spans)
+        oreg.load_rows("silver_ref.capacity_pools", [pool_row], append=False)
+        oreg.load_rows("silver_ref.capacity_allocations", [alloc_row], append=False)
+        oreg.call_procedure("agent_eval.refresh_gold_open_staging", w_from, w_to)
+        oreg.call_procedure("agent_eval_internal.refresh_gold_restricted_staging", w_from, w_to)
+        transfer_region_to_hub_offline(
+            oreg, base_hub, source_region="us-central1", from_time=w_from, to_time=w_to
+        )
+        with copy_runner(base_hub, old_cfg) as ohub:
+            old_rows = ohub.query(
+                "SELECT pool1_active_pt_usd, pool2_unutilized_idle_usd "
+                "FROM `agent_eval.v_focus_three_pool_hourly_chargeback`"
+            ).rows
+    assert sum(
+        float(str(r["pool1_active_pt_usd"])) + float(str(r["pool2_unutilized_idle_usd"]))
+        for r in old_rows
+    ) == pytest.approx(30.0, abs=1e-6)
+
+    eu_pools = [
+        {
+            **pool_row,
+            "source_region": "us-central1",
+            "committed_units": 2.0,
+            "reserved_capacity_tpm": 2_000.0,
+        },
+        {
+            **pool_row,
+            "order_id": "ord-eu",
+            "pool_id": "rt-eu",
+            "runtime_pool_id": "rt-eu",
+            "region": "europe-west1",
+            "source_region": "europe-west1",
+            "committed_units": 3.0,
+            "reserved_capacity_tpm": 3_000.0,
+        },
+    ]
+
+    def _eu_q(sql: str) -> Sequence[Mapping[str, object]]:
+        if "v_staged_capacity_hourly_burndown_export" in sql:
+            return py_rows
+        return eu_pools if "gold_handoff_capacity_pools" in sql else ()
+
+    eu_env = build_capacity_export_envelope(
+        argparse.Namespace(
+            **{
+                **vars(_hub_ns("gemini-3.8-flash", 1)),
+                "provisioned_gsus": None,
+                "from_time": "2026-11-25T08:00:00Z",
+                "to_time": "2026-11-25T11:00:00Z",
+            }
+        ),
+        query_runner=_eu_q,
+    )
+    assert eu_env.three_pool_chargeback.total_allocated_usd == pytest.approx(150.0, abs=1e-6)
+    assert sum(r.provisioned_gsus for r in eu_env.residual_schedule_requests.values()) == 5

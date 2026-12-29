@@ -19,12 +19,10 @@ from bq_eval.finops.contract.capacity_export import (
 )
 from bq_eval.finops.contract.chargeback import MAX_EXPORT_WINDOW_HOURS
 from bq_eval.finops.engine.capacity_export import (
-    highest_burndown_model,
     hourly_burndown_rows,
-    hourly_reservation_from_capacity_pools,
+    resolve_capacity_pool_reservation,
     summarize_observed_hub_chargeback,
 )
-from bq_eval.finops.engine.chargeback_three_pool import parse_utc_hour
 from bq_eval.finops.engine.regional_capacity_export import build_capacity_export
 
 _BURST_SELECT_COLS = (
@@ -127,8 +125,9 @@ def register_capacity_export_subparser(
         default=None,
         help=(
             "Provisioned GSU count of the reservation, split between regions "
-            "(defaults to 4; in --project-id mode without explicit flags or capacity_pools rows, "
-            "stamps reservation_assumed=true)."
+            "(in --project-id mode, defaults to uniform positive integer capacity_pools.committed_units "
+            "when known; otherwise falls back to 4 and stamps reservation_assumed=true even if cost "
+            "or capacity tokens are known)."
         ),
     )
     cap_p.add_argument(
@@ -418,16 +417,19 @@ def _load_warehouse_rows(
         from_time=req.from_time,
         to_time=req.to_time,
     )
-    # Bind the target model before matching `capacity_pools` so omitted `--model` agrees with explicit `--model` (`S-3`).
-    selected_model = req.model or highest_burndown_model(hourly_rows)
-    hourly_fixed, hourly_cap = hourly_reservation_from_capacity_pools(
+    # Bind the target model before matching `capacity_pools` (`S-3`), intersect the requested window
+    # (or overlapping bounded orders) (`PUB-2`), and take purchased whole units or flag default 4 (`S-6`).
+    res = resolve_capacity_pool_reservation(
         hourly_rows,
         pools,
-        model=selected_model,
+        model=req.model,
+        from_time=req.from_time,
+        to_time=req.to_time,
         max_hours=req.max_hours,
         fixed_cost_override_usd=req.reserved_fixed_cost_usd,
         capacity_tokens_override=req.reserved_pt_capacity_tokens,
     )
+    hourly_fixed, hourly_cap = res.hourly_fixed_usd, res.hourly_capacity_tokens
     fixed_cost_usd = (
         req.reserved_fixed_cost_usd
         if req.reserved_fixed_cost_usd is not None
@@ -438,20 +440,23 @@ def _load_warehouse_rows(
         if req.reserved_pt_capacity_tokens is not None
         else (sum(hourly_cap) if hourly_cap is not None else None)
     )
-    reservation_assumed = not (
-        req.explicit_provisioned_gsus
-        or req.reserved_fixed_cost_usd is not None
-        or req.reserved_pt_capacity_tokens is not None
-        or fixed_cost_usd is not None
-        or capacity_tokens is not None
+    if req.explicit_provisioned_gsus:
+        provisioned_gsus = req.provisioned_gsus
+        reservation_assumed = False
+    elif res.committed_units is not None:
+        provisioned_gsus = res.committed_units
+        reservation_assumed = fixed_cost_usd is None or capacity_tokens is None
+    else:
+        provisioned_gsus = 4
+        reservation_assumed = True
+    grid_from = res.grid[0].strftime("%Y-%m-%dT%H:%M:%SZ") if res.grid else req.from_time
+    grid_to = (
+        (res.grid[-1] + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if res.grid
+        else req.to_time
     )
     observed_rows: _Rows = ()
-    if hourly_rows:
-        parsed_hours = [parse_utc_hour(r.timestamp or r.usage_hour) for r in hourly_rows]
-        obs_lo = req.from_time or min(parsed_hours).strftime("%Y-%m-%dT%H:%M:%SZ")
-        obs_hi = req.to_time or (max(parsed_hours) + timedelta(hours=1)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+    if (hourly_rows or res.active_regions) and grid_from is not None and grid_to is not None:
         observed_sql = _select_sql(
             "source_region, apphub_application_id, cost_center, traffic_lane, "
             "total_weighted_burndown_tokens, pool1_active_pt_usd, pool2_waterfill_pt_usd, "
@@ -459,14 +464,18 @@ def _load_warehouse_rows(
             "pool3_tenant_burst_spillover_usd",
             f"`{backend.project_id}.{backend.dataset_id}.v_focus_three_pool_hourly_chargeback`",
             suffix=(
-                f"WHERE usage_hour >= TIMESTAMP '{obs_lo}' AND usage_hour < TIMESTAMP '{obs_hi}'"
+                f"WHERE usage_hour >= TIMESTAMP '{grid_from}' AND usage_hour < TIMESTAMP '{grid_to}'"
             ),
         )
         observed_rows = backend.run_query(observed_sql)
     observed_chargeback, observed_status = summarize_observed_hub_chargeback(observed_rows)
     return {
         "corpus_id": f"bigquery:{backend.project_id}.{backend.dataset_id}",
+        "model": res.selected_model,
         "hourly_rows": hourly_rows,
+        "from_time": grid_from,
+        "to_time": grid_to,
+        "reservation_regions": res.active_regions,
         "burst_rows": _as_dicts(burst),
         "governance_rows": _as_dicts(gov),
         "lifecycle_rows": _as_dicts(lob),
@@ -475,7 +484,7 @@ def _load_warehouse_rows(
             *_cost_center_candidates(lob, "business_unit", "business_unit"),
         ],
         "reservation": {
-            "provisioned_gsus": req.provisioned_gsus,
+            "provisioned_gsus": provisioned_gsus,
             "reserved_pt_fixed_cost_usd": fixed_cost_usd,
             "reserved_pt_capacity_tokens": capacity_tokens,
             "hourly_reserved_pt_fixed_cost_usd": hourly_fixed,
@@ -510,7 +519,7 @@ def build_capacity_export_envelope(
         CapacityExportInputs.model_validate(
             {
                 **loaded,
-                "model": req.model,
+                "model": req.model or loaded.get("model"),
                 "safety_headroom_ratio": req.safety_headroom,
                 "max_hours": req.max_hours,
             }

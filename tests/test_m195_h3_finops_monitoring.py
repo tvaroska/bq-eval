@@ -750,3 +750,95 @@ def test_s4_governance_blocks_unknown_lifecycle_on_funded_long_term_ga_policy() 
     assert by_model["unlisted-model"] == ("unknown", False)
     assert by_model["registered-unknown-model"] == ("unknown", False)
     assert by_model["gemini-3.8-flash"] == ("long_term_ga", True)
+
+
+@pytest.mark.unit
+def test_s6_purchased_units_or_assumed_flag_even_when_cost_known() -> None:
+    """`S-6`: 1- and 10-unit orders never silently yield 4; explicit overrides hold; cost-only flags assumed."""
+    h0 = "2026-12-01T00:00:00Z"
+    row = HourlyBurndownExportRow(
+        source_region="us-central1",
+        usage_hour=h0,
+        timestamp=h0,
+        apphub_application_id="s6-app",
+        tenant="s6-app",
+        model_name="gemini-3.8-flash",
+        model="gemini-3.8-flash",
+        finops_traffic_type="production_inference",
+        distinct_traces=1,
+        span_count=1,
+        input_tokens=1,
+        cached_input_tokens=0,
+        cached_tokens=0,
+        uncached_input_tokens=1,
+        output_tokens=1,
+        thinking_tokens=0,
+        thoughts_tokens=0,
+        long_context_cliff_spans=0,
+        weighted_burndown_tokens=60_000.0,
+        precomputed_weighted_burndown_tokens=60_000.0,
+        total_cost_usd=0.0,
+    ).model_dump()
+
+    def _run(
+        pools: list[dict[str, object]],
+        gsus: int | None = None,
+        cost: float | None = None,
+        cap: float | None = None,
+        to_time: str | None = None,
+    ) -> tuple[int, bool]:
+        ns = argparse.Namespace(
+            corpus="m2-live",
+            scenario_file=None,
+            project_id="demo-proj",
+            dataset_id="agent_eval",
+            location="US",
+            from_time=h0 if to_time else None,
+            to_time=to_time,
+            silver_open_dataset="silver_open",
+            silver_ref_dataset="silver_ref",
+            gold_handoff_dataset=None,
+            prefer_staged=False,
+            model="gemini-3.8-flash",
+            provisioned_gsus=gsus,
+            reserved_fixed_cost_usd=cost,
+            reserved_pt_capacity_tokens=cap,
+            safety_headroom=0.85,
+            max_hours=720,
+        )
+
+        def _query(sql: str) -> list[dict[str, object]]:
+            if "v_capacity_hourly_burndown_export" in sql:
+                return [row]
+            return pools if "capacity_pools" in sql else []
+
+        env = build_capacity_export_envelope(ns, query_runner=_query)
+        return env.residual_schedule_requests[
+            "us-central1"
+        ].provisioned_gsus, env.reservation_assumed
+
+    def _pool(units: float) -> list[dict[str, object]]:
+        return [
+            {
+                "source_region": "us-central1",
+                "model": "gemini-3.8-flash",
+                "committed_units": units,
+                "unit_rate": 10.0,
+                "reserved_capacity_tpm": 1_000.0 * units,
+                "effective_from": h0,
+                "effective_to": None,
+            }
+        ]
+
+    for units in (1, 10):
+        assert _run(_pool(float(units))) == (units, False)
+    assert _run(_pool(10.0), gsus=6) == (6, False)
+    assert _run([], cost=100.0) == (4, True)
+    assert _run([], cap=60_000.0) == (4, True)
+    assert _run(_pool(1.5)) == (4, True)
+    assert _run([{**_pool(10.0)[0], "unit_rate": 0.0}]) == (10, True)
+    h1 = "2026-12-01T01:00:00Z"
+    assert _run(
+        [{**_pool(2.0)[0], "effective_to": h1}, {**_pool(5.0)[0], "effective_from": h1}],
+        to_time="2026-12-01T02:00:00Z",
+    ) == (4, True)

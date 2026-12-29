@@ -43,6 +43,7 @@ from bq_eval.demo.contract.results import (
     ShowcaseRunArtifacts,
 )
 from bq_eval.demo.render.view import (
+    format_blank_scores_note,
     format_calibrated_pass,
     format_cpvo_usd,
     format_irr_gate_verdict,
@@ -606,10 +607,13 @@ def _render_live_receipt_markdown(
         f"`{c.apphub_application_id}` (`{c.attributed_traces}/{c.total_traces}` attributed, `${c.attributed_spend_usd + c.unattributed_spend_usd:.5f}`, `{c.attribution_coverage_pct:.1f}%`)"
         for c in receipt.attribution_cohorts
     )
+    outcome_label = (
+        "closed outcomes" if has_calibrated_app else "rules-only closed outcomes (not calibrated)"
+    )
     return (
         f"\n## 5. Reconstructed Fleet Cohort Receipts (`{receipt.run_id}`)\n\n"
         f"- **Provenance & Scope:** `{receipt.summary_provenance}` (`{receipt.labeled_fleet_cases}` labeled cases, "
-        f"`{receipt.cumulative_closed_outcomes}` closed outcomes, `{receipt.cumulative_allspans_count}` spans; "
+        f"`{receipt.cumulative_closed_outcomes}` {outcome_label}, `{receipt.cumulative_allspans_count}` spans; "
         f"lag p50 `{receipt.allspans_ingestion_lag_p50_ms:.0f} ms`, p95 `{receipt.allspans_ingestion_lag_p95_ms:,.0f} ms`)\n"
         f"- **KYC Funnel (`{kyc.total_cases}` cases):** `{kyc.structural_step1_rejects}` structural + "
         f"`{kyc.po_box_step1_traps_caught}` PO Box + `{kyc.ocr_step1_rejects}` OCR = `{step1_total}` `0`-token Step-1 rejects; "
@@ -651,16 +655,18 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
         primary_gate,
     )
     provenance_note = ""
-    if primary_gate is not None and artifacts.calibration_provenance != "human_sme_verified":
+    if artifacts.calibration_provenance != "human_sme_verified":
         prov_label = (
-            "model-vs-model Flash/Argon proxy pairs"
+            "model-vs-model Flash/Argon proxy ratings"
             if artifacts.calibration_provenance == "model_vs_model_proxy"
-            else "deterministic synthetic SME fixture"
+            else "deterministic synthetic ratings fixture"
         )
         provenance_note = (
             f"\n- **Calibration Provenance:** `{artifacts.calibration_provenance}` ({prov_label}; "
             "0 blind dual-human SME sheets collected yet; production gates stay fail-closed under `ADR-049`)"
         )
+    blank_text = format_blank_scores_note(artifacts.summaries, artifacts.calibration_provenance)
+    blank_note = f"\n- **Why Scores Are Blank:** {blank_text}" if blank_text else ""
 
     roi = artifacts.eval_roi
     dil = artifacts.cache_dilution
@@ -715,7 +721,7 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
     )
 
     model_source_tag = (
-        "derived from corpus traces"
+        "illustrative model derived from corpus traces"
         if artifacts.finops_model_source == "derived_from_corpus"
         else "illustrative reference model"
     )
@@ -723,25 +729,26 @@ def render_markdown_report(artifacts: ShowcaseRunArtifacts) -> str:
 
 ## 1. Tier 1-3 Application Quality & Cost per Verified Outcome (`CPVO`)
 
-| Application ID | Traces | Rule 0 Pass | Calibration Status | Raw Judge | Rogan-Gladen Calibrated | Weighted Burndown | Total Spend | CPVO |
+| Application ID | Traces | Rule 0 Pass (Rules-Only) | Calibration Status | Raw Judge | Rogan-Gladen Calibrated | Weighted Burndown | Total Spend | CPVO |
 | :--- | ---: | ---: | :--- | ---: | :--- | ---: | ---: | ---: |
 {summary_lines}
 
-- **Inter-Rater Reliability (`Gwet's AC2`):** `{irr_val}` ({irr_caption}){provenance_note}
+- **Rules-Only vs. Calibrated Outcomes:** `Rule 0 Pass` is a deterministic rules-only count (`0` LLM tokens), separate from calibrated verified outcomes (which stay `NULL` unless an application is `CALIBRATED`).
+- **Inter-Rater Reliability (`Gwet's AC2`):** `{irr_val}` ({irr_caption}){provenance_note}{blank_note}
 
 ## 2. 3-Tier Evaluation Funnel FinOps ROI (`{roi.total_production_traces:,}` Production Traces — {model_source_tag})
 
 - **Baseline (`100%` LLM-as-a-Judge):** `${roi.baseline_100pct_judge_usd:,.2f}` (`{roi.total_production_traces:,}` judge calls)
 - **3-Tier Stratified Funnel (`5%` Canary + `100%` Error/SLA-Tail):** `${roi.stratified_3tier_judge_usd:,.2f}` (`{roi.tier2_total_judged_traces:,}` judge calls)
-- **Net Evaluation Cost Savings:** **`${roi.net_savings_usd:,.2f}` (`{roi.savings_pct:.1f}%` reduction)**
+- **Illustrative Net Evaluation Savings:** **`${roi.net_savings_usd:,.2f}` (`{roi.savings_pct:.1f}%` modeled reduction)**
 
-## 3. Prefix-Cache `1/N` Dilution & Zero-Fabrication Pareto Frontier ({model_source_tag})
+## 3. Prefix-Cache Hit Ratio & Zero-Fabrication Pareto Frontier ({model_source_tag})
 
-- **Observed Prefix-Cache Hit Ratio (`{dil.apphub_application_id}`):** `{dil.observed_cache_hit_ratio * 100:.1f}%` across `{dil.distinct_prompt_variants}` prompt variants (`1/N` ceiling `{dil.theoretical_dilution_ceiling * 100:.1f}%`)
+- **Observed Prefix-Cache Hit Ratio (`{dil.apphub_application_id}`):** `{dil.observed_cache_hit_ratio * 100:.1f}%` across `{dil.distinct_prompt_variants}` prompt variants (target `{dil.target_cache_hit_ratio * 100:.1f}%`)
 - **Action:** {dil.recommendation}
 - **Recommended Default Routing (`fabrication_rate = 0.0%` Gate):** {rec_line}
 
 {chargeback_section}
 
-- **Off-Peak PT Batch-Eval Coverage:** `{artifacts.off_peak_plan.zero_marginal_cost_coverage_pct:.1f}%` of `{artifacts.off_peak_plan.total_batch_eval_tokens_requested:,.0f}` batch eval tokens scheduled into zero-marginal-cost PT valleys (saving `${artifacts.off_peak_plan.avoided_payg_cost_usd:.2f}`).
+- **Off-Peak PT Batch-Eval Coverage:** `{artifacts.off_peak_plan.zero_marginal_cost_coverage_pct:.1f}%` of `{artifacts.off_peak_plan.total_batch_eval_tokens_requested:,.0f}` batch eval tokens scheduled into zero-marginal-cost PT valleys (illustrative savings `${artifacts.off_peak_plan.avoided_payg_cost_usd:.2f}`).
 {live_section}"""

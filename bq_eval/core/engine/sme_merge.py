@@ -14,9 +14,11 @@ from bq_eval.core.contract.rubrics import (
     seed_rubric_prompt_sha256,
 )
 from bq_eval.core.engine.sme_discovery import (
+    SelectedCalibrationTraces,
     optional_clean_str,
     parse_strict_bool,
     parse_strict_ordinal_score,
+    select_calibration_traces,
     validate_bq_target_identifiers,
     validate_iso_date,
 )
@@ -43,6 +45,8 @@ class SmeMergeSqlInput:
     context_layer_sha256: str | None = None
     validation_expiry_date: str | None = None
     sealed_validation_expiry_date: str | None = None
+    pack_mode: str = "calibration"
+    selected_traces: SelectedCalibrationTraces | None = None
 
 
 def _sql_str(value: str) -> str:
@@ -63,9 +67,20 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
     rater scores; returns the complete SQL statement string. Raises `ValueError` on invalid
     identifiers or malformed judge ordinal/boolean fields.
     """
-    if not spec.ordered_traces:
+    if spec.selected_traces is None and not spec.ordered_traces:
         raise ValueError("ordered_traces must be non-empty.")
     project_id, dataset_id = validate_bq_target_identifiers(spec.project_id, spec.dataset_id)
+    selection = spec.selected_traces or select_calibration_traces(
+        spec.ordered_traces, spec.cases_map, pack_mode=spec.pack_mode
+    )
+    if not selection.sql_traces:
+        reason = "; ".join(selection.reasons) if selection.reasons else "zero eligible traces"
+        safe_reason = reason.replace("\r", " ").replace("\n", " ")
+        return (
+            f"-- No eligible calibration rows ({safe_reason}); "
+            f"0 rows merged into `{project_id}.{dataset_id}.sme_labels`.\n"
+            "SELECT 0 AS merged_rows WHERE FALSE;\n"
+        )
     rubric = CANONICAL_RUBRICS.get(spec.rubric_id)
     default_model_snap = optional_clean_str(spec.judge_model_snapshot_id) or (
         rubric.judge_model if rubric is not None else "gemini-3.8-flash"
@@ -102,7 +117,7 @@ def build_sme_labels_merge_sql(spec: SmeMergeSqlInput) -> str:
     )
     selects: list[str] = []
     combined_rater = f"{spec.rater_a_id}:{spec.rater_b_id}"
-    for tid in spec.ordered_traces:
+    for tid in selection.sql_traces:
         meta = spec.cases_map[tid]
         app_id = str(meta["apphub_application_id"])
         j_sc = parse_strict_ordinal_score(

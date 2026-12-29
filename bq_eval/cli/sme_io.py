@@ -24,6 +24,7 @@ from bq_eval.core.engine.sme_kit import (
     build_sme_labels_merge_sql,
     evaluate_blind_sme_import,
     prepare_blind_sme_export,
+    select_calibration_traces,
     validate_bq_target_identifiers,
     validate_human_rater_id,
     verify_sealed_key_bytes,
@@ -284,6 +285,7 @@ def import_blind_sme_annotations(  # noqa: PLR0913
     raw_pop_strata = sealed.get("population_strata")
     pop_strata = raw_pop_strata if isinstance(raw_pop_strata, dict) else None
     pack_mode = str(sealed.get("pack_mode") or "calibration").strip() or "calibration"
+    selection = select_calibration_traces(ordered_traces, cases_map, pack_mode=pack_mode)
     decision = evaluate_blind_sme_import(
         SmeImportDecisionInput(
             rubric_id=rubric_id,
@@ -308,6 +310,7 @@ def import_blind_sme_annotations(  # noqa: PLR0913
                 "calibration_snapshot_id": calibration_snapshot_id,
                 "context_layer_sha256": context_layer_sha256,
             },
+            selected_traces=selection,
         )
     )
     receipt = decision.model_dump(mode="json")
@@ -334,6 +337,8 @@ def import_blind_sme_annotations(  # noqa: PLR0913
                 context_layer_sha256=context_layer_sha256,
                 validation_expiry_date=validation_expiry_date,
                 sealed_validation_expiry_date=sealed_expiry,
+                pack_mode=pack_mode,
+                selected_traces=selection,
             )
         )
         bq_sql_out.parent.mkdir(parents=True, exist_ok=True)

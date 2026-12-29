@@ -401,6 +401,22 @@ def contiguous_utc_hours(raw_hours: Sequence[str], *, max_hours: int = 720) -> t
     return tuple(start + timedelta(hours=offset) for offset in range(max(1, span_hours)))
 
 
+def window_utc_hours(from_time: str, to_time: str, *, max_hours: int = 720) -> tuple[datetime, ...]:
+    """Expand an explicit `[from_time, to_time)` UTC window into a contiguous hourly grid."""
+    start = parse_utc_hour(from_time)
+    cleaned_end = to_time.strip()
+    if cleaned_end.upper().endswith(" UTC"):
+        cleaned_end = f"{cleaned_end[:-4].strip()}+00:00"
+    elif cleaned_end.endswith(("Z", "z")):
+        cleaned_end = f"{cleaned_end[:-1]}+00:00"
+    end_raw = datetime.fromisoformat(cleaned_end)
+    end_utc = end_raw.replace(tzinfo=UTC) if end_raw.tzinfo is None else end_raw.astimezone(UTC)
+    if end_utc <= start:
+        raise ValueError(f"from_time ({from_time}) must be strictly before to_time ({to_time}).")
+    last_hour = (end_utc - timedelta(microseconds=1)).replace(minute=0, second=0, microsecond=0)
+    return contiguous_utc_hours([start.isoformat(), last_hour.isoformat()], max_hours=max_hours)
+
+
 def build_capacity_residual_schedule_request(  # noqa: PLR0913
     hourly_rows: Sequence[HourlyBurndownExportRow],
     *,

@@ -6,6 +6,9 @@ badge, and fail-closed `NULL` string is deterministically testable without engin
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from bq_eval.core.contract.results import SQLTraceEvalSummary
 from bq_eval.demo.contract.results import ShowcaseRunArtifacts
 from bq_eval.demo.render.cards import (
     build_calibration_provenance_banner,
@@ -58,6 +61,39 @@ from bq_eval.demo.render.models import (
 )
 
 
+def format_blank_scores_note(
+    summaries: Mapping[str, SQLTraceEvalSummary],
+    provenance: str,
+) -> str:
+    """Explain blank (`NULL`) calibrated scores by calibration status."""
+    blank = [s for s in summaries.values() if s.calibrated_pass_rate is None]
+    total = len(summaries)
+    if not blank:
+        return ""
+    counts: dict[str, int] = {}
+    for summary in blank:
+        counts[summary.calibration_status] = counts.get(summary.calibration_status, 0) + 1
+    stale_reason = (
+        "proxy ratings lacking dual-human provenance/expiry"
+        if provenance == "model_vs_model_proxy"
+        else "missing, mismatched, or expired calibration provenance"
+    )
+    labels = {
+        "UNJUDGED": "UNJUDGED (no judge verdicts)",
+        "STALE_CALIBRATION": f"STALE_CALIBRATION ({stale_reason})",
+        "UNCALIBRATED": "UNCALIBRATED (gate or stratum calibration coverage unmet)",
+        "MISSING_SESSION_CONTEXT": "MISSING_SESSION_CONTEXT (incomplete prior turns)",
+    }
+    parts = [f"{counts[st]} {labels[st]}" for st in labels if counts.get(st)]
+    parts.extend(f"{cnt} {st}" for st, cnt in sorted(counts.items()) if st not in labels)
+    prefix = (
+        f"All {total} calibrated scores are blank (NULL)"
+        if len(blank) == total
+        else f"{len(blank)} of {total} calibrated scores are blank (NULL)"
+    )
+    return f"{prefix}: {', '.join(parts)}."
+
+
 def _calibration_kpi_card(artifacts: ShowcaseRunArtifacts) -> KpiCardView:
     calibrated_primary = next(
         (
@@ -68,10 +104,14 @@ def _calibration_kpi_card(artifacts: ShowcaseRunArtifacts) -> KpiCardView:
         None,
     )
     if calibrated_primary is None or calibrated_primary.calibrated_pass_rate is None:
+        caption = (
+            format_blank_scores_note(artifacts.summaries, artifacts.calibration_provenance)
+            or "No calibrated application in corpus (fail-closed)"
+        )
         return KpiCardView(
             label="Calibrated True Pass Rate",
             value="NULL (Fail-Closed)",
-            caption="No calibrated application in corpus (fail-closed)",
+            caption=caption,
             badge=BadgeView(label="FAIL-CLOSED", tone="warn"),
         )
 
@@ -155,16 +195,23 @@ def build_showcase_page_view(
     dil = artifacts.cache_dilution
     plan = artifacts.off_peak_plan
 
+    is_illustrative_ref = artifacts.finops_model_source != "derived_from_corpus"
+    roi_label_suffix = (
+        "illustrative reference model" if is_illustrative_ref else "illustrative corpus estimate"
+    )
     kpi_cards = (
         _calibration_kpi_card(artifacts),
         KpiCardView(
             label="3-Tier Eval FinOps Savings",
             value=f"{roi.savings_pct:.1f}%",
             caption=(
-                f"${roi.net_savings_usd:,.2f} saved vs. ${roi.baseline_100pct_judge_usd:,.2f} "
+                f"Illustrative savings: ${roi.net_savings_usd:,.2f} vs. ${roi.baseline_100pct_judge_usd:,.2f} "
                 f"({roi.tier2_total_judged_traces:,}/{roi.total_production_traces:,} judged)"
             ),
-            badge=BadgeView(label="TIERED FUNNEL", tone="info"),
+            badge=BadgeView(
+                label="ILLUSTRATIVE" if is_illustrative_ref else "ESTIMATE",
+                tone="warn" if is_illustrative_ref else "info",
+            ),
         ),
         _irr_kpi_card(artifacts),
         KpiCardView(
@@ -172,21 +219,33 @@ def build_showcase_page_view(
             value=f"{plan.zero_marginal_cost_coverage_pct:.1f}%",
             caption=(
                 f"{plan.scheduled_in_free_pt_valley_tokens:,.0f}/"
-                f"{plan.total_batch_eval_tokens_requested:,.0f} tokens (${plan.avoided_payg_cost_usd:.2f} saved)"
+                f"{plan.total_batch_eval_tokens_requested:,.0f} tokens "
+                f"(illustrative ${plan.avoided_payg_cost_usd:.2f} avoided)"
             ),
-            badge=BadgeView(label="WATER-FILLING", tone="ok"),
+            badge=BadgeView(label="ILLUSTRATIVE", tone="info"),
         ),
     )
+
+    prov_banner = build_calibration_provenance_banner(artifacts.calibration_provenance)
+    blank_note = format_blank_scores_note(artifacts.summaries, artifacts.calibration_provenance)
+    if prov_banner is not None and blank_note:
+        quality_banner: BannerView | None = BannerView(
+            text=f"{prov_banner.text} {blank_note}", tone=prov_banner.tone
+        )
+    elif blank_note:
+        quality_banner = BannerView(text=blank_note, tone="warn")
+    else:
+        quality_banner = prov_banner
 
     quality_cards: list[CardView] = [
         CardView(
             title=f"Application Quality & Cost per Verified Outcome ({artifacts.corpus_id})",
             subtitle=(
-                "Evaluated inside each regional perimeter: deterministic SQL gates on 100% of traces, "
-                "stratum-weighted Rogan-Gladen calibration, and text-free Gold Hub rollups."
+                "Rule 0 Pass is a rules-only deterministic count (0 LLM tokens), distinct from "
+                "calibrated verified outcomes (NULL unless CALIBRATED)."
             ),
             table=build_summaries_table(artifacts.summaries),
-            banner=build_calibration_provenance_banner(artifacts.calibration_provenance),
+            banner=quality_banner,
         )
     ]
     if artifacts.offline_twin_summaries:
@@ -194,16 +253,20 @@ def build_showcase_page_view(
             CardView(
                 title="50-Trace Retail Reference Corpus (Offline BigQuery-SQL Runner)",
                 subtitle=(
-                    "Deterministic 2-application reference corpus verifying < 1e-12 "
-                    "Silver + Gold BigQuery-SQL runner vs. Python parity."
+                    "Deterministic 2-application reference corpus using synthetic ratings to verify "
+                    "< 1e-12 Silver + Gold BigQuery-SQL runner vs. Python parity."
                 ),
                 table=build_summaries_table(artifacts.offline_twin_summaries),
+                banner=build_calibration_provenance_banner("synthetic_seed"),
             )
         )
 
     roi_card = CardView(
         title="3-Tier Evaluation Funnel FinOps ROI",
-        subtitle="Comparing 100% LLM-as-a-Judge spend against deterministic SQL screening + canary/tail sampling.",
+        subtitle=(
+            f"Illustrative savings ({roi_label_suffix}): compares 100% LLM-as-a-Judge spend "
+            "against deterministic SQL screening + canary/tail sampling."
+        ),
         table=TableView(
             columns=(
                 ColumnHeaderView(label="Funnel Stage"),
@@ -245,10 +308,10 @@ def build_showcase_page_view(
         ),
         banner=BannerView(
             text=(
-                f"Net evaluation judge savings: ${roi.net_savings_usd:,.2f} "
-                f"({roi.savings_pct:.1f}% reduction vs. 100% LLM judging)."
+                f"Illustrative evaluation judge savings: ${roi.net_savings_usd:,.2f} "
+                f"({roi.savings_pct:.1f}% modeled reduction vs. 100% LLM judging)."
             ),
-            tone="ok",
+            tone="info" if is_illustrative_ref else "ok",
         ),
     )
 
@@ -274,13 +337,12 @@ def build_showcase_page_view(
     )
     pareto_cards = (
         CardView(
-            title=f"Prefix-Cache 1/N Dilution Diagnostics ({dil.apphub_application_id})",
-            subtitle="Detects dynamic system-prompt interpolation that fragments implicit/explicit prefix caching.",
+            title=f"Prefix-Cache Hit Ratio Diagnostics ({dil.apphub_application_id})",
+            subtitle="Compares observed prefix-cache hit ratio against target to spot dynamic prompt fragmentation.",
             table=TableView(
                 columns=(
                     ColumnHeaderView(label="Application ID"),
                     ColumnHeaderView(label="Prompt Variants (N)", align_right=True),
-                    ColumnHeaderView(label="1/N Ceiling", align_right=True),
                     ColumnHeaderView(label="Observed Hit Ratio", align_right=True),
                     ColumnHeaderView(label="Target Hit Ratio", align_right=True),
                     ColumnHeaderView(label="Recoverable Burndown", align_right=True),
@@ -290,9 +352,6 @@ def build_showcase_page_view(
                     (
                         CellView(text=dil.apphub_application_id, code=True),
                         CellView(text=f"{dil.distinct_prompt_variants}", align_right=True),
-                        CellView(
-                            text=f"{dil.theoretical_dilution_ceiling * 100:.1f}%", align_right=True
-                        ),
                         CellView(
                             text=f"{dil.observed_cache_hit_ratio * 100:.1f}%", align_right=True
                         ),
@@ -360,7 +419,7 @@ def build_showcase_page_view(
                     f"Scheduled {plan.scheduled_in_free_pt_valley_tokens:,.0f} of "
                     f"{plan.total_batch_eval_tokens_requested:,.0f} batch eval tokens into zero-marginal-cost "
                     f"PT valleys ({plan.zero_marginal_cost_coverage_pct:.1f}% coverage; "
-                    f"${plan.avoided_payg_cost_usd:.2f} PAYG avoided; "
+                    f"illustrative ${plan.avoided_payg_cost_usd:.2f} PAYG avoided; "
                     f"{plan.remaining_payg_spillover_tokens:,.0f} spillover tokens)."
                 ),
                 tone="ok" if plan.remaining_payg_spillover_tokens == 0.0 else "info",

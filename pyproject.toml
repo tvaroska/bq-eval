@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bq-eval"
-version = "0.7.0rc5"
+version = "0.7.0rc6"
 description = "AI agent evaluation without ETL: BigQuery views check every trace with rules, debias sampled LLM scores against labeled cases, and fold judge spend into cost per verified outcome."
 readme = "README.md"
 license = "Apache-2.0"
@@ -40,8 +40,10 @@ packages = ["bq_eval"]
 "benchmarks/results/m16_live_cloud_proof.json" = "bq_eval/_bundled/benchmarks/results/m16_live_cloud_proof.json"
 "benchmarks/results/m20_silver_gold_live_receipt.json" = "bq_eval/_bundled/benchmarks/results/m20_silver_gold_live_receipt.json"
 "benchmarks/results/region_hub_live_receipt.json" = "bq_eval/_bundled/benchmarks/results/region_hub_live_receipt.json"
-"benchmarks/results/SHA256SUMS" = "bq_eval/_bundled/benchmarks/results/SHA256SUMS"
 "benchmarks/results/bq_dry_run_receipt.json" = "bq_eval/_bundled/benchmarks/results/bq_dry_run_receipt.json"
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

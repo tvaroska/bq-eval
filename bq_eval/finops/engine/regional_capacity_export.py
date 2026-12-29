@@ -30,6 +30,7 @@ from bq_eval.finops.engine.chargeback_three_pool import (
     contiguous_utc_hours,
     parse_utc_hour,
     traffic_lane_for_finops_type,
+    window_utc_hours,
 )
 
 _UNREGISTERED_APP = "unregistered_app"
@@ -434,32 +435,48 @@ def _schedule_requests(
         for row in inputs.hourly_rows
         if row.model_name == model or row.model == model
     }
-    if not on_model:
+    if not on_model and inputs.hourly_rows:
         raise ValueError(f"No hourly burndown rows matched model {model!r}.")
     requests: dict[str, CapacityResidualSchedulePayload] = {}
     without: list[RegionWithoutScheduleRequest] = []
     for part in parts:
         region = part.source_region
-        if region in on_model and part.provisioned_gsus > 0:
+        region_has_demand = bool(demand[region].tokens_by_model)
+        if (region in on_model or not region_has_demand) and part.provisioned_gsus > 0:
             paygo_rate = _schedule_paygo_rate_usd_per_1m(
                 inputs.paygo_spillover_usd_per_1m_by_app,
                 demand[region].by_model_app_lane.get(model, {}),
             )
-            requests[region] = build_capacity_residual_schedule_request(
-                inputs.hourly_rows,
-                model=model,
-                provisioned_gsus=part.provisioned_gsus,
-                source_region=region,
-                grid=grid,
-                safety_headroom_ratio=inputs.safety_headroom_ratio,
-                paygo_per_1m_burndown_tokens_usd=paygo_rate,
-                max_hours=inputs.max_hours,
-            )
+            if not region_has_demand:
+                requests[region] = CapacityResidualSchedulePayload(
+                    source_region=region,
+                    model=model,
+                    provisioned_gsus=part.provisioned_gsus,
+                    safety_headroom_ratio=inputs.safety_headroom_ratio,
+                    revenue_tpm_by_hour=(0.0,) * len(grid),
+                    evergreen_backfill_tokens=0.0,
+                    paygo_per_1m_burndown_tokens_usd=paygo_rate,
+                )
+            else:
+                requests[region] = build_capacity_residual_schedule_request(
+                    inputs.hourly_rows,
+                    model=model,
+                    provisioned_gsus=part.provisioned_gsus,
+                    source_region=region,
+                    grid=grid,
+                    safety_headroom_ratio=inputs.safety_headroom_ratio,
+                    paygo_per_1m_burndown_tokens_usd=paygo_rate,
+                    max_hours=inputs.max_hours,
+                )
             continue
         without.append(
             RegionWithoutScheduleRequest(
                 source_region=region,
-                reason="NO_PROVISIONED_UNITS" if region in on_model else "OTHER_MODEL",
+                reason=(
+                    "NO_PROVISIONED_UNITS"
+                    if (region in on_model or not region_has_demand)
+                    else "OTHER_MODEL"
+                ),
                 provisioned_gsus=part.provisioned_gsus,
                 highest_burndown_model=_highest_burndown_model(demand[region].tokens_by_model),
             )
@@ -497,12 +514,19 @@ def build_capacity_export(inputs: CapacityExportInputs) -> CapacityExportEnvelop
     `max_hours`, no model can be chosen or the chosen model has no demand, or burst rows
     without a region meet an export of several regions.
     """
-    if not inputs.hourly_rows:
+    if inputs.from_time is not None and inputs.to_time is not None:
+        grid = window_utc_hours(inputs.from_time, inputs.to_time, max_hours=inputs.max_hours)
+    elif inputs.hourly_rows:
+        grid = contiguous_utc_hours(
+            [r.timestamp or r.usage_hour for r in inputs.hourly_rows], max_hours=inputs.max_hours
+        )
+    else:
         raise ValueError("Selected source produced no hourly burndown rows.")
-    grid = contiguous_utc_hours(
-        [r.timestamp or r.usage_hour for r in inputs.hourly_rows], max_hours=inputs.max_hours
-    )
+    if not inputs.hourly_rows and not inputs.reservation_regions:
+        raise ValueError("Selected source produced no hourly burndown rows.")
     demand, tokens_by_model = _collect_demand(inputs.hourly_rows, grid)
+    for reg in inputs.reservation_regions:
+        demand.setdefault(reg, _RegionDemand())
     model = inputs.model or _highest_burndown_model(tokens_by_model)
     if model is None:
         raise ValueError("No priced model spans found for capacity export.")

@@ -38,20 +38,57 @@ WITH lane_raw AS (
   WHERE w.model_name IS NOT NULL AND w.model_name != 'none'
   GROUP BY 1, 2, 3, 4
 ),
-region_bounds AS (
+window_bounds AS (
   SELECT
-    source_region,
-    MIN(usage_hour) AS min_hour,
-    MAX(usage_hour) AS max_hour
-  FROM lane_raw
-  GROUP BY 1
+    TIMESTAMP_TRUNC(TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL ${GOLD_LOOKBACK_HOURS} HOUR), HOUR) AS win_start,
+    CURRENT_TIMESTAMP() AS win_end
+),
+pool_rows AS (
+  SELECT
+    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
+    runtime_pool_id,
+    renewal_type,
+    committed_units,
+    unit_rate,
+    reserved_capacity_tpm,
+    effective_from,
+    effective_to
+  FROM `${CAPACITY_POOLS_RELATION}`
+),
+-- Expand bounded paid capacity_pools orders across their purchased dates (capped at now) so
+-- historical queries older than GOLD_LOOKBACK_HOURS still bill idle/zero-traffic hours; clamp
+-- open-ended orders to the lookback window (`PUB-2`).
+pool_hour_spans AS (
+  SELECT
+    cp.source_region,
+    IF(
+      cp.effective_to IS NOT NULL,
+      TIMESTAMP_TRUNC(cp.effective_from, HOUR),
+      GREATEST(TIMESTAMP_TRUNC(cp.effective_from, HOUR), wb.win_start)
+    ) AS span_start,
+    TIMESTAMP_TRUNC(
+      IF(cp.effective_to IS NOT NULL AND cp.effective_to < wb.win_end, cp.effective_to, wb.win_end),
+      HOUR
+    ) AS span_end,
+    IF(cp.effective_to IS NOT NULL AND cp.effective_to < wb.win_end, cp.effective_to, wb.win_end) AS span_end_excl
+  FROM pool_rows AS cp
+  CROSS JOIN window_bounds AS wb
+  WHERE cp.committed_units > 0.0
+    AND COALESCE(cp.unit_rate, 0.0) > 0.0
+    AND (cp.effective_to IS NULL OR cp.effective_to > cp.effective_from)
+    AND cp.effective_from < wb.win_end
 ),
 active_hours AS (
-  SELECT
-    b.source_region,
-    usage_hour
-  FROM region_bounds AS b
-  CROSS JOIN UNNEST(GENERATE_TIMESTAMP_ARRAY(b.min_hour, b.max_hour, INTERVAL 1 HOUR)) AS usage_hour
+  SELECT DISTINCT source_region, usage_hour
+  FROM (
+    SELECT source_region, usage_hour FROM lane_raw
+    UNION ALL
+    SELECT s.source_region, usage_hour
+    FROM pool_hour_spans AS s
+    CROSS JOIN UNNEST(GENERATE_TIMESTAMP_ARRAY(s.span_start, s.span_end, INTERVAL 1 HOUR)) AS usage_hour
+    WHERE usage_hour >= s.span_start
+      AND usage_hour < s.span_end_excl
+  )
 ),
 reg_rows AS (
   SELECT
@@ -158,18 +195,6 @@ app_funding AS (
   FROM active_apps AS a
   LEFT JOIN active_alloc AS ca ON a.source_region = ca.source_region AND a.usage_hour = ca.usage_hour AND a.app_id = ca.app_id
   LEFT JOIN active_wt AS wt ON a.source_region = wt.source_region AND a.usage_hour = wt.usage_hour AND a.app_id = wt.apphub_application_id
-),
-pool_rows AS (
-  SELECT
-    ${HANDOFF_SOURCE_REGION_EXPR} AS source_region,
-    runtime_pool_id,
-    renewal_type,
-    committed_units,
-    unit_rate,
-    reserved_capacity_tpm,
-    effective_from,
-    effective_to
-  FROM `${CAPACITY_POOLS_RELATION}`
 ),
 pool_orders AS (
   SELECT

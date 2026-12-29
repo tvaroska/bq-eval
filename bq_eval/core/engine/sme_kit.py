@@ -49,9 +49,14 @@ from bq_eval.core.engine.sme_discovery import (
     parse_hygiene_disposition,
     parse_strict_bool,
     parse_strict_ordinal_score,
-    resolve_eval_split_traces,
     structural_discovery_key,
     validate_iso_date,
+)
+from bq_eval.core.engine.sme_discovery import (
+    SelectedCalibrationTraces as SelectedCalibrationTraces,
+)
+from bq_eval.core.engine.sme_discovery import (
+    select_calibration_traces as select_calibration_traces,
 )
 from bq_eval.core.engine.sme_discovery import (
     validate_bq_target_identifiers as validate_bq_target_identifiers,
@@ -148,6 +153,7 @@ class SmeImportDecisionInput:
     evaluation_date: str | None = None
     pack_mode: str = "calibration"
     default_provenance: Mapping[str, str | None] | None = None
+    selected_traces: SelectedCalibrationTraces | None = None
 
 
 def validate_human_rater_id(rater_id: str) -> str:
@@ -528,6 +534,36 @@ def _collect_gate_failure_reasons(gate: AgreementGateVerdict) -> list[str]:
     return reasons
 
 
+def _empty_eval_split_receipt(
+    spec: SmeImportDecisionInput,
+    selection: SelectedCalibrationTraces,
+    raw_report: SmeRawReportSummary,
+    r0_count: int,
+) -> SmeImportReceipt:
+    return SmeImportReceipt(
+        rubric_id=spec.rubric_id,
+        risk_tier=spec.risk_tier,
+        passing_score=spec.passing_score,
+        trace_count=raw_report.trace_count,
+        rule0_passing_trace_count=r0_count,
+        population_sample_size=spec.population_sample_size or r0_count,
+        population_pass_rate=spec.population_pass_rate or 0.0,
+        distinct_raters=raw_report.distinct_raters,
+        human_vs_human_ac2=0.0,
+        human_vs_llm_ac2=0.0,
+        binary_cutpoint_agreement=0.0,
+        passes_irr_gate=False,
+        calibration_status="UNCALIBRATED",
+        failure_reasons=selection.reasons,
+        human_pass_rate=0.0,
+        judge_pass_rate=0.0,
+        confusion_matrix=ConfusionMatrix(tp=0, fn=0, tn=0, fp=0),
+        raw_report=raw_report,
+        judge_dev_trace_count=selection.dev_count,
+        judge_test_trace_count=selection.test_count,
+    )
+
+
 def evaluate_blind_sme_import(spec: SmeImportDecisionInput) -> SmeImportReceipt:
     """Run dual-human IRR and Rogan-Gladen calibration over validated blind annotations.
 
@@ -574,16 +610,25 @@ def evaluate_blind_sme_import(spec: SmeImportDecisionInput) -> SmeImportReceipt:
         min_raters_per_case=2,
         passing_score=spec.passing_score,
     )
-    r0_traces = [
-        tid
-        for tid in ordered_traces
-        if _parse_strict_bool(spec.cases_map[tid].get("rule0_pass", True), default=True)
-    ]
+    selection = spec.selected_traces or select_calibration_traces(
+        ordered_traces, spec.cases_map, pack_mode=spec.pack_mode
+    )
+    r0_traces = list(selection.r0_traces)
     if not r0_traces:
         raise ValueError("Zero rule0_pass=True traces in sealed key; cannot calibrate.")
-    eval_traces, dev_count, test_count, split_reasons = resolve_eval_split_traces(
-        r0_traces, spec.cases_map
-    )
+    eval_traces = list(selection.eligible_traces)
+    dev_count, test_count = selection.dev_count, selection.test_count
+    if not eval_traces and (dev_count or test_count):
+        raw = SmeRawReportSummary(
+            trace_count=report.trace_count,
+            distinct_raters=report.distinct_raters,
+            human_vs_human_ac2=report.human_vs_human_ac2,
+            human_vs_llm_ac2=report.human_vs_llm_ac2,
+            binary_cutpoint_agreement=report.binary_cutpoint_agreement,
+            human_pass_rate=report.human_pass_rate,
+            judge_pass_rate=report.judge_pass_rate,
+        )
+        return _empty_eval_split_receipt(spec, selection, raw, len(r0_traces))
     metric_traces = eval_traces or r0_traces
     consensus_scores = [min(spec.scores_a[tid], spec.scores_b[tid]) for tid in metric_traces]
     judge_scores = [judge_by_tid[tid] for tid in metric_traces]
@@ -599,11 +644,7 @@ def evaluate_blind_sme_import(spec: SmeImportDecisionInput) -> SmeImportReceipt:
         rater_a_ordinal_scores=[spec.scores_a[tid] for tid in metric_traces],
         rater_b_ordinal_scores=[spec.scores_b[tid] for tid in metric_traces],
     )
-    failure_reasons = [*split_reasons, *_collect_gate_failure_reasons(gate)]
-    if spec.pack_mode != "calibration":
-        failure_reasons.append(
-            f"pack_mode={spec.pack_mode!r} is for open-coding/rubric freeze only; cannot calibrate"
-        )
+    failure_reasons = [*selection.reasons, *_collect_gate_failure_reasons(gate)]
     apps = sorted(
         {
             _optional_clean_str(spec.cases_map[tid].get("apphub_application_id"))

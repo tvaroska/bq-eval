@@ -14,6 +14,7 @@ from bq_eval.cli.app import main as cli_main
 from bq_eval.cli.sme_io import export_blind_sme_kit, import_blind_sme_annotations
 from bq_eval.core.contract.rubrics import CANONICAL_RUBRICS, seed_rubric_prompt_sha256
 from bq_eval.core.contract.sme import SmeExportManifest, SmeImportReceipt
+from bq_eval.core.engine.sme_kit import select_calibration_traces
 from bq_eval.runner.contract.spec import RunnerConfig
 from bq_eval.runner.engine.bronze_bridge import open_silver_gold_runner, populate_runner_from_spans
 from tests.conftest import REPO_ROOT, make_span
@@ -623,3 +624,157 @@ def test_a3_m19d_sme_kit_null_text_discovery_and_splits(
     assert rec_sp.judge_test_trace_count == 30
     assert rec_sp.confusion_matrix.total == 30
     assert rec_sp.calibration_status == "CALIBRATED"
+
+
+def _run_pub1_import_and_execute(
+    tmp_path: Path,
+    tag: str,
+    rows: list[dict[str, object]],
+    scores_by_tid: dict[str, int],
+    *,
+    discovery_pack: bool = False,
+) -> tuple[dict[str, object], str, int, int, float | None]:
+    rubric_id = "groundedness_4pt_v1"
+    traces_jsonl = tmp_path / f"{tag}.jsonl"
+    traces_jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    pack_dir = tmp_path / f"{tag}_pack"
+    sealed_path = tmp_path / f"{tag}_sealed.json"
+    export_blind_sme_kit(
+        traces_jsonl=traces_jsonl,
+        out_dir=pack_dir,
+        sealed_key_out=sealed_path,
+        rubric_id=rubric_id,
+        min_cases=len(rows),
+        max_cases=len(rows),
+        exported_date="2026-11-01",
+        discovery_pack=discovery_pack,
+    )
+    ra_csv = pack_dir / "rater_a_blind_sheet.csv"
+    rb_csv = pack_dir / "rater_b_blind_sheet.csv"
+    _complete_blind_csv(ra_csv, scores_by_tid, "rater_a")
+    _complete_blind_csv(rb_csv, scores_by_tid, "rater_b")
+    sql_path = tmp_path / f"{tag}_merge.sql"
+    receipt = import_blind_sme_annotations(
+        rater_a_csv=ra_csv,
+        rater_b_csv=rb_csv,
+        rater_a_id="alice_sme",
+        rater_b_id="bob_sme",
+        sealed_key_path=sealed_path,
+        receipt_out=tmp_path / f"{tag}_receipt.json",
+        bq_sql_out=sql_path,
+        project_id="test-proj",
+        dataset_id="agent_eval",
+        min_cases=len(rows),
+        risk_tier="RL-1",
+        evaluation_date="2026-11-22",
+    )
+    sql_text = sql_path.read_text(encoding="utf-8")
+    cfg = RunnerConfig(
+        current_date_utc="2026-11-22",
+        current_timestamp_utc="2026-11-22T12:00:00+00:00",
+        default_dataset="agent_eval",
+    )
+    with open_silver_gold_runner(cfg) as runner:
+        runner.execute_script(sql_text.replace("`test-proj.agent_eval.", "`agent_eval."))
+        row_count = int(
+            str(runner.query("SELECT COUNT(*) AS c FROM `agent_eval.sme_labels`").rows[0]["c"])
+        )
+        metrics = runner.query(
+            "SELECT opairs, bca FROM `agent_eval.v_eval_calibration_metrics` "
+            "WHERE rubric_id = 'groundedness_4pt_v1'"
+        ).rows
+        if not metrics:
+            return receipt, sql_text, row_count, 0, None
+        return (
+            receipt,
+            sql_text,
+            row_count,
+            int(str(metrics[0]["opairs"])),
+            float(str(metrics[0]["bca"])),
+        )
+
+
+@pytest.mark.sql_runner
+def test_pub1_import_excludes_tuning_and_discovery_from_report_and_sql(tmp_path: Path) -> None:
+    """`PUB-1`: 120 test + 40 disagreeing tuning -> 120/100%; 160 unsplit control -> 160/100%; discovery -> 0 rows."""
+    split_rows = [
+        {
+            **_sme_sample_row(i, app="pub1-app", score=4 if i % 2 == 0 else 1),
+            "calibration_split": "JUDGE_TEST" if i < 120 else "JUDGE_DEV",
+        }
+        for i in range(160)
+    ]
+    split_scores = {
+        str(r["trace_id"]): (
+            int(str(r["judge_ordinal_score"]))
+            if r["calibration_split"] == "JUDGE_TEST"
+            else 5 - int(str(r["judge_ordinal_score"]))
+        )
+        for r in split_rows
+    }
+    rec_split, sql_split, n_rows, opairs, bca = _run_pub1_import_and_execute(
+        tmp_path, "split", split_rows, split_scores
+    )
+    assert rec_split["calibration_status"] == "CALIBRATED"
+    assert rec_split["judge_test_trace_count"] == 120
+    assert rec_split["judge_dev_trace_count"] == 40
+    assert rec_split["binary_cutpoint_agreement"] == pytest.approx(1.0)
+    cm = rec_split["confusion_matrix"]
+    assert isinstance(cm, dict) and sum(int(cm[k]) for k in ("tp", "fn", "tn", "fp")) == 120
+    assert (n_rows, opairs) == (120, 120)
+    assert bca == pytest.approx(1.0)
+    assert "tr-pub1-app-HEALTHY_POPULATION-0120" not in sql_split
+
+    ctrl_rows = [
+        _sme_sample_row(i, app="pub1-app", score=4 if i % 2 == 0 else 1) for i in range(160)
+    ]
+    ctrl_scores = {str(r["trace_id"]): int(str(r["judge_ordinal_score"])) for r in ctrl_rows}
+    rec_ctrl, _, c_rows, c_opairs, c_bca = _run_pub1_import_and_execute(
+        tmp_path, "ctrl", ctrl_rows, ctrl_scores
+    )
+    assert rec_ctrl["calibration_status"] == "CALIBRATED"
+    assert rec_ctrl["binary_cutpoint_agreement"] == pytest.approx(1.0)
+    assert (c_rows, c_opairs) == (160, 160)
+    assert c_bca == pytest.approx(1.0)
+
+    disc_rows = [
+        _sme_sample_row(i, app="pub1-app", score=4 if i % 2 == 0 else 1) for i in range(24)
+    ]
+    disc_scores = {str(r["trace_id"]): int(str(r["judge_ordinal_score"])) for r in disc_rows}
+    rec_disc, sql_disc, d_rows, d_opairs, _ = _run_pub1_import_and_execute(
+        tmp_path, "disc", disc_rows, disc_scores, discovery_pack=True
+    )
+    assert rec_disc["calibration_status"] == "UNCALIBRATED"
+    assert "MERGE INTO" not in sql_disc
+    assert (d_rows, d_opairs) == (0, 0)
+    with open_silver_gold_runner(RunnerConfig(default_dataset="agent_eval")) as seeded:
+        seeded.execute_script(sql_split.replace("`test-proj.agent_eval.", "`agent_eval."))
+        seeded.execute_script(sql_disc.replace("`test-proj.agent_eval.", "`agent_eval."))
+        assert (
+            int(str(seeded.query("SELECT COUNT(*) AS c FROM `agent_eval.sme_labels`").rows[0]["c"]))
+            == 120
+        )
+
+    # All-JUDGE_DEV panel must not leak tuning rows into report confusion matrix or SQL.
+    dev_rows = [
+        {**_sme_sample_row(i, app="pub1-app", score=4), "calibration_split": "JUDGE_DEV"}
+        for i in range(40)
+    ]
+    dev_scores = {str(r["trace_id"]): 1 for r in dev_rows}
+    rec_dev, sql_dev, dev_sql_rows, _, _ = _run_pub1_import_and_execute(
+        tmp_path, "alldev", dev_rows, dev_scores
+    )
+    assert rec_dev["calibration_status"] == "UNCALIBRATED"
+    assert rec_dev["confusion_matrix"] == {"tp": 0, "fn": 0, "tn": 0, "fp": 0}
+    assert rec_dev["binary_cutpoint_agreement"] == 0.0
+    assert (rec_dev["judge_dev_trace_count"], rec_dev["judge_test_trace_count"]) == (40, 0)
+    assert "MERGE INTO" not in sql_dev and dev_sql_rows == 0
+
+    r0_cases = {
+        "t-pass": {"rule0_pass": True, "calibration_split": "JUDGE_TEST"},
+        "t-fail": {"rule0_pass": False, "calibration_split": "JUDGE_TEST"},
+        "d-fail": {"rule0_pass": False, "calibration_split": "JUDGE_DEV"},
+    }
+    sel = select_calibration_traces(sorted(r0_cases), r0_cases)
+    assert sel.eligible_traces == ("t-pass",)
+    assert sel.sql_traces == ("t-fail", "t-pass")

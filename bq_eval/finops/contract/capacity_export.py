@@ -98,8 +98,9 @@ class ReservationInput(BaseModel):
     """The reservation being charged back: units bought, its bill and its token capacity.
 
     A missing bill or capacity is filled by the engine from list figures per unit and hour.
-    `reservation_assumed` records when a warehouse export fell back to default units/figures
-    without explicit reservation flags or active `capacity_pools` rows (`AC-11`).
+    `reservation_assumed` records when a warehouse export fell back to default reservation units
+    because neither explicit `--provisioned-gsus` nor uniform integer `capacity_pools.committed_units`
+    supplied purchased units, even when fixed cost or capacity tokens were known (`AC-11`, `S-6`).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -155,6 +156,9 @@ class CapacityExportInputs(BaseModel):
     paygo_spillover_usd_per_1m_by_app: dict[str, NonNegFloat] | NonNegFloat = 0.15
     safety_headroom_ratio: float = 0.85
     max_hours: int = Field(default=720, ge=1, le=MAX_EXPORT_WINDOW_HOURS)
+    from_time: str | None = None
+    to_time: str | None = None
+    reservation_regions: tuple[str, ...] = ()
     observed_chargeback: ThreePoolChargebackSummary | None = None
     observed_chargeback_status: Literal["OBSERVED_HUB", "UNPRICED"] | None = None
 

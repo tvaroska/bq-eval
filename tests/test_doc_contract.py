@@ -24,7 +24,13 @@ from bq_eval.demo.contract.results import (
     ScenarioCorpusBundle,
     ShowcaseRunArtifacts,
 )
-from bq_eval.demo.pipeline import format_demo_json, load_m2_live_bundle, run_showcase_pipeline
+from bq_eval.demo.pipeline import (
+    format_demo_json,
+    load_m2_live_bundle,
+    render_markdown_report,
+    run_showcase_pipeline,
+)
+from bq_eval.demo.render.renderer import render_html_scorecard
 from scripts import bq_dry_run, write_live_receipt
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -619,3 +625,62 @@ def test_scripts_sql_paths_and_runbook_cli_commands_are_valid() -> None:
                 parser.parse_args(argv)
             except SystemExit as exc:
                 pytest.fail(f"{doc_rel}: bq-eval CLI command failed to parse: {argv!r} ({exc})")
+
+
+@pytest.mark.sql_runner
+def test_pub3_readme_and_rendered_demo_clarity_contracts() -> None:
+    """`PUB-3`: README leads with `golden-4app`; rendered demo separates rules-only, blank reasons, synthetic/illustrative labels, and drops 1/N ceiling."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme.index("golden-4app") < readme.index("## What Runs Where")
+    for token in (
+        "62.94%",
+        "12.46",
+        "87.12%",
+        "75.0%",
+        "100.0%",
+        "docubridge-underwriting",
+        "quoting-concierge-adk",
+        "slow tail",
+        "Rogan-Gladen",
+        "four blank",
+    ):
+        assert token in readme, f"README missing PUB-3 token {token!r}"
+
+    golden = run_showcase_pipeline(corpus="golden-4app")
+    golden_md = render_markdown_report(golden)
+    golden_html = render_html_scorecard(golden, live_api=False)
+    for rendered in (golden_md, golden_html):
+        low = rendered.lower()
+        assert "62.94%" in rendered and "12.46%" in rendered and "87.12%" in rendered
+        assert "rules-only" in low
+        assert "synthetic ratings" in low
+        assert "illustrative" in low
+        assert "1/n ceiling" not in low
+        assert "58.5%" in rendered
+        assert "ceiling" not in low
+    md_cache = golden_md[
+        golden_md.index("Observed Prefix-Cache Hit Ratio") : golden_md.index(
+            "Recommended Default Routing"
+        )
+    ]
+    assert "25.0%" not in md_cache
+    html_cache_start = golden_html.index("Prefix-Cache Hit Ratio Diagnostics")
+    assert (
+        "25.0%"
+        not in golden_html[html_cache_start : golden_html.index("</table>", html_cache_start)]
+    )
+    assert "3 of 4 calibrated scores are blank" in golden_md
+    assert "3 of 4 calibrated scores are blank" in golden_html
+
+    m2 = run_showcase_pipeline(corpus="m2-live")
+    m2_md = render_markdown_report(m2)
+    m2_html = render_html_scorecard(m2, live_api=False)
+    for rendered in (m2_md, m2_html):
+        low = rendered.lower()
+        assert "all 4 calibrated scores are blank" in low
+        assert "3 unjudged" in low
+        assert "1 stale_calibration" in low
+        assert "proxy ratings" in low
+        assert "illustrative" in low
+        assert "rules-only" in low
+        assert "1/n ceiling" not in low

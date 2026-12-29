@@ -241,6 +241,75 @@ def resolve_eval_split_traces(
 
 
 @dataclass(frozen=True)
+class SelectedCalibrationTraces:
+    """Single-source trace selection shared by SME report scoring and `MERGE` SQL generation."""
+
+    r0_traces: tuple[str, ...]
+    eligible_traces: tuple[str, ...]
+    sql_traces: tuple[str, ...]
+    dev_count: int
+    test_count: int
+    reasons: tuple[str, ...]
+
+
+def select_calibration_traces(
+    ordered_traces: Sequence[str],
+    cases_map: Mapping[str, Mapping[str, Any]],
+    *,
+    pack_mode: str = "calibration",
+) -> SelectedCalibrationTraces:
+    """Select calibration trace IDs once for report and SQL paths.
+
+    Populates `eligible_traces` with `rule0_pass=True` non-tuning IDs. Populates `sql_traces` with
+    those same IDs plus non-tuning `rule0_pass=False` audit rows (filtered out by calibration
+    views), or `()` whenever `pack_mode != 'calibration'` or split tagging is mixed/empty.
+    """
+    r0_traces = tuple(
+        tid
+        for tid in ordered_traces
+        if parse_strict_bool(cases_map[tid].get("rule0_pass", True), default=True)
+    )
+    eval_traces, dev_count, test_count, split_reasons = resolve_eval_split_traces(
+        r0_traces, cases_map
+    )
+    reasons = list(split_reasons)
+    if pack_mode != "calibration":
+        reasons.append(
+            f"pack_mode={pack_mode!r} is for open-coding/rubric freeze only; cannot calibrate"
+        )
+    if reasons:
+        sql_traces: tuple[str, ...] = ()
+    else:
+        r0_set = set(r0_traces)
+        eval_set = set(eval_traces)
+        has_split = (dev_count + test_count) > 0
+        kept_sql: list[str] = []
+        for tid in ordered_traces:
+            if tid in eval_set:
+                kept_sql.append(tid)
+                continue
+            if tid in r0_set:
+                continue
+            # Preserve rule0_pass=False audit rows (excluded by calibration views) unless tuning.
+            split = parse_calibration_split(
+                cases_map[tid].get("calibration_split"), context=f"sealed {tid!r}"
+            )
+            if split == "JUDGE_DEV":
+                continue
+            if not has_split or split == "JUDGE_TEST":
+                kept_sql.append(tid)
+        sql_traces = tuple(kept_sql)
+    return SelectedCalibrationTraces(
+        r0_traces=r0_traces,
+        eligible_traces=tuple(eval_traces),
+        sql_traces=sql_traces,
+        dev_count=dev_count,
+        test_count=test_count,
+        reasons=tuple(reasons),
+    )
+
+
+@dataclass(frozen=True)
 class PanelRaterScores:
     """Paired blind human and judge ordinal scores for stratified confusion evaluation."""
 

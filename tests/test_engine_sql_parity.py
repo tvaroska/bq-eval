@@ -280,8 +280,8 @@ def test_three_pool_partial_use_empty_hours_and_slide8_142_usd_parity(
                 "min_cache_tokens": 4096,
                 "supports_priority_paygo": True,
                 "emits_traffic_type": True,
-                "effective_from": "2020-01-01T00:00:00+00:00",
-                "effective_to": None,
+                "effective_from": "2026-11-25T00:00:00+00:00",
+                "effective_to": "2026-11-25T12:00:00+00:00",
             }
         ],
         append=False,
